@@ -23,7 +23,7 @@ The real release can also be preflighted with `Install.ps1 -CheckOnly`.
 - Run `docs/MOUSE-FIX-TESTING.md` and `docs/CAR-ENTRY-TESTING.md`.
 - Visit clothing stores; buy and equip new items, leave the store, save and reload.
 - Check the shopping diagnostic says loaded and protections restored.
-- Confirm borderless display, widescreen HUD and Framerate Vigilante with limiter on.
+- Confirm borderless display at monitor resolution, Display Setup resolution switching, widescreen HUD and Framerate Vigilante with limiter on.
 - Run a story mission together and save/load both players' progress.
 - Uninstall; verify prior files return and saves/server profiles remain.
 

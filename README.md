@@ -29,7 +29,7 @@ Use a writable game location such as `C:\Games\GTA San Andreas` where possible.
 - SilentPatch, archived Widescreen Fix and Framerate Vigilante (60 FPS).
 - Mod Loader, Authentic Clothing Pack V2 and fastman92 Limit Adjuster 7.6.
 - ShoppingDatLimitAdjuster with our source-built compatibility loader.
-- Borderless-window defaults, exact-file checksums and transactional installation.
+- Borderless-window defaults with automatic monitor resolution and in-game Display Setup resolution switching, exact-file checksums and transactional installation.
 
 Modpack **0.1.0** has its own version. Co-op protocol remains **67**.
 Client and server startup logs identify the modpack version and source commit.

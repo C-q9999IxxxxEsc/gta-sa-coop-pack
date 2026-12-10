@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "common/lib/ini/Ini.h"
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
 #include "entities/mission/Mission.h"
@@ -231,17 +232,117 @@ void FitToWorkArea(int& w, int& h) {
 }
 
 bool g_windowedActive = false;
+bool g_changingVideoMode = false;
+int g_placementAttempts = 0;
+int g_winW = 0, g_winH = 0;
+
+void SyncMenuVideoMode(int w, int h) {
+    int n = game::Call<0x7F2CC0, int>();  // RwEngineGetNumVideoModes
+    int fallback = -1;
+    for (int i = 1; i < n; ++i) {
+        RwVideoMode vm{};
+        game::Call<0x7F2CF0, void*>(&vm, i);  // RwEngineGetVideoModeInfo
+        if (vm.width != w || vm.height != h) continue;
+        if (vm.depth == 32) {
+            game::Ref<int32_t>(game::addr::MenuManager + 0xD8) = i;  // m_nDisplayVideoMode
+            game::Ref<int32_t>(game::addr::MenuManager + 0xD4) = i;  // m_nPrefsVideoMode
+            return;
+        }
+        if (fallback < 0) fallback = i;
+    }
+    if (fallback > 0) {
+        game::Ref<int32_t>(game::addr::MenuManager + 0xD8) = fallback;
+        game::Ref<int32_t>(game::addr::MenuManager + 0xD4) = fallback;
+    }
+}
+
+void SaveWindowSize(int w, int h) {
+    auto& cfg = Cfg();
+    cfg.width = w;
+    cfg.height = h;
+    if (cfg.iniPath.empty()) return;
+    Ini ini;
+    ini.Load(cfg.iniPath);
+    ini.SetInt("game", "width", w);
+    ini.SetInt("game", "height", h);
+    ini.Save(cfg.iniPath);
+}
 
 // SetVideoMode (0x745C70) is called by CMenuManager::Initialise with the resolution saved in
-// gta_sa.set and by the resolution option; it would switch RW back to an exclusive mode.
+// gta_sa.set and by the Display Setup resolution option. In windowed/borderless mode, startup
+// calls are ignored so an old gta_sa.set cannot shrink the window, while menu picks resize the
+// windowed RenderWare mode (#0) in place without switching to exclusive fullscreen.
 using SetVideoModeFn = void(__cdecl*)(int);
 SetVideoModeFn g_origSetVideoMode = nullptr;
 void __cdecl HookSetVideoMode(int mode) {
-    if (g_windowedActive) {
+    if (!g_windowedActive) {
+        g_origSetVideoMode(mode);
+        return;
+    }
+    if (g_changingVideoMode) return;
+    if (!game::MenuActive()) {
+        SyncMenuVideoMode(g_winW, g_winH);
+        LOGI("SetVideoMode(%d) ignored during startup in windowed mode (keeping %dx%d)", mode, g_winW, g_winH);
+        return;
+    }
+    int numModes = game::Call<0x7F2CC0, int>();  // RwEngineGetNumVideoModes
+    if (mode <= 0 || mode >= numModes) {
         LOGI("SetVideoMode(%d) ignored in windowed mode", mode);
         return;
     }
-    g_origSetVideoMode(mode);
+    RwVideoMode vm{};
+    game::Call<0x7F2CF0, void*>(&vm, mode);  // RwEngineGetVideoModeInfo
+    if (vm.width <= 0 || vm.height <= 0) return;
+    int w = vm.width, h = vm.height;
+    FitToWorkArea(w, h);
+    if (w <= 0 || h <= 0) return;
+    if (w == g_winW && h == g_winH) {
+        SyncMenuVideoMode(w, h);
+        SaveWindowSize(w, h);
+        LOGI("Windowed mode already %dx%d (video mode #%d)", w, h, mode);
+        return;
+    }
+    // _RwD3D9VideoModes: array of 20-byte entries {Width, Height, RefreshRate, Format, Flags}.
+    // Windowed mode (#0) resets D3D9 with BackBufferWidth/Height=0 so D3D9 sizes the back buffer
+    // to the HWND client rect; resize the window first, then restore our borderless/framed style.
+    auto* modes = game::Ref<uint32_t*>(0xC97C48);
+    HWND hwnd = (HWND)game::GameWindow();
+    if (!modes || !hwnd) {
+        LOGW("SetVideoMode(%d): cannot resize windowed mode (modes=%p hwnd=%p)", mode, modes, hwnd);
+        return;
+    }
+    int prevW = g_winW, prevH = g_winH;
+    uint32_t prevMode0W = modes[0], prevMode0H = modes[1];
+    g_winW = w;
+    g_winH = h;
+    modes[0] = (uint32_t)w;
+    modes[1] = (uint32_t)h;
+    AdjustWindow(hwnd, w, h);
+    game::Ref<int32_t>(0xC97C18) = -1;  // _RwD3D9CurrentMode: bypass same-mode early return
+    g_changingVideoMode = true;
+    g_origSetVideoMode(0);
+    g_changingVideoMode = false;
+    if (game::Ref<int32_t>(0xC97C18) != 0) {
+        LOGW("Windowed resize to %dx%d failed, restoring %dx%d", w, h, prevW, prevH);
+        game::Ref<int32_t>(0xC97C18) = 0;
+        g_winW = prevW;
+        g_winH = prevH;
+        modes[0] = prevMode0W;
+        modes[1] = prevMode0H;
+        AdjustWindow(hwnd, prevW, prevH);
+        SyncMenuVideoMode(prevW, prevH);
+        return;
+    }
+    AdjustWindow(hwnd, w, h);
+    game::Ref<uint32_t>(0xC9BEE4) = (uint32_t)w;  // _RwD3D9DisplayMode.Width
+    game::Ref<uint32_t>(0xC9BEE8) = (uint32_t)h;  // _RwD3D9DisplayMode.Height
+    game::Ref<int32_t>(0xC17044) = w;             // RsGlobal.maximumWidth
+    game::Ref<int32_t>(0xC17048) = h;             // RsGlobal.maximumHeight
+    if (void* ps = game::Ref<void*>(0xC17054)) game::Field<int32_t>(ps, 8) = 0;  // psGlobal.fullScreen = FALSE
+    g_placementAttempts = 0;
+    SyncMenuVideoMode(w, h);
+    SaveWindowSize(w, h);
+    LOGI("Windowed mode resized to %dx%d (from video mode #%d)", w, h, mode);
 }
 
 using SelectDeviceFn = int(__cdecl*)();
@@ -277,6 +378,7 @@ int __cdecl HookSelectDevice() {
                 void* ps = game::Ref<void*>(0xC17054);
                 if (ps) game::Field<int32_t>(ps, 8) = 0;  // psGlobal.fullScreen = FALSE
                 if (HWND hwnd = (HWND)game::GameWindow()) AdjustWindow(hwnd, w, h);
+                SyncMenuVideoMode(w, h);
                 LOGI("Windowed mode %dx%d", w, h);
                 g_windowedActive = true;
             } else {
@@ -311,7 +413,6 @@ int __cdecl HookEngineStart() {
 // RenderWare's windowed video mode (#0) uses the desktop resolution reported by
 // IDirect3D9::GetAdapterDisplayMode. Reporting the requested window size instead makes RW create a
 // windowed device of exactly that size with all internal structures consistent.
-int g_winW = 0, g_winH = 0;
 using GetAdapterDisplayModeFn = HRESULT(WINAPI*)(IDirect3D9*, UINT, D3DDISPLAYMODE*);
 using Direct3DCreate9Fn = IDirect3D9*(WINAPI*)(UINT);
 GetAdapterDisplayModeFn g_origGetAdapterDisplayMode = nullptr;
@@ -466,8 +567,20 @@ void InstallGrabScreenFix() {
 
 void InstallWindowedMode() {
     auto& cfg = Cfg();
-    g_winW = cfg.width > 0 ? cfg.width : 1280;
-    g_winH = cfg.height > 0 ? cfg.height : 720;
+    // Use physical pixels so borderless mode and Display Setup resolutions match the screen under DPI scaling.
+    SetProcessDPIAware();
+    if (cfg.width > 0 && cfg.height > 0) {
+        g_winW = cfg.width;
+        g_winH = cfg.height;
+    } else if (cfg.borderless) {
+        RECT area = WindowArea();
+        g_winW = area.right - area.left;
+        g_winH = area.bottom - area.top;
+    } else {
+        g_winW = 1280;
+        g_winH = 720;
+    }
+    if (g_winW <= 0 || g_winH <= 0) g_winW = 1280, g_winH = 720;
     FitToWorkArea(g_winW, g_winH);
     HMODULE d3d9 = GetModuleHandleW(L"d3d9.dll");
     if (!d3d9) d3d9 = LoadLibraryW(L"d3d9.dll");
@@ -1119,8 +1232,7 @@ void ApplyWindowPlacement() {
         }
     }
     if (rc.right == g_winW && rc.bottom == g_winH && (style & WS_CAPTION) == (WindowStyle() & WS_CAPTION)) return;
-    static int attempts = 0;
-    if (++attempts > 5) return;  // something keeps resizing the window: stop fighting it
+    if (++g_placementAttempts > 5) return;  // something keeps resizing the window: stop fighting it
     LOGI("Window placement: client %ldx%ld style %08lX -> %dx%d", rc.right, rc.bottom, style, g_winW, g_winH);
     AdjustWindow(hwnd, g_winW, g_winH);
 }

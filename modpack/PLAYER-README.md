@@ -18,7 +18,9 @@ Start **Play-Modpack.cmd** from the game folder normally (not as administrator).
 
 Press **F9** for the co-op menu. The host creates a server and shares the invite
 code; the other player joins using that code. Mouse and car-entry fixes are
-included in the co-op client. New configurations default to borderless mode.
+included in the co-op client. New configurations default to borderless mode at
+your monitor's resolution; you can pick another resolution in GTA's Display
+Setup menu (or set `width`/`height` under `[game]` in `coop/coop.ini`).
 
 The setup verifies the full payload before making changes and backs up every
 file it replaces. Existing `coop/coop.ini` and `modloader/modloader.ini` are

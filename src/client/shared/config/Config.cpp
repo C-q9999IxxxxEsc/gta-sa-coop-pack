@@ -38,7 +38,10 @@ bool ClientConfig::Load(const std::wstring& coopDirectory) {
 
     nickname = SanitizeNickname(ini.Get("player", "name", nickname));
     if (nickname.size() < 2) nickname = "Player";
-    english = ToLower(ini.Get("player", "language", "ru")) == "en";  // configs made before the switch were Russian
+    std::string lang = ToLower(ini.Get("player", "language", ""));
+    if (!lang.empty()) english = lang == "en";
+    else if (ini.Get("player", "name", "").empty()) english = PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_RUSSIAN;
+    else english = false;  // configs made before the switch were Russian
     skin = ini.Get("player", "skin", skin);
 
     autoConnect = ini.GetBool("connect", "auto_connect", autoConnect);

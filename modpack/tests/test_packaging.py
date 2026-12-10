@@ -1,3 +1,4 @@
+import configparser
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -32,6 +33,14 @@ class PackagingTests(unittest.TestCase):
             with zipfile.ZipFile(root / "one.zip") as archive:
                 self.assertEqual(archive.namelist(), ["a.dat", "b.dat"])
                 self.assertEqual(archive.read("a.dat"), b"first")
+
+    def test_default_coop_ini_uses_auto_borderless(self):
+        cfg = configparser.ConfigParser()
+        cfg.read(ROOT / "modpack/config/coop/coop.ini", encoding="utf-8")
+        self.assertEqual(cfg.get("game", "windowed"), "1")
+        self.assertEqual(cfg.get("game", "borderless"), "1")
+        self.assertFalse(cfg.has_option("game", "width"))
+        self.assertFalse(cfg.has_option("game", "height"))
 
 
 if __name__ == "__main__":

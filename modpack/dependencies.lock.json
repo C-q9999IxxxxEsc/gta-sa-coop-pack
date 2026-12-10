@@ -1,0 +1,349 @@
+{
+  "schemaVersion": 1,
+  "archive": "modpack-dependencies.zip",
+  "archiveSha256": "29101ca307b29955f9ad2ea81cd538018a6a279baf4be3245f8e0c4e6be748df",
+  "files": [
+    {
+      "path": "$fastman92limitAdjuster.asi",
+      "sha256": "323f552c167ad705310118b5fcce91d3af4004016c11112a1a83cf4711c908ed",
+      "size": 11273728,
+      "component": "fastman92"
+    },
+    {
+      "path": "DllTricks.dll",
+      "sha256": "c0b0233dc7fd149e03b8aa70a5797430e06e4799a88e741632e03338882f9c40",
+      "size": 33792,
+      "component": "fastman92"
+    },
+    {
+      "path": "fastman92limitAdjuster_GTASA.ini",
+      "sha256": "e320c35b60edcf6bf1db82aa2d820f2bca61201d9839ef3d3ffe60aab109f59b",
+      "size": 16366,
+      "component": "fastman92"
+    },
+    {
+      "path": "MinHook.x86.dll",
+      "sha256": "1524fedc94de76295196f1efaa9380a77f743551fe51bcf942c14be32519d585",
+      "size": 14848,
+      "component": "fastman92"
+    },
+    {
+      "path": "modloader/.data/CHANGELOG.md",
+      "sha256": "c658dc51a6915e8263c5b009f4a5126ec0459753fe9fba3659ada87f01601ee8",
+      "size": 13035,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/Command Line Arguments.md",
+      "sha256": "4666450ff83a215caf6cdc22021df7cd24b488e1c707ccd0fbd2b4cad19f560e",
+      "size": 1187,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/config.ini.0",
+      "sha256": "8d0ad9d6ba4362d270b0d8604d9865cee8ffa185415499327ddd075567a33ebf",
+      "size": 977,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/Leia-me.md",
+      "sha256": "f846687faf463bc42f21053efc565b6ad3a52d4dc39d7bfc36d5219d3bc04ccc",
+      "size": 3717,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/LICENSE",
+      "sha256": "fdd80441e323a3ef4df8e47673b1e4cb4a90b54eb3ac0478dad1e69ab19c2d76",
+      "size": 1135,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/licenses/boost.txt",
+      "sha256": "00ad852a3b23b6debd5f770b64214d84ac2bd3e9bc4d28180d246106984b388b",
+      "size": 1539,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/licenses/cereal.txt",
+      "sha256": "d193d8bde2c5fdc87c957841cb2c219faa9a139d510b14787da779a9b6432442",
+      "size": 1741,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/licenses/tinympl.txt",
+      "sha256": "ff9638022eaa2119a4d5c973d4961b7e47de69c7247ba0aa539fa8efa1207f7a",
+      "size": 1564,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/licenses/utf8-cpp.txt",
+      "sha256": "c0aa239fbb34c870f73cff1ea03a170a5c25b8b2dbe5c068dda04a6a2086f49f",
+      "size": 1524,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/modloader.ini.0",
+      "sha256": "4a4f8fc15a496a5e39a9bf3b617685a29e8c7b326a6565514b2d63e5effd8695",
+      "size": 1228,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.asi.dll",
+      "sha256": "f3217d82ac6f036ea6ad7d059cdd2e0b693210f44de55b62cd1c0285864d9c10",
+      "size": 292864,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.asi.md",
+      "sha256": "91d62f0c7afb4d3088e05b6d609086221ef81cad2249d5fe0ff219e4157ee8b2",
+      "size": 508,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.bank.dll",
+      "sha256": "cace891a95b87e4a0fb5c886acc69c992cc64fbed495140bf839e4e4655922b1",
+      "size": 269312,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.bank.md",
+      "sha256": "60084b7e4ef6e5dd5372f8df3952f0ea02d6c8ff375164b6acbd35c4dd676371",
+      "size": 927,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.data.dll",
+      "sha256": "8f11cf187ee86e82b6de233ef29feb1d13e3049ce8960e7a2f7549c51774ba13",
+      "size": 3436544,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.data.md",
+      "sha256": "9294181ca7743f28c078ca13eb259338b2ef74661002a24c92f7a11b70d70f25",
+      "size": 3665,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.dmaudio.dll",
+      "sha256": "443356fb14a416f44771f82c1ac2a034ba5ebabb14225ce0355cb0f953141c2b",
+      "size": 165376,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.dmaudio.md",
+      "sha256": "3ced8a3db990f25a61df4fc84d82986bb2b805d3c2d055d17dc2a59b645f0fc4",
+      "size": 455,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.fx.dll",
+      "sha256": "49a178cf6250c7f3aced363438000f1db9d8a5787b55225896965bcb6c618f75",
+      "size": 353280,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.fx.md",
+      "sha256": "500688ac03414bdd17e8d084405b059953dff8ba0e71e8d46009bfb798484f0c",
+      "size": 392,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.movies.dll",
+      "sha256": "92269636092b8af2c61dbdd9907f9e704745203f5c8b966fd3f2a141e5045e62",
+      "size": 157696,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.movies.md",
+      "sha256": "94875bccd5db51562c8bba69e8df96a4769285b7cd84b3cd32ad0a8073b9ed41",
+      "size": 400,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.scm.dll",
+      "sha256": "a24381e1c782f45f69e4bf53811cea22a0b021fe049a72ba106d0396fe4be1c9",
+      "size": 155648,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.scm.md",
+      "sha256": "294939ab3ec2083d6928f853286c10ce62ac69eb9e212023f4e8cdd43e869798",
+      "size": 384,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.sprites.dll",
+      "sha256": "dc4b337e01792abe63eda4c3a893dc38a83ab304f2730b98353e944557277893",
+      "size": 452096,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.sprites.md",
+      "sha256": "0beda69fa492540902619bdd1f41b6878c61448c84755e13ec9fb2dbd64fbfed",
+      "size": 568,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.stream.dll",
+      "sha256": "b65afd93c4be2a3d6f4b996a1479a8107cff430938adf0e42336521b395ad196",
+      "size": 539136,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.stream.md",
+      "sha256": "69691f4b501abd2b7d815d83e04019d01906c5afd935055afdfb00d17f7f850e",
+      "size": 1449,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.text.dll",
+      "sha256": "b44987532eebb4f99e65ba4e5c776ee46a33c80ff8611902dbb7e4ecb5dc6cb8",
+      "size": 187904,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.text.md",
+      "sha256": "2df452bc48dfedec0f8220baa2fbfc04f5ab81b19878584c6cdfcd64639feee5",
+      "size": 426,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.tracks.dll",
+      "sha256": "5d9080075b77d872146318573f97f1de757b32a54aa02600cb33e89c7ba5a052",
+      "size": 190464,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins/gta3/std.tracks.md",
+      "sha256": "e4881ffdc037d2697fd18f4dc7979046b96974e885b4b7305d37a6c491824a9c",
+      "size": 469,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/plugins.ini.0",
+      "sha256": "2d534da354961d3c285e8cf11545476efd276ccb1d8b314f5f2659185f9c9bdb",
+      "size": 592,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/Profiles.md",
+      "sha256": "0dcaa417c75043aa6fca542b55543c2fc20508b2cd7ac9773e82f49f33462193",
+      "size": 4191,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/Readme.md",
+      "sha256": "8c1db2e0addaf1feb1481f34d0f192ecdd44cf77d9c2fd43d10bee95d380ac4e",
+      "size": 3562,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/.data/text/1033/menu.fxt",
+      "sha256": "89e38b1ce8136187631fe44f6e15af89a4de9d1a3b926d713c2aabc18319d561",
+      "size": 1379,
+      "component": "modloader"
+    },
+    {
+      "path": "modloader/CJ CLOTHING/cleo/cleo_text/v1 clothing list.fxt",
+      "sha256": "d62fa7125adfcd8dfbe165c87b0b97bbd69587c772b5706b463d42b6b451594c",
+      "size": 3547,
+      "component": "clothing"
+    },
+    {
+      "path": "modloader/CJ CLOTHING/cleo/cleo_text/v2 clothing list.fxt",
+      "sha256": "e1cf2d78382072714ca912831e68b4e0558bbbc0ef3ca64d6a4e1c9b81a71953",
+      "size": 2776,
+      "component": "clothing"
+    },
+    {
+      "path": "modloader/CJ CLOTHING/data/clothes.dat",
+      "sha256": "73a6be8c2c6ab7cef07055eb8fe125bd30e82dce8888ec02b0627eebeb069d3c",
+      "size": 5381,
+      "component": "clothing"
+    },
+    {
+      "path": "modloader/CJ CLOTHING/data/shopping.dat",
+      "sha256": "3dff6023b2afb53c784930bec2f0733aa995052374a178c8a585a655fc70ec71",
+      "size": 51442,
+      "component": "clothing"
+    },
+    {
+      "path": "modloader/CJ CLOTHING/models/player.img",
+      "sha256": "47fd8e5a68d764e3de4d767ef7dba3e2f98418e0eb9deb76ccf91ead1ac19fff",
+      "size": 119451648,
+      "component": "clothing"
+    },
+    {
+      "path": "modloader/FramerateVigilante/FramerateVigilante.ini",
+      "sha256": "19b149d8c8a8d3ffc40f2dccb6297ae645b35625a40325d6b00aef2de5682aef",
+      "size": 962,
+      "component": "framerate"
+    },
+    {
+      "path": "modloader/FramerateVigilante/FramerateVigilante.SA.asi",
+      "sha256": "b33ea88574e330d04ffb27050dc5659b31b2c18c485b86ab611d420e8083079b",
+      "size": 320640,
+      "component": "framerate"
+    },
+    {
+      "path": "modloader.asi",
+      "sha256": "64924c98bdd76b480db2a71a3cda7297620e78307f2cf3b9fe433d80807faa26",
+      "size": 673280,
+      "component": "modloader"
+    },
+    {
+      "path": "ReadMe/AuthenticClothingPackV2.txt",
+      "sha256": "377327a5a74a82731a76150986040021583e921398e774ed5ec8be937f3de034",
+      "size": 2416,
+      "component": "clothing"
+    },
+    {
+      "path": "ReadMe/SilentPatchSA.txt",
+      "sha256": "edf765b89113e367527eaf2e00005d5b7ac0c9eed6b2c037419f02f86617bce7",
+      "size": 25736,
+      "component": "silentpatch"
+    },
+    {
+      "path": "scripts/GTASA.WidescreenFix.asi",
+      "sha256": "4a4a51a35c41a8058f78b22ea87b9647283864d25d1c1aac286d430f43a8dfa5",
+      "size": 325120,
+      "component": "widescreen"
+    },
+    {
+      "path": "scripts/GTASA.WidescreenFix.ini",
+      "sha256": "942ffcaa9a5cf17e66ff86ef10fe463c3ede54609151f48d3f4c13999e3487f3",
+      "size": 1619,
+      "component": "widescreen"
+    },
+    {
+      "path": "scripts/ShoppingDatLimitAdjuster.ini",
+      "sha256": "e5ba6d4ee2babb92795e7069dafd2a923e4209156abadd5c4cde09d7b23c46fc",
+      "size": 274,
+      "component": "shopping"
+    },
+    {
+      "path": "scripts/ShoppingDatLimitAdjusterSA.dll",
+      "sha256": "e8832f86f4ec4bf8ae3e8605d8201679c3214d4f126091526ea5c67b3f5b48b4",
+      "size": 101888,
+      "component": "shopping"
+    },
+    {
+      "path": "SilentPatchSA.asi",
+      "sha256": "908e1d12e36ba809a8ce584be0bd29239349968259a5de593f9b0cc71dbb352b",
+      "size": 441856,
+      "component": "silentpatch"
+    },
+    {
+      "path": "SilentPatchSA.ini",
+      "sha256": "3a2288600762070f14434e30bb8f6c0fff25ce59962a630f629ea2b83d7e1ff4",
+      "size": 3661,
+      "component": "silentpatch"
+    },
+    {
+      "path": "zlib1.dll",
+      "sha256": "42967a768f341d9ce5174eb38a4d63754c3c41739e7d88f4e39cd7354c1fac71",
+      "size": 107520,
+      "component": "fastman92"
+    }
+  ]
+}

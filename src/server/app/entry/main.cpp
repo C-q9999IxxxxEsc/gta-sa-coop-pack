@@ -174,7 +174,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (a == L"--config" || a == L"--data") ++i;
     }
 
-    LOGI("%s сервер %s (протокол %u)", COOP_NAME, COOP_VERSION_STR, kProtocolVersion);
+    LOGI("%s сервер %s (протокол %u)", COOP_NAME, COOP_BUILD_LABEL, kProtocolVersion);
     if (!g_server.Start(cfg)) {
         LOGE("Сервер не запущен. Нажмите Enter для выхода.");
         getchar();

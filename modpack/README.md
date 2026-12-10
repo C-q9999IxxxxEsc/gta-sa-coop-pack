@@ -1,0 +1,117 @@
+# Maintainer guide
+
+## Repository layout
+
+```text
+src/                         Modified SA:COOP client, server and ASI loader
+tools/build.py               Compiler driver; includes shopping compatibility target
+tools/modpack.py             Dependency verification and full release packaging
+modpack/shopping-compat/     Previously local compatibility source
+modpack/config/              Non-personal defaults
+modpack/installer/           Setup, uninstall and play scripts
+modpack/dependencies.json    Audited dependency selection, versions and credits
+modpack/dependencies.lock.json Exact file and dependency-archive SHA-256 values
+modpack/tests/               Installer and package regression tests
+.modpack-cache/              Ignored third-party dependency cache
+dist/                       Ignored release output
+```
+
+## Build locally
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/get-toolchain.ps1
+python tools/modpack.py verify
+python tools/modpack.py build
+```
+
+The prepared local checkout already has the pinned cache. On a fresh clone:
+
+```powershell
+python tools/modpack.py build --dependencies "path\to\modpack-dependencies.zip"
+# Or, after the initial dependency release is hosted:
+python tools/modpack.py build --repository OWNER/REPOSITORY
+```
+
+No Python, Git, compiler or network dependency download is needed by friends:
+the assembled player ZIP is self-contained.
+
+Release builds require a clean worktree. `--allow-dirty` is for development
+packages and marks their build identity explicitly. The pack version comes
+from `modpack/version.json`; co-op's version/protocol remain upstream-compatible.
+Build identity appears in startup logs and `coop/modpack-build.json`.
+
+ZIP entries have stable order, timestamps and permissions. Dependency archives
+reproduce their pinned checksum. Compiler outputs are not promised to be
+bit-for-bit identical across different toolchain/platform versions.
+
+## First push and publication
+
+1. Create your empty GitHub repository (suggested name: `gta-sa-coop-pack`).
+2. Keep the original project remote named `upstream`; add your repository as `origin`:
+
+   ```powershell
+   git remote add origin https://github.com/YOUR-NAME/gta-sa-coop-pack.git
+   git push -u origin main
+   ```
+
+3. Create a GitHub Release tagged **`modpack-dependencies-v1`** and attach the
+   locally generated **`dist/modpack-dependencies.zip`**. This seeds the exact
+   third-party bytes for fresh-clone/CI builds; authors' notices are retained
+   and dependency provenance is in `dependencies.json`/`CREDITS.md`.
+   Redistribution terms are component-specific; the repository's MIT license
+   does not relicense third-party mods or assets.
+4. After the gameplay smoke checks, tag **`pack-v0.1.0`** and push that tag.
+   The modpack release workflow verifies the dependency bundle, builds from
+   source, runs automated tests and uploads the complete player ZIP + checksum.
+5. Alternatively, upload the locally built player ZIP and its checksum manually.
+
+These are publication instructions, not steps performed by local preparation.
+The first push's ordinary CI builds/checks source without needing the dependency
+release. Full modpack CI requires that initial dependency asset.
+
+## Dependency updates
+
+Normal builds never read an installed game. The initial lock was created by an
+explicit `snapshot` of allowlisted mods from the audited setup. It excludes
+the GTA executable, base archives, saves, logs, disabled plugins and backups.
+The snapshot includes the clothing replacement archive under Mod Loader, not
+the base game's `models/player.img`.
+
+To deliberately refresh dependencies:
+
+1. Prepare and gameplay-test an isolated installation.
+2. Back up the current lock/cache, remove those old generated files locally.
+3. Update versions/selectors in `dependencies.json`.
+4. Run `python tools/modpack.py snapshot --game "path\to\audited-game"`.
+5. Review the lock diff and supplied credits; bump `dependencyRelease` and
+   modpack version, then commit.
+6. Publish the new pinned dependency archive under the new dependency tag.
+
+The release builder only copies exact locked dependency files, source-controlled
+co-op asset directories, source-built binaries, notices and curated defaults.
+Symbols are kept in `build/release/bin` for debugging, not shipped in the player ZIP.
+
+FLA's optional data-file features are disabled in this configuration; only its
+required libraries and the clothing/cutscene-limit INI are selected.
+
+## Installer behavior
+
+Preflight verifies the exact executable, every payload checksum, duplicate
+plugins, ASI loader compatibility and conflicting VirtualStore files. It does
+not run the game. Existing personal co-op and Mod Loader INIs are preserved;
+fresh installs receive shared defaults. Unknown duplicate plugins and old
+VirtualStore overlays are reported for explicit resolution.
+
+All backups are verified before any payload copy. A persisted receipt allows
+rollback after errors or interrupted installation. Uninstall preserves modified
+files in recovery storage; it never recursively deletes game/save directories.
+Changing versions currently requires uninstalling the previous pack first.
+
+## Known follow-up work
+
+- The shopping shim retains its tested `DllMain` loading sequence. Moving
+  `LoadLibraryW` out of loader-lock context needs a separate initialization-order
+  design and gameplay regression test.
+- Wider executable compatibility needs code-level validation, not just relaxing
+  the installer's hash check.
+- Full gameplay and two-player testing remain interactive.

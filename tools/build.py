@@ -30,6 +30,17 @@ CC = TC / "i686-w64-mingw32-clang.exe"
 CXX = TC / "i686-w64-mingw32-clang++.exe"
 WINDRES = TC / "i686-w64-mingw32-windres.exe"
 
+
+def build_identity():
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip())
+    version = json.loads((ROOT / "modpack/version.json").read_text(encoding="utf-8"))["version"]
+    return {"version": version, "commit": commit, "dirty": dirty,
+            "buildId": commit[:12] + ("-dirty" if dirty else "")}
+
+
+IDENTITY = None
+
 COMMON_DEFS = ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-D_WIN32_WINNT=0x0601", "-D_CRT_SECURE_NO_WARNINGS"]
 WARN = ["-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
         "-Wno-invalid-offsetof", "-Wno-unused-function"]
@@ -88,7 +99,13 @@ def targets(extra=()):
         "libs": ["-lkernel32", "-luser32"],
         "ldflags": [str(ROOT / "src" / "loader" / "app" / "entry" / "vorbisFile.def")],
     }
-    return {"client": client, "server": server, "loader": loader}
+    shopping = {
+        "name": "shopping", "kind": "dll", "out": "ShoppingDatCompatibility.asi",
+        "sources": ["modpack/shopping-compat/shopping-compat.cpp"],
+        "includes": [], "defines": [], "cflags": ["-Werror"], "deps": [],
+        "libs": ["-lkernel32"],
+    }
+    return {"client": client, "server": server, "loader": loader, "shopping": shopping}
 
 
 def parse_depfile(text: str):
@@ -146,7 +163,9 @@ def compile_one(src, obj, flags, is_c):
 def build_flags(t, debug):
     opt = ["-O0", "-g"] if debug else ["-O2", "-g"]
     inc = [f"-I{ROOT / i}" for i in t["includes"]]
-    return opt + ["-gcodeview", "-m32", "-march=i686", "-mfpmath=sse", "-msse2", "-fno-strict-aliasing",
+    identity = IDENTITY or build_identity()
+    identity_flags = [f'-DCOOP_MODPACK_VERSION="{identity["version"]}"', f'-DCOOP_BUILD_ID="{identity["buildId"]}"']
+    return opt + identity_flags + ["-gcodeview", "-m32", "-march=i686", "-mfpmath=sse", "-msse2", "-fno-strict-aliasing",
                   "-ffunction-sections", "-fdata-sections"] + COMMON_DEFS + t.get("defines", []) + inc + t.get("cflags", [])
 
 
@@ -154,6 +173,12 @@ def compile_target(t, debug, pool, compdb):
     flags_c = build_flags(t, debug) + ["-std=c11"] + (["-w"] if "-w" in t.get("cflags", []) else WARN)
     flags_cpp = build_flags(t, debug) + ["-std=c++20"] + WARN
     objdir = BUILD / ("debug" if debug else "release") / "obj" / t["name"]
+    # A changed build identity or compiler flags must invalidate cached objects.
+    flags_file = objdir / "flags.json"
+    signature = json.dumps([str(CXX), flags_c, flags_cpp])
+    flags_changed = not flags_file.exists() or flags_file.read_text() != signature
+    if flags_changed and flags_file.exists():
+        flags_file.unlink()  # a failed rebuild must not leave the old signature valid
     jobs, objs = [], []
     for src in t["sources"]:
         is_c = src.endswith(".c")
@@ -162,7 +187,7 @@ def compile_target(t, debug, pool, compdb):
         flags = flags_c if is_c else flags_cpp
         compdb.append({"directory": str(ROOT), "file": str(ROOT / src),
                        "arguments": [str(CC if is_c else CXX)] + flags + ["-c", str(ROOT / src)]})
-        if needs_rebuild(obj, obj.with_suffix(".d"), ROOT / src):
+        if flags_changed or needs_rebuild(obj, obj.with_suffix(".d"), ROOT / src):
             jobs.append(pool.submit(compile_one, src, obj, flags, is_c))
     ok = True
     for j in jobs:
@@ -173,6 +198,9 @@ def compile_target(t, debug, pool, compdb):
             print(out)
         if rc != 0:
             ok = False
+    if ok:
+        objdir.mkdir(parents=True, exist_ok=True)
+        flags_file.write_text(signature)
     return ok, objs
 
 
@@ -265,12 +293,14 @@ def assemble_dist(debug):
 
 
 def main():
+    global IDENTITY
     ap = argparse.ArgumentParser()
     ap.add_argument("what", nargs="*", default=[])
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--clean", action="store_true")
     ap.add_argument("--with", dest="extra", action="append", default=[], metavar="DIR")
     args = ap.parse_args()
+    IDENTITY = build_identity()
     if args.clean:
         for out in ("release", "debug"):  # only the output: build/ may hold other local folders
             shutil.rmtree(BUILD / out, ignore_errors=True)
@@ -305,6 +335,10 @@ def main():
     (ROOT / "compile_commands.json").write_text(json.dumps(compdb, indent=1))
     if ok and "dist" in args.what:
         assemble_dist(args.debug)
+    if ok:
+        metadata = BUILD / ("debug" if args.debug else "release") / "build-info.json"
+        metadata.parent.mkdir(parents=True, exist_ok=True)
+        metadata.write_text(json.dumps(IDENTITY, indent=2) + "\n", encoding="utf-8")
     print("BUILD OK" if ok else "BUILD FAILED")
     return 0 if ok else 1
 

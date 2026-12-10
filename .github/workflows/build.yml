@@ -1,20 +1,22 @@
 # Builds SA:COOP on every push and pull request and keeps the archive as an artifact.
-# A tag like v0.2.0 also publishes the archive as a GitHub release, with the text of .github/release-notes.md.
+# Co-op-only releases use coop-v*; full modpack releases use modpack-release.yml.
 name: build
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["coop-v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +42,9 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8  # it prints the Russian texts it finds
 
+      - name: Test modpack installer and packaging
+        run: python -m unittest discover -s modpack/tests -v
+
       - name: Build the archive
         run: python tools/build.py dist
 
@@ -49,7 +54,7 @@ jobs:
           path: dist/SA-COOP.zip
 
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/coop-v')
         uses: softprops/action-gh-release@v2
         with:
           name: SA:COOP ${{ github.ref_name }}

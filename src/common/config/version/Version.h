@@ -3,6 +3,14 @@
 #define COOP_NAME "SA:COOP"
 #define COOP_VERSION_STR "0.3.5"  // tools/build.py gives the version resource its numbers from this
 
+#ifndef COOP_MODPACK_VERSION
+#define COOP_MODPACK_VERSION "development"
+#endif
+#ifndef COOP_BUILD_ID
+#define COOP_BUILD_ID "unknown"
+#endif
+#define COOP_BUILD_LABEL COOP_VERSION_STR " / pack " COOP_MODPACK_VERSION " / " COOP_BUILD_ID
+
 #ifndef RC_INVOKED  // the resource compiler reads only the macros above (VersionInfo.rc)
 #include <cstdint>
 

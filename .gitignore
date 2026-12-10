@@ -9,3 +9,7 @@ __pycache__/
 # local data that is not part of the project: the game's own files and the reverse engineering notes
 /game_files/
 /re/
+
+# Downloaded mod dependencies and local installation data
+/.modpack-cache/
+/.modpack-test/

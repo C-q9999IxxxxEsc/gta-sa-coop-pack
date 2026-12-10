@@ -1,7 +1,11 @@
 * text=auto
 # Windows tools and the files players open in Notepad keep CRLF
 *.bat text eol=crlf
+*.cmd text eol=crlf
 *.ps1 text eol=crlf
+# Keep the modpack's generated metadata and source portable.
+modpack/*.json text eol=lf
+modpack/config/** text eol=crlf
 package/** text eol=crlf
 *.png binary
 *.jpg binary

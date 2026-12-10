@@ -824,7 +824,7 @@ void Init(void* hModule) {
     cfg.Load(coopDir);  // reads -coopcfg; does not log
     std::wstring logPath = cfg.iniPath.substr(0, cfg.iniPath.size() - 4) + L".log";
     log::Open(logPath);
-    LOGI("%s %s (protocol %u) loaded, coop dir: %s, config: %s", COOP_NAME, COOP_VERSION_STR, kProtocolVersion,
+    LOGI("%s %s (protocol %u) loaded, coop dir: %s, config: %s", COOP_NAME, COOP_BUILD_LABEL, kProtocolVersion,
          WideToUtf8(coopDir).c_str(), WideToUtf8(cfg.iniPath).c_str());
     if (!cfg.verboseLog) log::SetMinLevel(log::Level::Info);
     if (RunBySamp()) {  // nothing of ours in SA-MP's game: not even the crash filter

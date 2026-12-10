@@ -1,0 +1,10 @@
+Widescreen Fix by ThirteenAG and contributors.
+The installed ASI is the unmodified archived GTA San Andreas Widescreen Fix.
+
+Release and source access:
+https://github.com/ThirteenAG/WidescreenFixesPack/releases/tag/gtasa-wshps
+https://github.com/ThirteenAG/WidescreenFixesPack
+https://github.com/ThirteenAG/WidescreenFixesPack/tree/gtasa-wshps
+
+The upstream repository's GPL-3.0 license is supplied in WidescreenFix-GPL-3.0.txt.
+The modpack's MIT source license does not replace the license of this separate plugin.

@@ -1,0 +1,38 @@
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("modpack_builder", ROOT / "tools/modpack.py")
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_path_validation(self):
+        for name in ("../escape", "/absolute", "C:/escape", "x\\y", "x/../y", "x./file", "x//file"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                builder.safe_path(ROOT, name)
+        self.assertEqual(builder.safe_path(ROOT, "scripts/plugin.asi"), ROOT / "scripts/plugin.asi")
+
+    def test_dependency_zip_reproducibility(self):
+        test_root = ROOT / ".modpack-test"
+        test_root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=test_root) as tmp:
+            root = Path(tmp)
+            payload = root / "payload"
+            payload.mkdir()
+            (payload / "b.dat").write_bytes(b"second")
+            (payload / "a.dat").write_bytes(b"first")
+            builder.make_zip(payload, root / "one.zip")
+            builder.make_zip(payload, root / "two.zip")
+            self.assertEqual(builder.sha(root / "one.zip"), builder.sha(root / "two.zip"))
+            with zipfile.ZipFile(root / "one.zip") as archive:
+                self.assertEqual(archive.namelist(), ["a.dat", "b.dat"])
+                self.assertEqual(archive.read("a.dat"), b"first")
+
+
+if __name__ == "__main__":
+    unittest.main()

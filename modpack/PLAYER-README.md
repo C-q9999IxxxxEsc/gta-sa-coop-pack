@@ -1,0 +1,74 @@
+# Install GTA SA Co-op Pack
+
+## Requirements
+
+- Windows, a complete classic GTA San Andreas installation, and no running game/server.
+- GTA SA 1.0 US: executable size 14,383,616 bytes; SHA-256
+  `a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26`.
+  The installer intentionally supports this exact audited build, because the
+  shopping compatibility fix depends on it. It does not supply or replace GTA.
+- A clean game copy is recommended. Both players should install the same modpack version.
+- Keep GTA's frame limiter enabled for Framerate Vigilante's configured 60 FPS limit.
+
+## Install and play
+
+Extract the entire release ZIP, run **Setup.cmd**, and select the GTA folder.
+If the directory needs administrator access, Windows may ask for elevation.
+Start **Play-Modpack.cmd** from the game folder normally (not as administrator).
+
+Press **F9** for the co-op menu. The host creates a server and shares the invite
+code; the other player joins using that code. Mouse and car-entry fixes are
+included in the co-op client. New configurations default to borderless mode.
+
+The setup verifies the full payload before making changes and backs up every
+file it replaces. Existing `coop/coop.ini` and `modloader/modloader.ini` are
+preserved. Other supplied INIs are installed with the pack's tested values.
+
+## Check without installing
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -GamePath "C:\Games\GTA San Andreas" -CheckOnly
+```
+
+## Undo or update
+
+Run **Uninstall.cmd**, select the same game folder, and then install the new
+version. The uninstaller restores overwritten files and removes files added by
+the pack. Files modified since installation are copied to the transaction's
+`modified` folder before restoration/removal.
+
+Receipts, backups and recovered files remain under:
+`<game>\.gta-sa-coop-pack\transactions\<id>\`.
+
+The installer does not manage or remove saves, server progress, player profiles,
+or runtime-generated logs. It leaves empty directories in place.
+If installation is interrupted (for example by a power failure), run
+**Uninstall.cmd** to recover from its recorded transaction.
+
+## If setup stops
+
+- **Unsupported executable:** this is not the supported game build; no files
+  were installed. A filename or size match alone is insufficient.
+- **Duplicate plugin:** move the reported old copy outside the game folder.
+  `ShoppingDatLimitAdjusterSA.asi` must not load separately: this pack loads
+  the renamed DLL through its compatibility ASI.
+- **Different ASI loader:** use a clean game copy. Setup does not guess whether
+  another loader supports this pack's startup sequence.
+- **VirtualStore:** old Windows programs can have redirected settings under
+  `%LOCALAPPDATA%\VirtualStore\Program Files (x86)\Rockstar Games\GTA San Andreas`.
+  Back these up. Using a writable game copy outside Program Files avoids the
+  old directory's redirected settings. Setup does not silently delete them.
+- **Damaged package:** extract a fresh copy. Do not mix files from different releases.
+- **Already installed:** rerunning the same installer verifies managed files
+  and does not create another layer of backups.
+
+## Diagnostics
+
+- Build identity: `<game>\coop\modpack-build.json` and client/server startup logs.
+- Co-op: `<game>\coop\coop.log`, `coop.old.log`, `crash.log`; Windows may redirect
+  these to VirtualStore if the game is under Program Files.
+- Shopping loader: `%TEMP%\ShoppingDatCompatibility.log`.
+- Server progress may live in `%LOCALAPPDATA%\SA-COOP\server-data`.
+
+Back up saves before gameplay testing. Automated installer tests do not replace
+testing clothing shops and a two-player session on your machines.

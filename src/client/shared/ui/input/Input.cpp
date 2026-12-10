@@ -73,6 +73,10 @@ void Input::SetKeyboardCapture(bool on) {
 // Ours then moves by the game's own reading of the mouse. Taking the game's device into the shared mode while ours was out
 // and back left it unacquired: the camera stood still after the window closed, and after joining, till an alt-tab.
 static bool GameMouseExclusive() {
+    // Our menu mouse fix (or SilentPatch) forces diMouseInit to use non-exclusive mode even in fullscreen.
+    // In that case Windows' cursor works; do not infer exclusive capture from the video mode alone.
+    static const uint8_t sharedMode[] = {0x30, 0xC0, 0x90, 0x90};
+    if (mem::Check(0x7469A0, sharedMode, sizeof sharedMode)) return false;
     auto* ps = game::Ref<uint8_t*>(0xC17054);  // RsGlobal.ps
     return ps && game::Field<int32_t>(ps, 0x08) && !game::Ref<uint8_t>(0xBA67A4);  // fullScreen, no menu of the game's
 }

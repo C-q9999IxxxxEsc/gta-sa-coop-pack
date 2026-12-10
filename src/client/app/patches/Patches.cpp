@@ -29,6 +29,37 @@ namespace coop::patches {
 namespace {
 
 // ---------------------------------------------------------------- mouse / focus
+void InstallMenuMouseFix() {
+    // GTA recreates the DirectInput mouse when opening/closing its menu. On modern Windows this can leave
+    // gameplay without mouse input. Keep one non-exclusive device across those transitions instead.
+    // The 1.0 US sites are also used by SilentPatch; accept its fix, but never overwrite an unknown patch.
+    struct Branch {
+        uintptr_t address;
+        uint8_t displacement;
+    };
+    static constexpr Branch branches[] = {{0x576CCC, 0x0F}, {0x576EBA, 0x0E}, {0x576F8A, 0x0E}};
+    static const uint8_t originalMode[] = {0x8A, 0x44, 0x24, 0x04};  // mov al, [esp+4]
+    static const uint8_t sharedMode[] = {0x30, 0xC0, 0x90, 0x90};    // xor al, al; nop; nop
+    if (!mem::Check(0x7469A0, originalMode, sizeof originalMode) &&
+        !mem::Check(0x7469A0, sharedMode, sizeof sharedMode)) {
+        LOGW("Menu mouse fix skipped: another mod changed diMouseInit");
+        return;
+    }
+    // Validate all sites before writing any of them.
+    for (const auto& branch : branches) {
+        const uint8_t original[] = {0x74, branch.displacement};
+        const uint8_t patched[] = {0xEB, branch.displacement};
+        if (!mem::Check(branch.address, original, sizeof original) &&
+            !mem::Check(branch.address, patched, sizeof patched)) {
+            LOGW("Menu mouse fix skipped: unexpected branch at 0x%X", (unsigned)branch.address);
+            return;
+        }
+    }
+    mem::Write(0x7469A0, sharedMode, sizeof sharedMode);
+    for (const auto& branch : branches) mem::Put<uint8_t>(branch.address, 0xEB);
+    LOGI("Menu mouse fix: persistent non-exclusive DirectInput device");
+}
+
 using MenuFn = void(__fastcall*)(void*, void*);
 MenuFn g_origCentreMouse = nullptr;
 void __fastcall HookCentreMousePointer(void* self, void* edx) {
@@ -1161,6 +1192,7 @@ void Apply() {
         mem::RedirectCall(0x4F15E1, (void*)&AudioIsForegroundApp, nullptr);  // CAEStreamThread::MainLoop
         mem::RedirectCallFn(0x748D9B, &HookIdleEvent, &g_origIdleEvent);    // WinMain -> RsEventHandler(rsIDLE)
     }
+    InstallMenuMouseFix();
     mem::HookFn(0x57C520, &HookCentreMousePointer, &g_origCentreMouse, "CMenuManager::CentreMousePointer");
     mem::RedirectCallFn(0x53E9F1, &HookIdleMouseSetPos, &g_origIdleMouseSetPos);  // Idle -> RsMouseSetPos
     mem::HookFn(0x53F3C0, &HookUpdateMouse, &g_origUpdateMouse, "CPad::UpdateMouse");

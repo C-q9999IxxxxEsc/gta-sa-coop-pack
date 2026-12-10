@@ -65,7 +65,8 @@ class InstallerTests(unittest.TestCase):
         (self.release / "manifest.json").write_text(json.dumps(self.manifest), encoding="utf-8")
 
     def run_setup(self, *args, succeeds=True):
-        env = dict(os.environ, LOCALAPPDATA=str(self.localappdata))
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+        env["LOCALAPPDATA"] = str(self.localappdata)
         result = subprocess.run(
             [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
              str(self.release / "Install.ps1"), "-GamePath", str(self.game), *args],

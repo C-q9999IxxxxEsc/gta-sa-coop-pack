@@ -59,4 +59,4 @@ jobs:
         with:
           name: SA:COOP ${{ github.ref_name }}
           files: dist/SA-COOP.zip
-          body_path: .github/release-notes.md
+          generate_release_notes: true

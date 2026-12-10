@@ -20,7 +20,7 @@ The real release can also be preflighted with `Install.ps1 -CheckOnly`.
 - Install on a separate clean supported GTA copy, including a path containing spaces.
 - Start through Play-Modpack.cmd; confirm the modpack version/commit in coop.log.
 - Verify F9 hosting, invitation and joining with matching pack versions.
-- Run `docs/MOUSE-FIX-TESTING.md` and `docs/CAR-ENTRY-TESTING.md`.
+- Check menu mouse input (Esc/F9/Alt-Tab) and occupied-seat car entry (passenger redirect instead of carjacking).
 - Visit clothing stores; buy and equip new items, leave the store, save and reload.
 - Check the shopping diagnostic says loaded and protections restored.
 - Confirm borderless display at monitor resolution, Display Setup resolution switching, widescreen HUD and Framerate Vigilante with limiter on.

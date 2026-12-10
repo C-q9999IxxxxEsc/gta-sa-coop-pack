@@ -28,9 +28,9 @@ associates, ebrahem1, crow-crow, subhuman67859, Kalikokyle, Talha Hyder,
 Slurpaza and Tony Iron. The readme links to
 https://gtaforums.com/topic/985222-endochronics-thrift-store/.
 
-The custom mouse/car-entry changes and shopping compatibility loader are
-maintained in this repository. The shopping vendor DLL is unmodified, only
-renamed from `.asi` to `.dll` for controlled initialization.
+The custom mouse/car-entry changes, `PedRobbery.asi`, and the shopping
+compatibility loader are maintained in this repository. The shopping vendor DLL
+is unmodified, only renamed from `.asi` to `.dll` for controlled initialization.
 
 Co-op animation, skin and voice content is inherited from upstream's `package/coop`.
-See `README.upstream.md` in the source repository for upstream asset credits.
+See the [upstream SA:COOP repository](https://github.com/Karimov-Akbar/sa-coop) for upstream asset credits.

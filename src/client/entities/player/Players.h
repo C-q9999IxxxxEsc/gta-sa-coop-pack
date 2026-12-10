@@ -182,6 +182,7 @@ private:
     uint64_t m_markSentMs = 0;  // our mark's colour went out last then
     PadState m_lastSentPad;
     game::CVehicle* m_enterReported = nullptr;
+    int m_enterReportedSeat = -2;  // resend when an entry changes from driver (-1) to passenger in the same car
     uint8_t m_bringFrom = 0xFF;  // AllowBring
     uint64_t m_bringUntil = 0;
     bool m_exitReported = false;

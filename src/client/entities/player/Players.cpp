@@ -1420,6 +1420,7 @@ void Players::OnGameStarted() {
     g_copyGroup = -1;  // the groups were made anew with the world (CPedGroups::Init)
     m_knockOffSaved = -1;  // the new world's player has its own
     m_enterReported = nullptr;
+    m_enterReportedSeat = -2;
     m_lastCar = -1;  // another world
     m_exitReported = false;
     // world was (re)created: our peds are gone, they will be respawned from the next states
@@ -1659,7 +1660,35 @@ void Players::HandlePassenger(uint8_t from, Reader& r) {
     rp.seat = seat;
 }
 
+static int NearestFreeSeat(CVehicle* v, const CVector& from);
+
+// The driver's state can arrive before its ped is seated here. Count both, but never count the entrant's own
+// state as another driver. Friendly fire permits damage, not accidentally taking a friend's seat with the enter key.
+static bool OtherPlayerDrives(CVehicle* v, CPed* entrant) {
+    if (!v || !Net().Online()) return false;
+    CPed* driver = v->Driver();
+    if (driver && driver != entrant &&
+        (driver == FindPlayerPed(0) || Players::Instance().FindByPed(driver))) return true;
+    NetVehicle* nv = Vehicles::Instance().Find(v);
+    if (!nv) return false;
+    for (const auto& [id, rp] : Players::Instance().All())
+        if (rp.ped != entrant && rp.hasState && rp.mode == RemotePlayer::Mode::Driver &&
+            rp.vehNetId == nv->netId && NowMs() - rp.stateRecvMs < 3000 &&
+            !(rp.state.flags & OnFootState::F_DEAD))
+            return true;
+    return false;
+}
+
 static void StartEnter(RemotePlayer& rp, NetVehicle& nv, int8_t seat) {
+    // A delayed driver request must not play a carjacking animation against the player already at the wheel here.
+    // This also covers requests queued while the vehicle's model was loading.
+    if (seat < 0 && OtherPlayerDrives(nv.veh, rp.ped)) {
+        if (EnteringCar(rp.ped)) Cmd(0x0792).I(rp.pedHandle).Run();
+        int freeSeat = NearestFreeSeat(nv.veh, rp.ped->GetPosition());
+        if (freeSeat < 0) return;  // full: stay outside, never fall back to the driver's seat
+        seat = (int8_t)freeSeat;
+        LOGI("Remote player %d enters occupied car %04X as passenger %d", rp.id, nv.netId, seat);
+    }
     rp.enterTaskMs = NowMs();
     if (seat < 0)
         Cmd(0x05CB).I(rp.pedHandle).I(nv.handle).I(10000).Run();  // TASK_ENTER_CAR_AS_DRIVER
@@ -2256,7 +2285,7 @@ static int NearestFreeSeat(CVehicle* v, const CVector& from) {
     int best = -1;
     float bestDist = 0.0f;
     for (int s = 0; s < v->MaxPassengers() && s < 8; ++s) {
-        if (v->Passengers()[s] || Peds::Instance().SeatClaimed(v, s)) continue;
+        if (v->Passengers()[s] || Peds::Instance().SeatClaimed(v, s) || PlayerInSeat(v, s)) continue;
         float d = 1e6f;
         if (int door = Call<0x64F190, int>(v, s); door >= 0) {  // CCarEnterExit::ComputeTargetDoorToEnterAsPassenger
             CVector at;
@@ -2324,35 +2353,39 @@ void Players::DetectCarTasks() {
     auto find = [intel](int t) { return intel ? CallMethod<0x681740, void*>((uint8_t*)intel + 4, t) : nullptr; };  // FindActiveTaskByType
     void* task = nullptr;
     int type = -1;
-    for (int t : {TASK_ENTER_CAR_AS_DRIVER, TASK_ENTER_CAR_AS_PASSENGER, TASK_ENTER_CAR_AS_PASSENGER_TIMED})
+    for (int t : {TASK_ENTER_CAR_AS_DRIVER, TASK_ENTER_CAR_AS_DRIVER_TIMED,
+                  TASK_ENTER_CAR_AS_PASSENGER, TASK_ENTER_CAR_AS_PASSENGER_TIMED})
         if (!task && (task = find(t))) type = t;
     if (!task && find(TASK_LEAVE_CAR)) type = TASK_LEAVE_CAR;
     bool passenger = type == TASK_ENTER_CAR_AS_PASSENGER || type == TASK_ENTER_CAR_AS_PASSENGER_TIMED;
-    if ((type == TASK_ENTER_CAR_AS_DRIVER || passenger) && task) {
+    bool driver = type == TASK_ENTER_CAR_AS_DRIVER || type == TASK_ENTER_CAR_AS_DRIVER_TIMED;
+    if ((driver || passenger) && task) {
         auto* target = Field<CVehicle*>(task, 0x0C);  // CTaskComplexEnterCar::m_Car, ...AsPassengerTimed::m_TargetCar
         // The other player drives it: the enter key goes for a passenger seat at once, as G does. The driver's way
         // (held half a second for a seat) had been told to the other game already, and its copy dragged it out (#29).
-        if (type == TASK_ENTER_CAR_AS_DRIVER && target && IsVehicleValid(target) && target->Driver() &&
-            FindByPed(target->Driver()) && !Net().FriendlyFire()) {
+        if (driver && target && IsVehicleValid(target) && OtherPlayerDrives(target, me)) {
             Cmd(0x0792).I(GetPedRef(me)).Run();  // CLEAR_CHAR_TASKS_IMMEDIATELY
+            m_enterReported = nullptr;
+            m_enterReportedSeat = -2;
             if (int s = NearestFreeSeat(target, me->GetPosition()); s >= 0) {
                 Cmd(0x05CA).I(GetPedRef(me)).I(GetVehicleRef(target)).I(10000).I(s).Run();  // TASK_ENTER_CAR_AS_PASSENGER
                 LOGI("The other player drives this car: a passenger seat (%d) instead", s);
             }
             return;
         }
-        if (target && target != m_enterReported && IsVehicleValid(target)) {
-            m_enterReported = target;
+        int seat = -1;
+        if (type == TASK_ENTER_CAR_AS_PASSENGER_TIMED)
+            seat = SeatOfTargetDoor(Field<int32_t>(task, 0x14));
+        else if (passenger)
+            seat = SeatOfTargetDoor(Field<int32_t>(task, 0x14) ? Field<int32_t>(task, 0x14) : Field<int32_t>(task, 0x1C));
+        if (target && (target != m_enterReported || seat != m_enterReportedSeat) && IsVehicleValid(target)) {
             // what decides the SMG in hand once in (CPed::RemoveWeaponWhenEnteringVehicle, 0x5E6370): the saved weapon
             // empty (55), drive-bys allowed, rounds in the SMG slot (#42: sometimes it is not given)
             LOGD("Entering a car: saved weapon %d, drive-by %d, SMG slot %d with %d, in hand %d", Field<int32_t>(me, 0x70C),
                  Field<uint8_t>(PlayerInfo(0), 0x153), me->Weapons()[4].type, me->Weapons()[4].ammoTotal, me->ActiveWeapon().type);
             if (NetVehicle* nv = Vehicles::Instance().EnsureNetworked(target)) {
-                int seat = -1;
-                if (type == TASK_ENTER_CAR_AS_PASSENGER_TIMED)  // the door the command chose for its seat (0: any)
-                    seat = SeatOfTargetDoor(Field<int32_t>(task, 0x14));
-                else if (passenger)  // m_TargetDoor once at the door, else m_TargetSeat (a door too)
-                    seat = SeatOfTargetDoor(Field<int32_t>(task, 0x14) ? Field<int32_t>(task, 0x14) : Field<int32_t>(task, 0x1C));
+                m_enterReported = target;
+                m_enterReportedSeat = seat;
                 Writer w(proto::G_PLAYER_ENTER_CAR);
                 w.U16(nv->netId);
                 w.I8((int8_t)seat);
@@ -2361,6 +2394,7 @@ void Players::DetectCarTasks() {
         }
     } else if (!me->InVehicle()) {
         m_enterReported = nullptr;
+        m_enterReportedSeat = -2;
     }
     if (type == TASK_LEAVE_CAR && me->InVehicle()) {
         if (!m_exitReported) {
@@ -2452,6 +2486,19 @@ void Players::OnPreProcess() {
         if (rp.ped) KeepApart(rp);
         if (rp.ped) KeepWalkSet(rp);
     }
+    // Recheck after all received seats have been applied and before the engine advances the entry animations.
+    // A driver request may have started while the car was still empty locally.
+    for (auto& [id, rp] : m_remote) {
+        if (!rp.ped || rp.ped->InVehicle() || !rp.ped->Intelligence()) continue;
+        for (int type : {TASK_ENTER_CAR_AS_DRIVER, TASK_ENTER_CAR_AS_DRIVER_TIMED}) {
+            void* task = CallMethod<0x681740, void*>((uint8_t*)rp.ped->Intelligence() + 4, type);
+            CVehicle* v = task ? Field<CVehicle*>(task, 0x0C) : nullptr;
+            if (!v || !IsVehicleValid(v) || !OtherPlayerDrives(v, rp.ped)) continue;
+            if (NetVehicle* nv = Vehicles::Instance().Find(v)) StartEnter(rp, *nv, -1);
+            break;
+        }
+    }
+    DetectCarTasks();
 }
 
 // The copy walks with its owner's body (CPlayerPed::GetDefaultPlayerMotionGroup on its stats, applied while it is

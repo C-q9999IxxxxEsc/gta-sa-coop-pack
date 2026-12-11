@@ -24,9 +24,15 @@ included in the co-op client. New configurations default to borderless mode at
 your monitor's resolution; you can pick another resolution in GTA's Display
 Setup menu (or set `width`/`height` under `[game]` in `coop/coop.ini`).
 
+Aim at any on-foot pedestrian (**Right Mouse Button**) for RDR2-style interaction
+prompts in the bottom-right corner: **R** to Rob/Threaten/Shake Down (when armed),
+**Y** to Greet, **N** to Antagonize, and **X** to Defuse or Let Go. Keybinds and
+witness settings can be customized in `scripts/PedRobbery.ini`.
+
 The setup verifies the full payload before making changes and backs up every
-file it replaces. Existing `coop/coop.ini` and `modloader/modloader.ini` are
-preserved. Other supplied INIs are installed with the pack's tested values.
+file it replaces. Existing `coop/coop.ini`, `modloader/modloader.ini`, and
+`scripts/PedRobbery.ini` are preserved. Other supplied INIs are installed with
+the pack's tested values.
 
 ## Check without installing & CLI mod selection
 
@@ -80,6 +86,7 @@ If installation is interrupted (for example by a power failure), run
 - Co-op: `<game>\coop\coop.log`, `coop.old.log`, `crash.log`; Windows may redirect
   these to VirtualStore if the game is under Program Files.
 - Shopping loader: `%TEMP%\ShoppingDatCompatibility.log`.
+- Ped robbery mod: `%TEMP%\PedRobbery.log`.
 - Server progress may live in `%LOCALAPPDATA%\SA-COOP\server-data`.
 
 Back up saves before gameplay testing. Automated installer tests do not replace

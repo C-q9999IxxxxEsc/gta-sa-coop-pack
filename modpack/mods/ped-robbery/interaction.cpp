@@ -163,6 +163,8 @@ struct TrackedPed {
     uint32_t lastAimedMs = 0;
     uint32_t pendingReplyMs = 0;
     uint16_t pendingReplyCtx = 0;
+    std::string pendingReplySpeaker;
+    std::string pendingReplySubtitle;
     uint32_t lastInteractionMs = 0;
 };
 
@@ -184,6 +186,11 @@ uint32_t g_flashUntilMs = 0;
 std::string g_feedbackText;
 uint32_t g_feedbackColor = 0xF2EEE4;
 uint32_t g_feedbackUntilMs = 0;
+
+std::string g_subtitleSpeaker;
+std::string g_subtitleText;
+uint32_t g_subtitleSpeakerColor = 0xE8C266;
+uint32_t g_subtitleUntilMs = 0;
 
 int g_witnessHandle = -1;
 uint32_t g_pendingWantedMs = 0;
@@ -270,6 +277,45 @@ void ShowFeedback(const std::string& text, uint32_t colorRgb, uint32_t now, uint
     g_feedbackUntilMs = now + durationMs;
 }
 
+const char* SpeakerNameForPedType(int32_t pedType) {
+    switch (pedType) {
+        case PED_TYPE_DEALER: return "Dealer";
+        case PED_TYPE_GANG1: return "Ballas";
+        case PED_TYPE_GANG2: return "Grove Street";
+        case PED_TYPE_GANG3: return "Vagos";
+        case PED_TYPE_GANG4: return "Rifa";
+        case PED_TYPE_GANG5: return "Da Nang Boys";
+        case PED_TYPE_GANG6: return "Mafia";
+        case PED_TYPE_GANG7: return "Triads";
+        case PED_TYPE_GANG8: return "Aztecas";
+        case PED_TYPE_GANG9:
+        case PED_TYPE_GANG10: return "Gang Member";
+        case PED_TYPE_COP: return "Officer";
+        case PED_TYPE_MEDIC: return "Paramedic";
+        case PED_TYPE_FIREMAN: return "Firefighter";
+        case PED_TYPE_CRIMINAL: return "Hustler";
+        case PED_TYPE_BUM: return "Drifter";
+        default: return "Stranger";
+    }
+}
+
+void ShowSubtitle(const std::string& speaker, const std::string& line, uint32_t speakerRgb,
+                  uint32_t now, uint32_t durationMs = 2800) {
+    if (!g_cfg.enableSubtitles || line.empty()) return;
+    g_subtitleSpeaker = speaker;
+    g_subtitleText = line;
+    g_subtitleSpeakerColor = speakerRgb;
+    g_subtitleUntilMs = now + durationMs;
+}
+
+void QueueNpcReply(TrackedPed& tp, int32_t pedType, uint16_t ctx, const char* replyLine,
+                   uint32_t now, uint32_t delayMs = 1200) {
+    tp.pendingReplyMs = now + delayMs;
+    tp.pendingReplyCtx = ctx;
+    tp.pendingReplySpeaker = SpeakerNameForPedType(pedType);
+    tp.pendingReplySubtitle = replyLine ? replyLine : "";
+}
+
 void SaySafe(CPed* ped, uint16_t primaryCtx, uint16_t fallbackCtx = 0xFFFF) {
     if (!g_cfg.enableSpeech || !ped) return;
     if (PedSay(ped, primaryCtx, 0) < 0 && fallbackCtx != 0xFFFF) {
@@ -285,6 +331,9 @@ void ResetAll() {
     g_flashUntilMs = 0;
     g_feedbackText.clear();
     g_feedbackUntilMs = 0;
+    g_subtitleSpeaker.clear();
+    g_subtitleText.clear();
+    g_subtitleUntilMs = 0;
     g_witnessHandle = -1;
     g_pendingWantedMs = 0;
     g_lastFighterScanMs = 0;
@@ -536,9 +585,16 @@ void HandleWitnesses(CPed* me, CPed* victim, uint32_t now) {
 
 void StartHoldUp(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, int weapClass) {
     int meHandle = GetPedRef(me);
-    PedProfile prof = ProfileForPedType(ped->PedType());
+    int32_t pt = ped->PedType();
+    PedProfile prof = ProfileForPedType(pt);
 
     SaySafe(me, g_cfg.speechRob, g_cfg.speechRobAlt);
+    static constexpr const char* kCjRob[] = {
+        "Hands up! Empty your pockets!",
+        "Don't move! Hand over the cash!",
+        "Stick 'em up! Give me what you got!",
+    };
+    ShowSubtitle("CJ", kCjRob[RandRange(0, 2)], 0x8ED498, now, 2200);
 
     int complyPct = (weapClass >= 2) ? prof.complyGunPct : prof.complyMeleePct;
     if (tp.state == PedDisposition::Fleeing) complyPct = std::min(complyPct, 42);
@@ -549,8 +605,12 @@ void StartHoldUp(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
         tp.lastAimedMs = now;
         tp.lastHandsUpRefreshMs = now;
         tp.dropCashAtMs = now + 1050;
-        tp.pendingReplyMs = now + 380;
-        tp.pendingReplyCtx = g_cfg.speechRobbed;
+        static constexpr const char* kComply[] = {
+            "Alright, alright! Take it, just don't shoot!",
+            "Here, take my money! Please don't hurt me!",
+            "Okay! Dropping it right now, man!",
+        };
+        QueueNpcReply(tp, pt, g_cfg.speechRobbed, kComply[RandRange(0, 2)], now, 950);
 
         ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
         ScriptCmd(op::TASK_TURN_CHAR_TO_FACE_CHAR).I(handle).I(meHandle).Run();
@@ -570,11 +630,14 @@ void StartHoldUp(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
     if (RollPct(prof.resistPct)) {
         SaySafe(ped, g_cfg.speechAntagonize, g_cfg.speechRobbed);
         EngageHostileFight(handle, meHandle, tp);
+        const char* resistLine = prof.isCop ? "Drop the weapon! You're going down!" : "You picked the wrong one, fool!";
+        QueueNpcReply(tp, pt, g_cfg.speechAntagonize, resistLine, now, 850);
         ShowFeedback(prof.isCop ? "OFFICER FIGHTING BACK!" : "TARGET RESISTED!", 0xE0544A, now, 2600);
     } else {
         tp.state = PedDisposition::Fleeing;
         SaySafe(ped, g_cfg.speechPanic, g_cfg.speechRobbed);
         ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(55.0f).I(16000).Run();
+        QueueNpcReply(tp, pt, g_cfg.speechPanic, "Somebody help! He's crazy!", now, 800);
         ShowFeedback("TARGET FLED!", 0xE8A848, now, 2400);
     }
 }
@@ -586,11 +649,13 @@ void DoRobAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
     }
 
     int meHandle = GetPedRef(me);
-    PedProfile prof = ProfileForPedType(ped->PedType());
+    int32_t pt = ped->PedType();
+    PedProfile prof = ProfileForPedType(pt);
 
     if (tp.state == PedDisposition::HeldUp) {
         // Hurry the cash drop.
         SaySafe(me, g_cfg.speechRob, g_cfg.speechRobAlt);
+        ShowSubtitle("CJ", "Hurry it up! Drop the cash right now!", 0x8ED498, now, 2000);
         if (tp.dropCashAtMs > now + 200) tp.dropCashAtMs = now + 200;
         ShowFeedback("EMPTY YOUR POCKETS!", 0xE8C266, now, 1500);
         return;
@@ -600,12 +665,12 @@ void DoRobAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
         // Shake down for a hidden stash (risky!).
         tp.shakenDown = true;
         SaySafe(me, g_cfg.speechRob, g_cfg.speechRobAlt);
+        ShowSubtitle("CJ", "I know you're holding out. Give me the rest!", 0x8ED498, now, 2200);
         if (RollPct(45)) {
             int bonus = RandRange(std::max(8, prof.minCash / 2), std::max(25, prof.maxCash / 3));
             DropRobberyCash(me, ped, bonus);
             tp.state = PedDisposition::Empty;
-            tp.pendingReplyMs = now + 350;
-            tp.pendingReplyCtx = g_cfg.speechRobbed;
+            QueueNpcReply(tp, pt, g_cfg.speechRobbed, "Okay! That's really everything I got!", now, 950);
             char buf[48];
             std::snprintf(buf, sizeof(buf), "HIDDEN STASH +$%d!", bonus);
             ShowFeedback(buf, 0x7ED97E, now, 2800);
@@ -615,11 +680,13 @@ void DoRobAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
             if (RollPct(prof.resistPct)) {
                 SaySafe(ped, g_cfg.speechAntagonize);
                 EngageHostileFight(handle, meHandle, tp);
+                QueueNpcReply(tp, pt, g_cfg.speechAntagonize, "That's it! I'm done with this!", now, 850);
                 ShowFeedback("THEY SNAPPED!", 0xE0544A, now, 2400);
             } else {
                 tp.state = PedDisposition::Fleeing;
                 SaySafe(ped, g_cfg.speechPanic);
                 ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(55.0f).I(15000).Run();
+                QueueNpcReply(tp, pt, g_cfg.speechPanic, "I don't have anything else! Leave me alone!", now, 850);
                 ShowFeedback("NOTHING LEFT - FLED!", 0xE8A848, now, 2400);
             }
         }
@@ -636,7 +703,8 @@ void DoRobAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
 
 void DoGreetAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now) {
     int meHandle = GetPedRef(me);
-    bool nonGang = !IsGangPedType(ped->PedType());
+    int32_t pt = ped->PedType();
+    bool nonGang = !IsGangPedType(pt);
     SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
 
     if (tp.state == PedDisposition::Idle || tp.state == PedDisposition::Friendly) {
@@ -644,28 +712,68 @@ void DoGreetAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now
         tp.state = PedDisposition::Friendly;
         ScriptCmd(op::TASK_TURN_CHAR_TO_FACE_CHAR).I(handle).I(meHandle).Run();
         ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4000).Run();
-        tp.pendingReplyMs = now + 520;
-        tp.pendingReplyCtx = g_cfg.speechGreet;
 
         if (!nonGang) {
+            bool allied = IsAlliedGangPed(ped);
+            ShowSubtitle("CJ", allied ? "What's up, homie? Everything good?" : "Hey, what's happening?", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet,
+                          allied ? "All good, CJ. Holding down the block!" : "Yeah, we're cool. Keep it moving.",
+                          now, 1150);
             ShowFeedback(tp.greetCount == 1 ? "GREETED" : "CHATTING...", 0xD8D4C8, now, 1800);
         } else if (tp.greetCount == 1) {
+            static constexpr const char* kCjGreet[] = {
+                "Hey there, how's it going?",
+                "What's up? Nice day out here.",
+                "Hey, how you doing today?",
+            };
+            static constexpr const char* kNpcGreet[] = {
+                "Hey! Doing alright, thanks.",
+                "Not too bad, man. Take it easy.",
+                "Doing fine, how about yourself?",
+            };
+            ShowSubtitle("CJ", kCjGreet[RandRange(0, 2)], 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, kNpcGreet[RandRange(0, 2)], now, 1150);
             ShowFeedback("GREETED STRANGER", 0xD8D4C8, now, 1800);
         } else if (tp.greetCount == 2) {
+            static constexpr const char* kCjComp[] = {
+                "Hey, looking sharp today!",
+                "I dig your style, for real.",
+                "You're carrying yourself well out here.",
+            };
+            static constexpr const char* kNpcComp[] = {
+                "Aw, appreciate that! Made my day.",
+                "Hey, thanks man! You too.",
+                "Well thank you! Nice to hear something good.",
+            };
+            ShowSubtitle("CJ", kCjComp[RandRange(0, 2)], 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, kNpcComp[RandRange(0, 2)], now, 1150);
             ShowFeedback("COMPLIMENTED!", 0x8ED498, now, 2000);
         } else {
+            static constexpr const char* kCjJoke[] = {
+                "Wild drivers out here in Los Santos, right?",
+                "You always look this busy, or just today?",
+                "Can't catch a break in this city, huh?",
+            };
+            static constexpr const char* kNpcJoke[] = {
+                "Haha, tell me about it! Crazy town.",
+                "Man, you ain't lying. Los Santos never sleeps!",
+                "Heh, gotta laugh or you'll lose your mind here.",
+            };
             static constexpr const char* kBanter[] = {
                 "SHARED A LAUGH",
                 "GOOD VIBES!",
                 "FRIENDLY BANTER",
             };
-            ShowFeedback(kBanter[RandRange(0, 2)], 0x8ED498, now, 2000);
+            int idx = RandRange(0, 2);
+            ShowSubtitle("CJ", kCjJoke[idx], 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, kNpcJoke[idx], now, 1200);
+            ShowFeedback(kBanter[idx], 0x8ED498, now, 2000);
         }
     } else if (tp.state == PedDisposition::Agitated) {
         tp.state = PedDisposition::Friendly;
         tp.antagonizeCount = 0;
-        tp.pendingReplyMs = now + 500;
-        tp.pendingReplyCtx = g_cfg.speechDefuse;
+        ShowSubtitle("CJ", "My bad, didn't mean nothing by it.", 0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechDefuse, "Alright, alright... forget about it.", now, 1150);
         ShowFeedback(nonGang ? "APOLOGY ACCEPTED" : "TENSION EASED", 0x8ED498, now, 2000);
     }
 }
@@ -678,17 +786,18 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
     if (tp.state == PedDisposition::Agitated) {
         // Warn an agitated non-gang ped to back off.
         SaySafe(me, g_cfg.speechAntagonize);
+        ShowSubtitle("CJ", "Walk away before things get ugly.", 0x8ED498, now, 2200);
         if (RollPct(60)) {
             tp.state = PedDisposition::Fleeing;
             tp.antagonizeCount = 0;
             ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
             ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(35.0f).I(10000).Run();
-            tp.pendingReplyMs = now + 400;
-            tp.pendingReplyCtx = g_cfg.speechDefuse;
+            QueueNpcReply(tp, pt, g_cfg.speechDefuse, "Fine! I don't want any trouble.", now, 1000);
             ShowFeedback("THEY BACKED DOWN", 0x8ED498, now, 2200);
         } else {
             SaySafe(ped, g_cfg.speechAntagonize);
             EngageHostileFight(handle, meHandle, tp);
+            QueueNpcReply(tp, pt, g_cfg.speechAntagonize, "Make me walk away, punk!", now, 900);
             ShowFeedback("PROVOKED INTO FIGHT!", 0xE0544A, now, 2400);
         }
         return;
@@ -701,34 +810,48 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
     if (tp.state == PedDisposition::Idle) {
         tp.state = PedDisposition::Friendly;
         SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
-        tp.pendingReplyMs = now + 520;
-        tp.pendingReplyCtx = g_cfg.speechGreet;
+        static constexpr const char* kCjChat[] = {
+            "How's the neighborhood treating you?",
+            "Anything interesting going on around here?",
+            "Quiet day out on the streets, huh?",
+        };
+        static constexpr const char* kNpcChat[] = {
+            "Just trying to get through the day, man.",
+            "Same old, same old around this block.",
+            "Keeping my head down and staying out of trouble.",
+        };
         static constexpr const char* kSmallTalk[] = {
             "CHATTING ABOUT WEATHER",
             "STRUCK UP A CHAT",
             "CASUAL SMALL TALK",
         };
-        ShowFeedback(kSmallTalk[RandRange(0, 2)], 0xD8D4C8, now, 2000);
+        int idx = RandRange(0, 2);
+        ShowSubtitle("CJ", kCjChat[idx], 0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechGreet, kNpcChat[idx], now, 1200);
+        ShowFeedback(kSmallTalk[idx], 0xD8D4C8, now, 2000);
         return;
     }
 
     // Friendly non-gang archetype-specific dialogue options!
     SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
-    tp.pendingReplyMs = now + 520;
-    tp.pendingReplyCtx = g_cfg.speechGreet;
 
     switch (pt) {
         case PED_TYPE_MEDIC: {
             if (!tp.specialTalkDone) {
                 tp.specialTalkDone = true;
+                ShowSubtitle("CJ", "Hey doc, think you can patch me up?", 0x8ED498, now, 2200);
                 float maxHp = std::max(100.0f, me->MaxHealth());
                 if (me->Health() < maxHp - 1.0f) {
                     me->Health() = std::min(maxHp, me->Health() + 15.0f);
+                    QueueNpcReply(tp, pt, g_cfg.speechGreet, "Hold still... there, that should patch you up.", now, 1150);
                     ShowFeedback("PARAMEDIC PATCHED YOU UP +15 HP", 0x7ED97E, now, 2800);
                 } else {
+                    QueueNpcReply(tp, pt, g_cfg.speechGreet, "You look fit as a fiddle to me!", now, 1150);
                     ShowFeedback("MEDIC: LOOKING HEALTHY!", 0x8ED498, now, 2200);
                 }
             } else {
+                ShowSubtitle("CJ", "Thanks again for looking out, doc.", 0x8ED498, now, 2200);
+                QueueNpcReply(tp, pt, g_cfg.speechGreet, "No problem. Stay safe out there.", now, 1150);
                 ShowFeedback("MEDIC: STAY SAFE OUT THERE", 0x8ED498, now, 2000);
             }
             return;
@@ -739,11 +862,17 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
                 if (pinfo && pinfo->money >= 5) {
                     pinfo->money -= 5;
                     tp.specialTalkDone = true;
+                    ShowSubtitle("CJ", "Here, take five bucks. Get yourself something to eat.", 0x8ED498, now, 2200);
+                    QueueNpcReply(tp, pt, g_cfg.speechGreet, "Bless you, man! Thank you so much!", now, 1200);
                     ShowFeedback("GAVE $5 - DRIFTER GRATEFUL!", 0x7ED97E, now, 2600);
                 } else {
+                    ShowSubtitle("CJ", "Sorry man, I'm flat broke myself.", 0x8ED498, now, 2200);
+                    QueueNpcReply(tp, pt, g_cfg.speechDefuse, "It's alright... tough times out here.", now, 1150);
                     ShowFeedback("NOT ENOUGH CASH ($5)", 0xE8A848, now, 2000);
                 }
             } else {
+                ShowSubtitle("CJ", "Take care of yourself out here, alright?", 0x8ED498, now, 2200);
+                QueueNpcReply(tp, pt, g_cfg.speechGreet, "Appreciate you, brother. Stay blessed!", now, 1150);
                 ShowFeedback("DRIFTER: BLESS YOU, MAN!", 0x8ED498, now, 2000);
             }
             return;
@@ -754,7 +883,15 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
                 "OFFICER: ALL QUIET ON THIS BEAT",
                 "OFFICER: STAY OUT OF TROUBLE",
             };
-            ShowFeedback(kCopLines[RandRange(0, 2)], 0xD8D4C8, now, 2400);
+            static constexpr const char* kCopSubs[] = {
+                "Keep it moving, citizen. Nothing to see here.",
+                "All quiet on this beat so far. Keep it that way.",
+                "Stay out of trouble and we won't have a problem.",
+            };
+            int idx = RandRange(0, 2);
+            ShowSubtitle("CJ", "Quiet shift today, officer?", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, kCopSubs[idx], now, 1150);
+            ShowFeedback(kCopLines[idx], 0xD8D4C8, now, 2400);
             return;
         }
         case PED_TYPE_FIREMAN: {
@@ -762,7 +899,14 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
                 "FIREFIGHTER: JUST DOING OUR JOB!",
                 "FIREFIGHTER: APPRECIATE IT!",
             };
-            ShowFeedback(kFireLines[RandRange(0, 1)], 0x8ED498, now, 2200);
+            static constexpr const char* kFireSubs[] = {
+                "Just doing our job, pal! Stay safe.",
+                "Appreciate that! Someone's gotta keep this city standing.",
+            };
+            int idx = RandRange(0, 1);
+            ShowSubtitle("CJ", "Appreciate what you guys do out here.", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, kFireSubs[idx], now, 1150);
+            ShowFeedback(kFireLines[idx], 0x8ED498, now, 2200);
             return;
         }
         case PED_TYPE_DEALER: {
@@ -771,7 +915,15 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
                 "DEALER: ONLY DEALING REGULARS",
                 "DEALER: EYES ON THE CORNERS",
             };
-            ShowFeedback(kDealerLines[RandRange(0, 2)], 0xE8C266, now, 2400);
+            static constexpr const char* kDealerSubs[] = {
+                "Keep your voice down, man... cops are everywhere.",
+                "I only deal with regulars. Move along.",
+                "Keep your eyes on the corners if you're hanging around here.",
+            };
+            int idx = RandRange(0, 2);
+            ShowSubtitle("CJ", "You holding anything good?", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, kDealerSubs[idx], now, 1150);
+            ShowFeedback(kDealerLines[idx], 0xE8C266, now, 2400);
             return;
         }
         case PED_TYPE_CRIMINAL: {
@@ -780,7 +932,15 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
                 "TIP: CHECK QUIET ALLEYS",
                 "TIP: WATCH OUT FOR WITNESSES",
             };
-            ShowFeedback(kHustlerLines[RandRange(0, 2)], 0xE8C266, now, 2600);
+            static constexpr const char* kHustlerSubs[] = {
+                "Word to the wise: street dealers carry heavy cash.",
+                "Quiet alleys are best if you don't want heat on you.",
+                "Watch out for witnesses before you pull anything stupid.",
+            };
+            int idx = RandRange(0, 2);
+            ShowSubtitle("CJ", "Know any easy scores around here?", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, kHustlerSubs[idx], now, 1200);
+            ShowFeedback(kHustlerLines[idx], 0xE8C266, now, 2600);
             return;
         }
         case PED_TYPE_PROSTITUTE: {
@@ -788,7 +948,14 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
                 "FLIRTED - SHE SMILED BACK",
                 "SMOOTH TALKING...",
             };
-            ShowFeedback(kFlirtLines[RandRange(0, 1)], 0xE8B4D4, now, 2200);
+            static constexpr const char* kFlirtSubs[] = {
+                "Well hello to you too, smooth talker.",
+                "Heh, you sure know how to talk to a lady.",
+            };
+            int idx = RandRange(0, 1);
+            ShowSubtitle("CJ", "Hey there, you're looking good today.", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, kFlirtSubs[idx], now, 1150);
+            ShowFeedback(kFlirtLines[idx], 0xE8B4D4, now, 2200);
             return;
         }
         default: {
@@ -801,14 +968,32 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
                     "RUMOR: CLUCKIN' BELL IS FRESH",
                     "RUMOR: GANGS ACTIVE NEARBY",
                 };
-                ShowFeedback(kRumors[RandRange(0, 4)], 0xE8C266, now, 2800);
+                static constexpr const char* kRumorSubs[] = {
+                    "Heard those corner dealers walk around with stacks of cash.",
+                    "Folks have been showing off lowriders over at Unity Station.",
+                    "Cops have been patrolling real heavy around here lately.",
+                    "Cluckin' Bell down the street just put out a fresh batch.",
+                    "Watch yourself, rival gang sets been roaming nearby.",
+                };
+                int idx = RandRange(0, 4);
+                ShowSubtitle("CJ", "Heard anything interesting around here lately?", 0x8ED498, now, 2200);
+                QueueNpcReply(tp, pt, g_cfg.speechGreet, kRumorSubs[idx], now, 1200);
+                ShowFeedback(kRumors[idx], 0xE8C266, now, 2800);
             } else {
                 static constexpr const char* kMoreChat[] = {
                     "CHATTING ABOUT LOS SANTOS",
                     "NICE TALKING WITH YOU",
                     "PASSING THE TIME...",
                 };
-                ShowFeedback(kMoreChat[RandRange(0, 2)], 0xD8D4C8, now, 2000);
+                static constexpr const char* kMoreSubs[] = {
+                    "Yeah, Los Santos sure is something else.",
+                    "Nice talking with you. Don't get into trouble!",
+                    "Anyway, gotta keep moving soon.",
+                };
+                int idx = RandRange(0, 2);
+                ShowSubtitle("CJ", "Crazy city we live in, huh?", 0x8ED498, now, 2200);
+                QueueNpcReply(tp, pt, g_cfg.speechGreet, kMoreSubs[idx], now, 1150);
+                ShowFeedback(kMoreChat[idx], 0xD8D4C8, now, 2000);
             }
             (void)prof;
             return;
@@ -818,7 +1003,8 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
 
 void DoAntagonizeAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now) {
     int meHandle = GetPedRef(me);
-    PedProfile prof = ProfileForPedType(ped->PedType());
+    int32_t pt = ped->PedType();
+    PedProfile prof = ProfileForPedType(pt);
     bool alliedGang = IsAlliedGangPed(ped);
     SaySafe(me, g_cfg.speechAntagonize);
 
@@ -830,14 +1016,16 @@ void DoAntagonizeAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_
             tp.state = PedDisposition::Agitated;
             ScriptCmd(op::TASK_TURN_CHAR_TO_FACE_CHAR).I(handle).I(meHandle).Run();
             ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4000).Run();
-            tp.pendingReplyMs = now + 520;
-            tp.pendingReplyCtx = g_cfg.speechAntagonize;
+            ShowSubtitle("CJ", "Man, you're slacking out here!", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechAntagonize,
+                          pt == PED_TYPE_GANG8 ? "Take it easy, ese, we're on the same side!" : "Hey CJ, chill out man!",
+                          now, 1150);
             ShowFeedback("ALLY ANNOYED", 0xE8A848, now, 2000);
         } else {
             tp.state = PedDisposition::Agitated;
             ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
-            tp.pendingReplyMs = now + 450;
-            tp.pendingReplyCtx = g_cfg.speechAntagonize;
+            ShowSubtitle("CJ", "Whatever, get out of my face.", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechAntagonize, "Man, whatever. I ain't got time for this.", now, 1100);
             ShowFeedback("ALLY BRUSHED YOU OFF", 0xE8A848, now, 2000);
         }
         return;
@@ -845,50 +1033,69 @@ void DoAntagonizeAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_
 
     if (tp.state == PedDisposition::HeldUp || tp.state == PedDisposition::Robbed) {
         // Taunting a held-up ped: may make them bolt or fight!
+        ShowSubtitle("CJ", "Look at you shaking like a leaf!", 0x8ED498, now, 2200);
         if (RollPct(35)) {
             tp.handsUp = false;
             ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
             if (RollPct(prof.resistPct)) {
                 EngageHostileFight(handle, meHandle, tp);
+                QueueNpcReply(tp, pt, g_cfg.speechAntagonize, "Screw this! I'm taking you down!", now, 900);
                 ShowFeedback("PROVOKED INTO FIGHT!", 0xE0544A, now, 2400);
             } else {
                 tp.state = PedDisposition::Fleeing;
                 ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(50.0f).I(15000).Run();
+                QueueNpcReply(tp, pt, g_cfg.speechPanic, "Get away from me! Help!", now, 900);
                 ShowFeedback("SCARED OFF!", 0xE8A848, now, 2200);
             }
         } else {
-            tp.pendingReplyMs = now + 420;
-            tp.pendingReplyCtx = g_cfg.speechRobbed;
+            QueueNpcReply(tp, pt, g_cfg.speechRobbed, "Please man, I already gave you everything!", now, 1050);
             ShowFeedback("INTIMIDATED TARGET", 0xE8A848, now, 1800);
         }
         return;
     }
 
     if (tp.antagonizeCount == 1) {
-        bool switchedUp = (tp.state == PedDisposition::Friendly && !IsGangPedType(ped->PedType()));
+        bool switchedUp = (tp.state == PedDisposition::Friendly && !IsGangPedType(pt));
         tp.state = PedDisposition::Agitated;
         ScriptCmd(op::TASK_TURN_CHAR_TO_FACE_CHAR).I(handle).I(meHandle).Run();
         ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4500).Run();
-        tp.pendingReplyMs = now + 520;
-        tp.pendingReplyCtx = g_cfg.speechAntagonize;
+        static constexpr const char* kCjInsult[] = {
+            "What the hell are you looking at?",
+            "You got a problem or something?",
+            "Get that ugly mug out of my way.",
+        };
+        static constexpr const char* kNpcMad[] = {
+            "Hey, watch your mouth!",
+            "Who the hell you think you're talking to?!",
+            "Back off before you regret it!",
+        };
+        ShowSubtitle("CJ", switchedUp ? "Actually, never mind... you're annoying." : kCjInsult[RandRange(0, 2)],
+                     0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechAntagonize,
+                      switchedUp ? "Whoa! What's your problem all of a sudden?!" : kNpcMad[RandRange(0, 2)],
+                      now, 1150);
         ShowFeedback(switchedUp ? "SWITCHED UP ON THEM!" : "TARGET AGITATED", 0xE8A848, now, 2000);
     } else {
         ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
+        ShowSubtitle("CJ", "Yeah, that's what I thought. Keep running your mouth!", 0x8ED498, now, 2200);
         if (RollPct(std::max(30, prof.resistPct))) {
             SaySafe(ped, g_cfg.speechAntagonize);
             EngageHostileFight(handle, meHandle, tp);
+            QueueNpcReply(tp, pt, g_cfg.speechAntagonize, "Alright, that's it! You're dead!", now, 900);
             ShowFeedback("STARTED A FIGHT!", 0xE0544A, now, 2400);
         } else {
             tp.state = PedDisposition::Fleeing;
             SaySafe(ped, g_cfg.speechPanic);
             ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(50.0f).I(14000).Run();
+            QueueNpcReply(tp, pt, g_cfg.speechPanic, "Man, you're crazy! I'm outta here!", now, 900);
             ShowFeedback("TARGET WALKED OFF", 0xE8A848, now, 2000);
         }
     }
 }
 
-void DoDefuseAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
+void DoDefuseAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now) {
     int meHandle = GetPedRef(me);
+    int32_t pt = ped ? ped->PedType() : PED_TYPE_CIVMALE;
     SaySafe(me, g_cfg.speechDefuse, g_cfg.speechGreet);
 
     if (tp.handsUp) {
@@ -896,6 +1103,8 @@ void DoDefuseAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
         tp.state = PedDisposition::Fleeing;
         ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
         ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(45.0f).I(12000).Run();
+        ShowSubtitle("CJ", "Alright, get out of here! Go!", 0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechDefuse, "Thank you! I'm leaving right now!", now, 950);
         ShowFeedback("LET TARGET GO", 0x8ED498, now, 2200);
         return;
     }
@@ -903,13 +1112,14 @@ void DoDefuseAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
     if (tp.state == PedDisposition::Agitated) {
         tp.state = PedDisposition::Friendly;
         tp.antagonizeCount = 0;
-        tp.pendingReplyMs = now + 480;
-        tp.pendingReplyCtx = g_cfg.speechDefuse;
+        ShowSubtitle("CJ", "Easy now, relax. We're cool.", 0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechDefuse, "Alright, cool. Just watch it next time.", now, 1150);
         ShowFeedback("DEFUSED SITUATION", 0x8ED498, now, 2200);
         return;
     }
 
     if (tp.state == PedDisposition::Hostile) {
+        ShowSubtitle("CJ", "Hold up! Calm down, I don't want a fight!", 0x8ED498, now, 2200);
         if (RollPct(40)) {
             tp.state = PedDisposition::Idle;
             tp.antagonizeCount = 0;
@@ -918,10 +1128,10 @@ void DoDefuseAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
                 if (CPed* targetPed = GetPed(handle)) SetPedDefaultDecisionMaker(targetPed);
                 tp.decisionOverridden = false;
             }
-            tp.pendingReplyMs = now + 480;
-            tp.pendingReplyCtx = g_cfg.speechDefuse;
+            QueueNpcReply(tp, pt, g_cfg.speechDefuse, "Yeah, you better back off...", now, 1100);
             ShowFeedback("CALMED DOWN!", 0x8ED498, now, 2200);
         } else {
+            QueueNpcReply(tp, pt, g_cfg.speechAntagonize, "Too late for talking now!", now, 950);
             ShowFeedback("DEFUSE FAILED!", 0xE0544A, now, 2000);
         }
         return;
@@ -930,8 +1140,8 @@ void DoDefuseAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
     if (tp.state == PedDisposition::Friendly) {
         tp.state = PedDisposition::Idle;
         ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
-        tp.pendingReplyMs = now + 420;
-        tp.pendingReplyCtx = g_cfg.speechDefuse;
+        ShowSubtitle("CJ", "Alright, take it easy. Catch you later.", 0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechDefuse, "See you around! Take care.", now, 1150);
         ShowFeedback("SAID FAREWELL", 0xD8D4C8, now, 1800);
         return;
     }
@@ -939,8 +1149,8 @@ void DoDefuseAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
     if (tp.state == PedDisposition::Idle) {
         ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
         ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(18.0f).I(6000).Run();
-        tp.pendingReplyMs = now + 380;
-        tp.pendingReplyCtx = g_cfg.speechDefuse;
+        ShowSubtitle("CJ", "Excuse me, keep it moving.", 0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechDefuse, "Alright, I'm going, I'm going.", now, 1000);
         ShowFeedback("TOLD TO MOVE ALONG", 0xD8D4C8, now, 1800);
     }
 }
@@ -965,10 +1175,14 @@ void UpdateTrackedPeds(CPed* me, int currentTargetHandle, int weapClass, uint32_
             continue;
         }
 
-        // Delayed ped voice reply so CJ & ped don't overlap.
+        // Delayed ped voice & subtitle reply so CJ and the NPC don't talk over each other.
         if (tp.pendingReplyMs != 0 && now >= tp.pendingReplyMs) {
             tp.pendingReplyMs = 0;
             SaySafe(ped, tp.pendingReplyCtx);
+            if (!tp.pendingReplySubtitle.empty()) {
+                ShowSubtitle(tp.pendingReplySpeaker, tp.pendingReplySubtitle, 0xE8C266, now, 2800);
+                tp.pendingReplySubtitle.clear();
+            }
         }
 
         // Complete robbery cash drop after compliance beat.
@@ -1278,7 +1492,7 @@ void TickInteraction() {
                         DoTalkAction(me, pendingPed, g_pendingAction.handle, tp, now);
                         break;
                     case ActionKind::Defuse:
-                        DoDefuseAction(me, g_pendingAction.handle, tp, now);
+                        DoDefuseAction(me, pendingPed, g_pendingAction.handle, tp, now);
                         break;
                     case ActionKind::Greet:
                         DoGreetAction(me, pendingPed, g_pendingAction.handle, tp, now);
@@ -1331,7 +1545,7 @@ void TickInteraction() {
                         DoTalkAction(me, target, targetHandle, tp, now);
                         break;
                     case ActionKind::Defuse:
-                        DoDefuseAction(me, targetHandle, tp, now);
+                        DoDefuseAction(me, target, targetHandle, tp, now);
                         break;
                     case ActionKind::Greet:
                         DoGreetAction(me, target, targetHandle, tp, now);
@@ -1371,6 +1585,19 @@ void TickInteraction() {
     } else {
         g_hud.feedbackAlpha = 0.0f;
         g_hud.feedbackText.clear();
+    }
+
+    // Update bottom-center conversation subtitle fade.
+    if (g_cfg.enableSubtitles && !g_subtitleText.empty() && now < g_subtitleUntilMs) {
+        g_hud.subtitleSpeaker = g_subtitleSpeaker;
+        g_hud.subtitleText = g_subtitleText;
+        g_hud.subtitleSpeakerColor = g_subtitleSpeakerColor;
+        uint32_t left = g_subtitleUntilMs - now;
+        g_hud.subtitleAlpha = left < 400 ? static_cast<float>(left) / 400.0f : 1.0f;
+    } else {
+        g_hud.subtitleAlpha = 0.0f;
+        g_hud.subtitleSpeaker.clear();
+        g_hud.subtitleText.clear();
     }
 }
 

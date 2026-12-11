@@ -50,6 +50,12 @@ struct HudModel {
     std::string feedbackText;
     uint32_t feedbackColor = 0xF2EEE4;
     float feedbackAlpha = 0.0f;
+
+    // Bottom-center GTA-style conversation subtitle (CJ line -> NPC reply).
+    std::string subtitleSpeaker;  // e.g. "CJ", "Stranger", "Paramedic"
+    std::string subtitleText;
+    uint32_t subtitleSpeakerColor = 0xE8C266;
+    float subtitleAlpha = 0.0f;
 };
 
 struct PedProfile {

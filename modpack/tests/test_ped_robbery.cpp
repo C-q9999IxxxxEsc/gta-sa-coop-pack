@@ -32,6 +32,7 @@ int main() {
         "MeleeRange=5.5\n"
         "TalkRange=8.0\n"
         "WitnessWantedChance=150\n"
+        "EnableSubtitles=0\n"
         "EnableWanted=false\n"
         "[Keys]\n"
         "RobKey=E\n"
@@ -46,6 +47,7 @@ int main() {
     assert(std::fabs(cfg.meleeRange - 5.5f) < 0.01f);
     assert(std::fabs(cfg.talkRange - 8.0f) < 0.01f);
     assert(cfg.witnessWantedChance == 100);  // clamped
+    assert(cfg.enableSubtitles == false);
     assert(cfg.enableWanted == false);
     assert(cfg.robKey == 'E');
     assert(cfg.greetKey == 'G');

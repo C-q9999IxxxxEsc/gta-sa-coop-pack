@@ -4,6 +4,11 @@
     {
       "id": "silentpatch",
       "name": "SilentPatch SA",
+      "description": "Core engine bug fixes, script fixes, and intro skipping.",
+      "category": "fixes",
+      "required": false,
+      "defaultEnabled": true,
+      "dependsOn": [],
       "version": "installed snapshot; exact binaries pinned by SHA-256",
       "author": "Silent",
       "upstream": "https://github.com/CookiePLMonster/SilentPatch",
@@ -12,6 +17,11 @@
     {
       "id": "widescreen",
       "name": "Widescreen Fix (archived)",
+      "description": "Proper widescreen aspect ratio and HUD scaling (archived gtasa-wshps build).",
+      "category": "fixes",
+      "required": false,
+      "defaultEnabled": true,
+      "dependsOn": [],
       "version": "gtasa-wshps",
       "author": "ThirteenAG and contributors",
       "upstream": "https://github.com/ThirteenAG/WidescreenFixesPack/releases/tag/gtasa-wshps",
@@ -20,16 +30,33 @@
     {
       "id": "modloader",
       "name": "Mod Loader",
+      "description": "Loads mods from modloader/ without modifying base game archives.",
+      "category": "core-mods",
+      "required": false,
+      "defaultEnabled": true,
+      "dependsOn": [],
       "version": "0.3.10",
       "author": "LINK/2012 and contributors",
       "upstream": "https://github.com/thelink2012/modloader",
       "files": ["modloader.asi"],
       "trees": ["modloader/.data"],
-      "exclude": ["config.ini", "plugins.ini", "modloader.ini"]
+      "exclude": ["config.ini", "plugins.ini", "modloader.ini"],
+      "configs": [
+        {
+          "from": "repo:modpack/config/modloader/modloader.ini",
+          "to": "modloader/modloader.ini",
+          "preserveExisting": true
+        }
+      ]
     },
     {
       "id": "framerate",
       "name": "Framerate Vigilante SA",
+      "description": "60 FPS support with fixes for high-FPS physics and swimming bugs.",
+      "category": "fixes",
+      "required": false,
+      "defaultEnabled": true,
+      "dependsOn": ["modloader"],
       "version": "2026-01-10",
       "author": "Junior_Djjr; ThirteenAG, HzanRsxa2959, martonp96, 0x416c69, void",
       "upstream": "https://www.mixmods.com.br",
@@ -38,6 +65,11 @@
     {
       "id": "clothing",
       "name": "Authentic Clothing Pack V2",
+      "description": "Expanded authentic CJ clothing catalog loaded via Mod Loader.",
+      "category": "content",
+      "required": false,
+      "defaultEnabled": true,
+      "dependsOn": ["modloader", "fastman92", "shopping-compat"],
       "version": "2",
       "author": "See ReadMe/AuthenticClothingPackV2.txt for supplied credits",
       "upstream": "https://gtaforums.com/topic/985222-endochronics-thrift-store/",
@@ -47,6 +79,11 @@
     {
       "id": "shopping",
       "name": "ShoppingDatLimitAdjuster",
+      "description": "Raises shopping.dat item limits for Authentic Clothing Pack V2.",
+      "category": "compat",
+      "required": false,
+      "defaultEnabled": true,
+      "dependsOn": [],
       "version": "Clothing Pack V2 supplied binary",
       "author": "ArtemMaps/wuzimu7171",
       "files": ["scripts/ShoppingDatLimitAdjusterSA.dll", "scripts/ShoppingDatLimitAdjuster.ini"]
@@ -54,6 +91,11 @@
     {
       "id": "fastman92",
       "name": "fastman92 Limit Adjuster",
+      "description": "Raises clothing and cutscene directory limits.",
+      "category": "compat",
+      "required": false,
+      "defaultEnabled": true,
+      "dependsOn": [],
       "version": "7.6",
       "author": "fastman92",
       "upstream": "https://www.fastman92.com",

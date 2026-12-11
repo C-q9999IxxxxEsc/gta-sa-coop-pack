@@ -12,8 +12,10 @@
 
 ## Install and play
 
-Extract the entire release ZIP, run **Setup.cmd**, and select the GTA folder.
-If the directory needs administrator access, Windows may ask for elevation.
+Extract the entire release ZIP, run **Setup.cmd**, select the GTA folder, and
+choose which optional mods to enable in the checkbox picker (dependencies are
+selected automatically). If the directory needs administrator access, Windows
+may ask for elevation.
 Start **Play-Modpack.cmd** from the game folder normally (not as administrator).
 
 Press **F9** for the co-op menu. The host creates a server and shares the invite
@@ -26,18 +28,26 @@ The setup verifies the full payload before making changes and backs up every
 file it replaces. Existing `coop/coop.ini` and `modloader/modloader.ini` are
 preserved. Other supplied INIs are installed with the pack's tested values.
 
-## Check without installing
+## Check without installing & CLI mod selection
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -GamePath "C:\Games\GTA San Andreas" -CheckOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -GamePath "C:\Games\GTA San Andreas" -DisableMods clothing
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -GamePath "C:\Games\GTA San Andreas" -EnableMods clothing
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -GamePath "C:\Games\GTA San Andreas" -Mods core,silentpatch,widescreen
 ```
 
-## Undo or update
+## Enable/disable mods, update, or uninstall
 
-Run **Uninstall.cmd**, select the same game folder, and then install the new
-version. The uninstaller restores overwritten files and removes files added by
-the pack. Files modified since installation are copied to the transaction's
-`modified` folder before restoration/removal.
+- **Toggle mods or update in place:** Close GTA San Andreas and run **Setup.cmd**
+  again against the same game folder. Your currently enabled mods are pre-checked;
+  unchecking an optional mod removes its files cleanly (any edited INI files are
+  backed up under `modified\`), and newer releases update in place without needing
+  to uninstall first.
+- **Full uninstall:** Run **Uninstall.cmd** and select the same game folder. The
+  uninstaller restores your original pre-modpack files and removes all files added
+  by the pack. Files modified since installation are copied to the transaction's
+  `modified` folder before restoration/removal.
 
 Receipts, backups and recovered files remain under:
 `<game>\.gta-sa-coop-pack\transactions\<id>\`.

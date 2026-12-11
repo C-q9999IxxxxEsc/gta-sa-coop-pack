@@ -23,7 +23,24 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TC = ROOT / "toolchain" / "llvm-mingw" / "bin"
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mod_registry
+
+
+def resolve_toolchain_bin():
+    local = ROOT / "toolchain" / "llvm-mingw" / "bin"
+    if (local / "i686-w64-mingw32-clang++.exe").exists():
+        return local
+    common = mod_registry.find_common_repo_root(ROOT)
+    if common:
+        shared = common / "toolchain" / "llvm-mingw" / "bin"
+        if (shared / "i686-w64-mingw32-clang++.exe").exists():
+            return shared
+    return local
+
+
+TC = resolve_toolchain_bin()
 BUILD = ROOT / "build"
 
 CC = TC / "i686-w64-mingw32-clang.exe"
@@ -99,13 +116,13 @@ def targets(extra=()):
         "libs": ["-lkernel32", "-luser32"],
         "ldflags": [str(ROOT / "src" / "loader" / "app" / "entry" / "vorbisFile.def")],
     }
-    shopping = {
-        "name": "shopping", "kind": "dll", "out": "ShoppingDatCompatibility.asi",
-        "sources": ["modpack/shopping-compat/shopping-compat.cpp"],
-        "includes": [], "defines": [], "cflags": ["-Werror"], "deps": [],
-        "libs": ["-lkernel32"],
-    }
-    return {"client": client, "server": server, "loader": loader, "shopping": shopping}
+    result = {"client": client, "server": server, "loader": loader}
+    # Auto-discover custom C++ mod targets from modpack/mods/*/mod.json and modpack/*/mod.json.
+    for name, target in mod_registry.build_targets(ROOT).items():
+        if name in result:
+            raise ValueError(f"Mod build target collides with built-in target: {name}")
+        result[name] = target
+    return result
 
 
 def parse_depfile(text: str):

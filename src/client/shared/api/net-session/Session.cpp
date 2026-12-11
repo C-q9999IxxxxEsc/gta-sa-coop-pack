@@ -318,4 +318,55 @@ void Session::HandleService(uint8_t id, Reader& r) {
     }
 }
 
+namespace {
+
+using CoopModPacketCb = void(__cdecl*)(uint8_t fromPeerId, uint32_t modTag, const void* data, uint32_t len);
+std::map<uint32_t, CoopModPacketCb> g_modPacketCbs;
+
+void HandleModDataPacket(uint8_t from, Reader& r) {
+    if (r.Remaining() < 4) return;
+    uint32_t modTag = r.U32();
+    if (!r.Ok()) return;
+    auto it = g_modPacketCbs.find(modTag);
+    if (it != g_modPacketCbs.end() && it->second) {
+        it->second(from, modTag, r.Cursor(), static_cast<uint32_t>(r.Remaining()));
+    }
+}
+
+}  // namespace
+
 }  // namespace coop
+
+extern "C" {
+
+// Interop for optional standalone ASI mods (e.g. Pigeons.asi) to sync over SA:COOP without changing protocol version.
+// Returns: 0 = offline, 1 = online (connected client), 2 = online (host).
+__declspec(dllexport) int __cdecl CoopGetSessionMode() {
+    auto& s = coop::Net();
+    if (!s.Online()) return 0;
+    return s.IsHost() ? 2 : 1;
+}
+
+// Broadcasts a custom mod payload via G_MOD_DATA (relayed by server to all other peers).
+// channel: 0 = CH_RELIABLE, 1 = CH_STATE (unreliable sequenced). Returns 1 if sent, 0 otherwise.
+__declspec(dllexport) int __cdecl CoopSendModPacket(uint8_t channel, uint32_t modTag, const void* data, uint32_t len) {
+    auto& s = coop::Net();
+    if (!s.Online() || len > 4096 || (len > 0 && !data)) return 0;
+    coop::Writer w(coop::proto::G_MOD_DATA);
+    w.U32(modTag);
+    if (len > 0) w.Raw(data, len);
+    s.Send(channel == 1 ? coop::proto::CH_STATE : coop::proto::CH_RELIABLE, w);
+    return 1;
+}
+
+// Registers (or clears when cb == nullptr) a receive callback for incoming G_MOD_DATA packets matching modTag.
+__declspec(dllexport) void __cdecl CoopSetModPacketCallback(uint32_t modTag, coop::CoopModPacketCb cb) {
+    if (cb) {
+        coop::g_modPacketCbs[modTag] = cb;
+        coop::Net().SetHandler(coop::proto::G_MOD_DATA, &coop::HandleModDataPacket);
+    } else {
+        coop::g_modPacketCbs.erase(modTag);
+    }
+}
+
+}  // extern "C"

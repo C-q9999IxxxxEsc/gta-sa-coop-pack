@@ -133,6 +133,20 @@ int main(int argc, char** argv) {
     std::wstring firstShadow = mgr.Mods()[0].shadowPath;
     assert(QueryFileStamp(firstShadow).exists);
 
+    // Multi-instance safety: a second Manager (simulating SA:COOP multi_instance=1) must load the
+    // exact same mod concurrently using its own isolated shadow directory without sharing violations.
+    {
+        Manager mgr2;
+        mgr2.Initialize(root, scriptsDir, hotReloadDir, cfg);
+        assert(mgr2.ModCount() == 1);
+        assert(mgr2.ActiveModCount() == 1);
+        assert(mgr2.Mods()[0].shadowPath != firstShadow);
+        assert(QueryFileStamp(mgr2.Mods()[0].shadowPath).exists);
+        assert(QueryFileStamp(firstShadow).exists);  // Instance 1's shadow must remain untouched!
+        mgr2.Shutdown();
+        assert(QueryFileStamp(firstShadow).exists);  // Shutting down instance 2 must not break instance 1!
+    }
+
     // Crucial: source mod binary must NOT be locked by LoadLibraryW while loaded.
     assert(CopyFileW(builtMod.c_str(), modPath.c_str(), FALSE));
     BumpFileTime(modPath, 20000000ULL);  // +2s

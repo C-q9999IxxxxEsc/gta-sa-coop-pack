@@ -945,6 +945,37 @@ void Peds::AskForTheirs() {
                 ask(np);
 }
 
+int Peds::OwnershipOf(CPed* ped) {
+    if (!ped || !IsPedValid(ped)) return 3;
+    if (ped == FindPlayerPed(0) || ped->IsPlayer() || Players::Instance().FindByPed(ped)) return 3;
+    if (!Net().Online() || !core::IsPlayerReady()) return 0;
+    NetPed* np = Find(ped);
+    if (!np) return 0;
+    if (np->owner == Net().MyId()) return 1;
+    bool missionPed = np->pedType >= PED_TYPE_MISSION1 || (np->model >= kSpecialFirst && np->model <= kSpecialLast);
+    if (missionPed || IsPedDead(ped) || !CanGiveAwayType(*np)) return 3;
+    if (ped->InVehicle()) return 4;  // remote ambient driver mirror: talkable without transferring car ownership
+    return 2;
+}
+
+int Peds::RequestOwnership(CPed* ped) {
+    int status = OwnershipOf(ped);
+    if (status == 0 || status == 1) return 1;
+    if (status != 2) return -1;
+    NetPed* np = Find(ped);
+    if (!np) return 1;
+    uint64_t now = NowMs();
+    if (now - np->interactAskedMs >= 500) {
+        np->interactAskedMs = now;
+        Writer w(proto::G_PED_OWNER);
+        w.U16(np->netId);
+        w.U8(Net().MyId());
+        Net().Send(proto::CH_RELIABLE, w);
+        LOGD("Mod requested ped %04X from player %d (type %d)", np->netId, np->owner, np->pedType);
+    }
+    return 0;
+}
+
 void Peds::GiveAway(uint16_t netId, uint8_t to) {
     Writer w(proto::G_PED_OWNER);
     w.U16(netId);
@@ -1632,3 +1663,20 @@ void Peds::OnGameStarted() {
 void Peds::OnGameShutdown() { OnGameStarted(); }
 
 }  // namespace coop
+
+extern "C" {
+
+// Interop for standalone ASI mods (e.g. PedRobbery.asi) loaded alongside coop.asi.
+// Ownership values: 0 = offline/local, 1 = locally owned synced ped, 2 = transferable remote mirror,
+// 3 = non-transferable/player, 4 = remote ambient driver mirror (talkable, not transferable).
+__declspec(dllexport) int __cdecl CoopGetPedOwnership(void* pedPtr) {
+    return coop::Peds::Instance().OwnershipOf(static_cast<game::CPed*>(pedPtr));
+}
+
+// Requests ownership of a transferable remote mirror via G_PED_OWNER.
+// Returns: 1 = already owned locally, 0 = transfer requested, -1 = not transferable.
+__declspec(dllexport) int __cdecl CoopRequestPedOwnership(void* pedPtr) {
+    return coop::Peds::Instance().RequestOwnership(static_cast<game::CPed*>(pedPtr));
+}
+
+}  // extern "C"

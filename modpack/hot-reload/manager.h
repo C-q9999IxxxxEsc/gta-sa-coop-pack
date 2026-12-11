@@ -126,8 +126,10 @@ private:
     std::wstring m_gameDir;
     std::wstring m_configDir;
     std::wstring m_hotReloadDir;
+    std::wstring m_shadowRoot;
     std::wstring m_shadowDir;
     std::wstring m_logPath;
+    uint32_t m_instanceTag = 0;
     HostConfig m_cfg;
     ToastCallback m_toastCb;
 

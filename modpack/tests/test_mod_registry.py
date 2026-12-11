@@ -50,6 +50,13 @@ class ModRegistryTests(unittest.TestCase):
         hr_ids = {m["id"] for m in registry_mod.hot_reload_mods(ROOT)}
         self.assertIn("ped-robbery", hr_ids)
 
+        self.assertIn("pigeons", reg)
+        self.assertEqual(reg["pigeons"]["kind"], "source")
+        self.assertTrue(reg["pigeons"]["defaultEnabled"])
+        self.assertIn("pigeons", targets)
+        self.assertEqual(targets["pigeons"]["out"], "Pigeons.asi")
+        self.assertIn("pigeons", hr_ids)
+
     def test_resolve_selection_dependencies_and_profiles(self):
         reg = registry_mod.load_registry(ROOT)
 

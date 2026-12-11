@@ -51,6 +51,16 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(cfg.get("Keys", "AntagonizeKey"), "N")
         self.assertEqual(cfg.get("Keys", "DefuseKey"), "X")
 
+    def test_default_pigeons_ini_is_valid(self):
+        cfg = configparser.ConfigParser()
+        cfg.read(ROOT / "modpack/mods/pigeons/Pigeons.ini", encoding="utf-8")
+        self.assertEqual(cfg.get("General", "Enabled"), "1")
+        self.assertEqual(cfg.get("General", "MaxPigeons"), "18")
+        self.assertEqual(cfg.get("Keys", "FeedKey"), "J")
+        self.assertEqual(cfg.get("Keys", "CommandKey"), "K")
+        self.assertEqual(cfg.get("Keys", "ProvokeKey"), "L")
+        self.assertEqual(cfg.get("Combat", "EnableHostileRetaliation"), "1")
+
 
 if __name__ == "__main__":
     unittest.main()

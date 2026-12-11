@@ -132,10 +132,13 @@ Config ParseConfigText(const std::string& text) {
             else if (key == "ARMEDRANGE") cfg.armedRange = ParseFloat(val, cfg.armedRange, 3.0f, 25.0f);
             else if (key == "MELEERANGE") cfg.meleeRange = ParseFloat(val, cfg.meleeRange, 2.0f, 15.0f);
             else if (key == "TALKRANGE") cfg.talkRange = ParseFloat(val, cfg.talkRange, 2.0f, 20.0f);
+            else if (key == "INCARTALKRANGE") cfg.inCarTalkRange = ParseFloat(val, cfg.inCarTalkRange, 0.0f, 20.0f);
+            else if (key == "INCARMAXSPEED") cfg.inCarMaxSpeed = ParseFloat(val, cfg.inCarMaxSpeed, 0.5f, 25.0f);
             else if (key == "WITNESSRANGE") cfg.witnessRange = ParseFloat(val, cfg.witnessRange, 0.0f, 40.0f);
             else if (key == "COPSIGHTRANGE") cfg.copSightRange = ParseFloat(val, cfg.copSightRange, 0.0f, 50.0f);
             else if (key == "WITNESSWANTEDCHANCE") cfg.witnessWantedChance = ParseInt(val, cfg.witnessWantedChance, 0, 100);
             else if (key == "ENABLESPEECH") cfg.enableSpeech = ParseBool(val, cfg.enableSpeech);
+            else if (key == "ENABLESUBTITLES") cfg.enableSubtitles = ParseBool(val, cfg.enableSubtitles);
             else if (key == "ENABLEWANTED") cfg.enableWanted = ParseBool(val, cfg.enableWanted);
         } else if (section == "KEYS") {
             if (key == "ROBKEY") cfg.robKey = ParseKeyCode(val, cfg.robKey);

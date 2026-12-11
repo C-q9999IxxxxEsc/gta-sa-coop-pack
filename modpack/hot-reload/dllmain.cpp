@@ -87,6 +87,9 @@ hotreload::HostConfig LoadHostConfig(const std::wstring& scriptsDir) {
 }
 
 bool IsGameForeground() {
+    void* ps = *reinterpret_cast<void* const*>(0xC17040 + 0x14);  // RsGlobal.ps
+    HWND gw = ps ? *reinterpret_cast<HWND const*>(ps) : nullptr;
+    if (gw) return GetForegroundWindow() == gw;
     return *reinterpret_cast<const uint8_t*>(0x8D621C) != 0;
 }
 

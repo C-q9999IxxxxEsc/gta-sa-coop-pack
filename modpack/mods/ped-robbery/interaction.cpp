@@ -155,6 +155,19 @@ bool CanTalkToDriver(bool targetInVehicle, bool isDriver, float targetVehSpeedMp
     return targetInVehicle && isDriver && CanTalkFromVehicle(targetVehSpeedMps, maxSpeedMps);
 }
 
+bool CanOfferRide(bool playerInVehicle, bool targetInVehicle, bool hasFreeSeat, PedDisposition state) {
+    if (playerInVehicle || !targetInVehicle || !hasFreeSeat) return false;
+    return state == PedDisposition::Idle || state == PedDisposition::Friendly;
+}
+
+float RideDistance2D(float ax, float ay, float bx, float by) {
+    return std::hypot(bx - ax, by - ay);
+}
+
+bool HasArrivedAtWaypoint(float dist2D, float thresholdMeters) {
+    return dist2D >= 0.0f && dist2D <= thresholdMeters;
+}
+
 float ScoreInCarCandidate(float playerToPedDist, float maxRange, float forwardDot) {
     if (maxRange <= 0.0f || playerToPedDist > maxRange || playerToPedDist < 0.5f) return -1.0f;
     float viewBonus = std::max(0.0f, forwardDot) * 0.85f;
@@ -235,6 +248,30 @@ struct PendingCoopAction {
     uint32_t expireMs = 0;
 };
 PendingCoopAction g_pendingAction;
+
+enum class RidePhase : uint8_t {
+    None = 0,
+    Boarding,
+    WaitingForWaypoint,
+    Driving,
+    Arrived,
+};
+
+struct ActiveRide {
+    RidePhase phase = RidePhase::None;
+    int driverHandle = -1;
+    int vehHandle = -1;
+    int seatIdx = 0;
+    int32_t driverPedType = PED_TYPE_CIVMALE;
+    bool hurry = false;
+    bool hasDest = false;
+    float destX = 0.0f;
+    float destY = 0.0f;
+    uint32_t startedMs = 0;
+    uint32_t lastDriveCmdMs = 0;
+    uint32_t lastHoldCmdMs = 0;
+};
+ActiveRide g_ride;
 
 void EnsureCoopInterop() {
     if (g_coopResolved) return;
@@ -359,6 +396,7 @@ void ResetAll() {
     g_sweetCounterScanned = false;
     g_sweetCounterOffset = -1;
     g_pendingAction = PendingCoopAction{};
+    g_ride = ActiveRide{};
     g_hud = HudModel{};
 }
 
@@ -1367,6 +1405,321 @@ void DoDefuseAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t no
     }
 }
 
+void IssueRideDriveCmd(CVehicle* veh, int carHandle, float destX, float destY, float fallbackZ, bool hurry) {
+    if (!veh || carHandle < 0) return;
+    CVector carPos = veh->GetPosition();
+    float dist2D = RideDistance2D(carPos.x, carPos.y, destX, destY);
+    float targetZ = fallbackZ;
+    if (dist2D < 200.0f) {
+        bool found = false;
+        float gz = FindGroundZFor3DCoord(destX, destY, 450.0f, found);
+        if (found) targetZ = gz;
+    }
+    ScriptCmd(op::CAR_GOTO_COORDINATES).I(carHandle).F(destX).F(destY).F(targetZ).Run();
+    ScriptCmd(op::SET_CAR_DRIVING_STYLE).I(carHandle).I(hurry ? 2 : 0).Run();
+    ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(carHandle).F(hurry ? 30.0f : 18.0f).Run();
+}
+
+void ReleaseRideDriver(int vehHandle) {
+    if (vehHandle >= 0) {
+        CVehicle* veh = GetVehicle(vehHandle);
+        CPed* me = FindPlayerPed(0);
+        if (veh && IsVehicleValid(veh) && veh->Driver() && veh->Driver() != me) {
+            ScriptCmd(op::CAR_WANDER_RANDOMLY).I(vehHandle).Run();
+            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(vehHandle).F(14.0f).Run();
+            ScriptCmd(op::SET_CAR_DRIVING_STYLE).I(vehHandle).I(0).Run();
+        }
+    }
+    g_ride = ActiveRide{};
+}
+
+void DoAskRideAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now) {
+    if (!me || me->InVehicle() || !ped || !ped->InVehicle()) return;
+    CVehicle* veh = ped->Vehicle();
+    if (!veh || !IsVehicleValid(veh) || veh->Driver() != ped || !veh->IsRoadRideable() || veh->DoorLock() == 2) {
+        ShowFeedback("CANNOT RIDE IN THIS VEHICLE", 0xE8A848, now, 2000);
+        return;
+    }
+
+    int seat = veh->FindFreePassengerSeat();
+    if (seat < 0) {
+        ShowFeedback("NO FREE PASSENGER SEAT", 0xE8A848, now, 2000);
+        return;
+    }
+
+    int32_t pt = ped->PedType();
+    SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
+
+    if (pt == PED_TYPE_COP) {
+        ShowSubtitle("CJ", "Hey officer, any chance of a lift?", 0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechDefuse, "Sorry citizen, this ain't a taxi!", now, 1100, true);
+        ShowFeedback("OFFICER REFUSED RIDE", 0xE8A848, now, 2200);
+        return;
+    }
+
+    if (IsGangPedType(pt) && !IsAlliedGangPed(ped)) {
+        ShowSubtitle("CJ", "Yo, mind giving me a lift?", 0x8ED498, now, 2200);
+        QueueNpcReply(tp, pt, g_cfg.speechAntagonize, "Do I look like your chauffeur, fool?!", now, 1100, true);
+        ShowFeedback("RIVAL GANG REFUSED RIDE", 0xE8A848, now, 2200);
+        return;
+    }
+
+    int carHandle = GetVehicleRef(veh);
+    int meHandle = GetPedRef(me);
+    if (carHandle < 0 || meHandle < 0) return;
+
+    tp.state = PedDisposition::Friendly;
+    ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4500).Run();
+    ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(carHandle).F(0.0f).Run();
+    ScriptCmd(op::SET_CAR_DRIVING_STYLE).I(carHandle).I(0).Run();
+    ScriptCmd(op::TASK_ENTER_CAR_AS_PASSENGER).I(meHandle).I(carHandle).I(10000).I(seat).Run();
+
+    g_ride = ActiveRide{};
+    g_ride.phase = RidePhase::Boarding;
+    g_ride.driverHandle = handle;
+    g_ride.vehHandle = carHandle;
+    g_ride.seatIdx = seat;
+    g_ride.driverPedType = pt;
+    g_ride.startedMs = now;
+    g_ride.lastHoldCmdMs = now;
+
+    float wpX = 0.0f, wpY = 0.0f;
+    bool hasWp = GetMapWaypoint(wpX, wpY);
+    ShowSubtitle("CJ", "Hey, mind giving me a lift?", 0x8ED498, now, 2200);
+    QueueNpcReply(tp, pt, g_cfg.speechGreet,
+                  hasWp ? "Sure, hop in! I'll take you right to your marker."
+                        : "Sure, hop in! Mark where you wanna go on the map.",
+                  now, 1100, true);
+    ShowFeedback(hasWp ? "HOP IN! HEADING TO WAYPOINT" : "HOP IN! (SET WAYPOINT ON MAP)", 0x8ED498, now, 2800);
+}
+
+bool UpdateActiveRide(CPed* me, bool controlsOk, bool greetPressed, bool defusePressed, uint32_t now) {
+    if (g_ride.phase == RidePhase::None) return false;
+
+    CPed* driver = GetPed(g_ride.driverHandle);
+    CVehicle* veh = GetVehicle(g_ride.vehHandle);
+    if (!driver || !IsPedValid(driver) || !driver->IsAlive() || !veh || !IsVehicleValid(veh) ||
+        veh->Health() <= 250.0f || veh->Driver() != driver) {
+        bool wasSeated = (g_ride.phase != RidePhase::Boarding);
+        ReleaseRideDriver(g_ride.vehHandle);
+        if (wasSeated) {
+            ShowFeedback("RIDE ENDED", 0xE8A848, now, 2200);
+        }
+        return false;
+    }
+
+    auto pushRideAction = [&](ActionKind kind, int vk, const char* label, bool enabled) {
+        HudAction a;
+        a.kind = kind;
+        a.vk = vk;
+        a.keyLabel = KeyLabel(vk);
+        a.label = label;
+        a.enabled = enabled;
+        a.danger = false;
+        a.justPressed = (now < g_flashUntilMs && g_flashKind == kind);
+        g_hud.actions.push_back(std::move(a));
+    };
+
+    CVector mePos = me->GetPosition();
+    CVector carPos = veh->GetPosition();
+
+    if (g_ride.phase == RidePhase::Boarding) {
+        if (me->InVehicle() && me->Vehicle() == veh) {
+            float wpX = 0.0f, wpY = 0.0f;
+            if (GetMapWaypoint(wpX, wpY)) {
+                float dist2D = RideDistance2D(carPos.x, carPos.y, wpX, wpY);
+                g_ride.destX = wpX;
+                g_ride.destY = wpY;
+                g_ride.hasDest = true;
+                if (!HasArrivedAtWaypoint(dist2D)) {
+                    g_ride.phase = RidePhase::Driving;
+                    g_ride.lastDriveCmdMs = now;
+                    IssueRideDriveCmd(veh, g_ride.vehHandle, wpX, wpY, carPos.z, g_ride.hurry);
+                    SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
+                    ShowSubtitle("CJ", "Take me to the spot I marked on the map.", 0x8ED498, now, 2200);
+                    QueueNpcReply(g_peds[g_ride.driverHandle], g_ride.driverPedType, g_cfg.speechGreet,
+                                  "You got it! Sit back and relax.", now, 1100, true);
+                    ShowFeedback("DRIVING TO WAYPOINT", 0x8ED498, now, 2400);
+                } else {
+                    g_ride.phase = RidePhase::Arrived;
+                    g_ride.lastHoldCmdMs = now;
+                    ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
+                    ShowFeedback("ALREADY AT WAYPOINT - MARK NEW SPOT", 0xE8C266, now, 2800);
+                }
+            } else {
+                g_ride.phase = RidePhase::WaitingForWaypoint;
+                g_ride.hasDest = false;
+                g_ride.lastHoldCmdMs = now;
+                ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
+                ShowFeedback("OPEN MAP (ESC) TO SET DESTINATION", 0xE8C266, now, 3200);
+            }
+        } else {
+            // Still walking over to enter passenger seat.
+            if (me->InVehicle() || (carPos - mePos).Length() > 22.0f || now - g_ride.startedMs > 14000) {
+                ReleaseRideDriver(g_ride.vehHandle);
+                ShowFeedback("RIDE CANCELLED", 0xD8D4C8, now, 1800);
+                return false;
+            }
+            if (now - g_ride.lastHoldCmdMs >= 400) {
+                g_ride.lastHoldCmdMs = now;
+                ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
+            }
+
+            g_hud.visible = true;
+            g_hud.armedMode = false;
+            g_hud.targetTitle = "RIDE";
+            g_hud.statusBadge = "BOARDING";
+            g_hud.statusColor = 0x8ED498;
+            g_hud.actions.clear();
+            pushRideAction(ActionKind::Defuse, g_cfg.defuseKey, "Cancel Ride", true);
+
+            if (controlsOk && defusePressed && now - g_lastActionMs >= 450) {
+                g_lastActionMs = now;
+                ScriptCmd(op::CLEAR_CHAR_TASKS).I(GetPedRef(me)).Run();
+                ReleaseRideDriver(g_ride.vehHandle);
+                ShowFeedback("RIDE CANCELLED", 0xD8D4C8, now, 1800);
+                return false;
+            }
+            return true;
+        }
+    }
+
+    // CJ must still be seated in the driver's vehicle for WaitingForWaypoint / Driving / Arrived.
+    if (!me->InVehicle() || me->Vehicle() != veh) {
+        ReleaseRideDriver(g_ride.vehHandle);
+        return false;
+    }
+
+    // Poll the pause-menu map waypoint so CJ can pick or change destination anytime via ESC -> Map.
+    float wpX = 0.0f, wpY = 0.0f;
+    bool hasWp = GetMapWaypoint(wpX, wpY);
+    if (hasWp) {
+        bool changed = !g_ride.hasDest || RideDistance2D(wpX, wpY, g_ride.destX, g_ride.destY) > 15.0f;
+        if (changed) {
+            float dist2D = RideDistance2D(carPos.x, carPos.y, wpX, wpY);
+            g_ride.destX = wpX;
+            g_ride.destY = wpY;
+            g_ride.hasDest = true;
+            if (!HasArrivedAtWaypoint(dist2D)) {
+                bool wasDriving = (g_ride.phase == RidePhase::Driving);
+                g_ride.phase = RidePhase::Driving;
+                g_ride.lastDriveCmdMs = now;
+                IssueRideDriveCmd(veh, g_ride.vehHandle, wpX, wpY, carPos.z, g_ride.hurry);
+                SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
+                ShowSubtitle("CJ",
+                             wasDriving ? "Change of plans - head to the new spot on the map."
+                                        : "Take me to the spot I marked on the map.",
+                             0x8ED498, now, 2200);
+                QueueNpcReply(g_peds[g_ride.driverHandle], g_ride.driverPedType, g_cfg.speechGreet,
+                              "You got it! Heading there now.", now, 1100, true);
+                ShowFeedback(wasDriving ? "DESTINATION UPDATED" : "DRIVING TO WAYPOINT", 0x8ED498, now, 2400);
+            }
+        }
+    } else if (g_ride.phase == RidePhase::Driving) {
+        g_ride.phase = RidePhase::WaitingForWaypoint;
+        g_ride.hasDest = false;
+        g_ride.lastHoldCmdMs = now;
+        ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
+        ShowFeedback("WAYPOINT CLEARED - MARK NEW SPOT", 0xE8C266, now, 2400);
+    }
+
+    float distToDest = g_ride.hasDest ? RideDistance2D(carPos.x, carPos.y, g_ride.destX, g_ride.destY) : 0.0f;
+
+    if (g_ride.phase == RidePhase::Driving) {
+        if (HasArrivedAtWaypoint(distToDest)) {
+            g_ride.phase = RidePhase::Arrived;
+            g_ride.lastHoldCmdMs = now;
+            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
+            SaySafe(driver, g_cfg.speechDefuse, g_cfg.speechGreet);
+            const char* speaker =
+                (g_ride.driverPedType == PED_TYPE_CIVMALE || g_ride.driverPedType == PED_TYPE_CIVFEMALE)
+                    ? "Driver"
+                    : SpeakerNameForPedType(g_ride.driverPedType);
+            ShowSubtitle(speaker, "Here we are! Watch yourself out there.", 0xE8C266, now, 3000);
+            ShowFeedback("ARRIVED AT DESTINATION!", 0x7ED97E, now, 3200);
+        } else if (now - g_ride.lastDriveCmdMs >= 3000) {
+            g_ride.lastDriveCmdMs = now;
+            IssueRideDriveCmd(veh, g_ride.vehHandle, g_ride.destX, g_ride.destY, carPos.z, g_ride.hurry);
+        }
+    } else {
+        // Hold parked while waiting for map destination or after arrival.
+        if (now - g_ride.lastHoldCmdMs >= 500) {
+            g_ride.lastHoldCmdMs = now;
+            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
+        }
+    }
+
+    // Build Ride HUD panel (keeps robKey 'R' unbound so car radio still works).
+    g_hud.visible = true;
+    g_hud.armedMode = false;
+    g_hud.targetTitle = "RIDE";
+    g_hud.actions.clear();
+
+    auto pushRideHint = [&](const char* keyText, const char* label) {
+        HudAction a;
+        a.kind = ActionKind::Talk;
+        a.vk = 0;
+        a.keyLabel = keyText;
+        a.label = label;
+        a.enabled = true;
+        a.danger = false;
+        a.justPressed = false;
+        g_hud.actions.push_back(std::move(a));
+    };
+
+    if (g_ride.phase == RidePhase::Driving) {
+        char badge[32];
+        std::snprintf(badge, sizeof(badge), "%s %dm", g_ride.hurry ? "HURRY" : "EN ROUTE",
+                      static_cast<int>(distToDest + 0.5f));
+        g_hud.statusBadge = badge;
+        g_hud.statusColor = g_ride.hurry ? 0xE8C266 : 0x8ED498;
+        pushRideAction(ActionKind::Greet, g_cfg.greetKey, g_ride.hurry ? "Slow Down" : "Hurry Up!", true);
+        pushRideHint("ESC", "Change Map Marker");
+        pushRideAction(ActionKind::Defuse, g_cfg.defuseKey, "Stop & Get Out", true);
+    } else if (g_ride.phase == RidePhase::Arrived) {
+        g_hud.statusBadge = "ARRIVED";
+        g_hud.statusColor = 0x7ED97E;
+        pushRideHint("ESC", "Mark New Destination");
+        pushRideAction(ActionKind::Defuse, g_cfg.defuseKey, "Get Out", true);
+    } else {
+        g_hud.statusBadge = "SET DESTINATION";
+        g_hud.statusColor = 0xE8C266;
+        pushRideHint("ESC", "Mark Spot on Map");
+        pushRideAction(ActionKind::Defuse, g_cfg.defuseKey, "Get Out", true);
+    }
+
+    if (controlsOk && now - g_lastActionMs >= 550) {
+        if (greetPressed && g_ride.phase == RidePhase::Driving) {
+            g_lastActionMs = now;
+            g_flashKind = ActionKind::Greet;
+            g_flashUntilMs = now + 200;
+            g_ride.hurry = !g_ride.hurry;
+            g_ride.lastDriveCmdMs = now;
+            IssueRideDriveCmd(veh, g_ride.vehHandle, g_ride.destX, g_ride.destY, carPos.z, g_ride.hurry);
+            SaySafe(me, g_ride.hurry ? g_cfg.speechAntagonize : g_cfg.speechDefuse, g_cfg.speechGreet);
+            ShowSubtitle("CJ", g_ride.hurry ? "Step on it! I'm in a hurry!" : "Easy now, slow it down a bit.",
+                         0x8ED498, now, 2200);
+            QueueNpcReply(g_peds[g_ride.driverHandle], g_ride.driverPedType, g_cfg.speechGreet,
+                          g_ride.hurry ? "Hold on tight, I'm punching it!" : "Alright, taking it nice and easy.",
+                          now, 1000, true);
+            ShowFeedback(g_ride.hurry ? "DRIVER HURRYING!" : "NORMAL CRUISE SPEED", 0xE8C266, now, 2000);
+        } else if (defusePressed) {
+            g_lastActionMs = now;
+            g_flashKind = ActionKind::Defuse;
+            g_flashUntilMs = now + 200;
+            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
+            ScriptCmd(op::TASK_LEAVE_CAR).I(GetPedRef(me)).I(g_ride.vehHandle).Run();
+            SaySafe(me, g_cfg.speechDefuse, g_cfg.speechGreet);
+            ShowSubtitle("CJ", "Appreciate the lift! Catch you later.", 0x8ED498, now, 2200);
+            QueueNpcReply(g_peds[g_ride.driverHandle], g_ride.driverPedType, g_cfg.speechDefuse,
+                          "Anytime! Take it easy.", now, 1000, true);
+            ShowFeedback("THANKS FOR THE RIDE", 0x8ED498, now, 2200);
+        }
+    }
+
+    return true;
+}
+
 void UpdateTrackedPeds(CPed* me, int currentTargetHandle, int weapClass, uint32_t now) {
     int meHandle = GetPedRef(me);
     CVector mePos = me->GetPosition();
@@ -1607,7 +1960,12 @@ void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dis
                        TalkOptionLabel(pt, tp.state, tp.specialTalkDone, targetInVehicle), true, false);
         }
         pushAction(ActionKind::Antagonize, g_cfg.antagonizeKey, "Antagonize", true, false);
-        if (!inVehicle && nonGang) {
+        CVehicle* targetVeh = targetInVehicle ? ped->Vehicle() : nullptr;
+        bool hasFreeSeat = targetVeh && IsVehicleValid(targetVeh) && targetVeh->IsRoadRideable() &&
+                           targetVeh->DoorLock() != 2 && targetVeh->FindFreePassengerSeat() >= 0;
+        if (CanOfferRide(inVehicle, targetInVehicle, hasFreeSeat, tp.state)) {
+            pushAction(ActionKind::AskRide, g_cfg.defuseKey, "Ask for Ride", true, false);
+        } else if (!inVehicle && nonGang) {
             const char* idleDefuse = targetInVehicle ? "Wave On" : "Move Along";
             pushAction(ActionKind::Defuse, g_cfg.defuseKey,
                        tp.state == PedDisposition::Friendly ? "Farewell" : idleDefuse, true, false);
@@ -1631,6 +1989,9 @@ void ReloadInteractionConfig(const Config& cfg) {
 }
 
 void ShutdownInteraction() {
+    if (g_ride.phase != RidePhase::None) {
+        ReleaseRideDriver(g_ride.vehHandle);
+    }
     ResetAll();
 }
 
@@ -1688,7 +2049,7 @@ void TickInteraction() {
     int targetHandle = -1;
     bool inVehicle = me->InVehicle();
 
-    if (controlsOk) {
+    if (controlsOk && g_ride.phase == RidePhase::None) {
         if (!inVehicle && IsPlayerAiming(me, pad)) {
             float maxRange = (weapClass >= 2) ? g_cfg.armedRange : std::max(g_cfg.talkRange, g_cfg.meleeRange);
             target = FindAimedPed(me, maxRange, now);
@@ -1710,6 +2071,9 @@ void TickInteraction() {
 
     ScanActiveFighters(me, now);
     UpdateTrackedPeds(me, targetHandle, weapClass, now);
+
+    // Active passenger ride owns the HUD and Y/X controls while boarding or riding with an NPC driver.
+    bool rideActive = UpdateActiveRide(me, controlsOk, greetPressed, defusePressed, now);
 
     // Execute a deferred action once a co-op mirror finishes transferring ownership to this client.
     if (g_pendingAction.active) {
@@ -1738,6 +2102,9 @@ void TickInteraction() {
                     case ActionKind::Antagonize:
                         DoAntagonizeAction(me, pendingPed, g_pendingAction.handle, tp, now);
                         break;
+                    case ActionKind::AskRide:
+                        DoAskRideAction(me, pendingPed, g_pendingAction.handle, tp, now);
+                        break;
                 }
                 g_pendingAction.active = false;
             } else {
@@ -1746,7 +2113,9 @@ void TickInteraction() {
         }
     }
 
-    if (target && targetHandle >= 0) {
+    if (rideActive) {
+        g_hud.alpha = std::min(1.0f, g_hud.alpha + dtSec * 8.5f);
+    } else if (target && targetHandle >= 0) {
         // Proactively request co-op ownership while aiming at a remote street mirror so it is already ours on keypress.
         int targetOwn = GetCoopOwnership(target);
         if (targetOwn == 2) {
@@ -1794,8 +2163,13 @@ void TickInteraction() {
                     case ActionKind::Antagonize:
                         DoAntagonizeAction(me, target, targetHandle, tp, now);
                         break;
+                    case ActionKind::AskRide:
+                        DoAskRideAction(me, target, targetHandle, tp, now);
+                        break;
                 }
-                BuildHudForTarget(target, tp, weapClass, dist, inVehicle, now);
+                if (g_ride.phase == RidePhase::None) {
+                    BuildHudForTarget(target, tp, weapClass, dist, inVehicle, now);
+                }
             };
 
             ActionKind chosen = ActionKind::Greet;

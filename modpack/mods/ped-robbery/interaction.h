@@ -25,6 +25,7 @@ enum class ActionKind : uint8_t {
     Greet,
     Antagonize,
     Defuse,
+    AskRide,
 };
 
 struct HudAction {
@@ -95,6 +96,13 @@ bool CanTalkFromVehicle(float speedMetersPerSec, float maxSpeedMps);
 
 // Pure helper: returns true if a seated ped is a driver moving slowly enough to talk to.
 bool CanTalkToDriver(bool targetInVehicle, bool isDriver, float targetVehSpeedMps, float maxSpeedMps);
+
+// Pure helper: returns true if CJ can ask this driver for a ride.
+bool CanOfferRide(bool playerInVehicle, bool targetInVehicle, bool hasFreeSeat, PedDisposition state);
+
+// Pure helper: 2D distance (meters) between car and map waypoint, and arrival threshold check.
+float RideDistance2D(float ax, float ay, float bx, float by);
+bool HasArrivedAtWaypoint(float dist2D, float thresholdMeters = 18.0f);
 
 // Pure helper: scores a nearby ped/driver for in-car talking (lower is better; <0 means out of range).
 float ScoreInCarCandidate(float playerToPedDist, float maxRange, float forwardDot);

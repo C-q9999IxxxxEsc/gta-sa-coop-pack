@@ -27,10 +27,12 @@ Setup menu (or set `width`/`height` under `[game]` in `coop/coop.ini`).
 Aim at any on-foot pedestrian or stopped/slow driver (**Right Mouse Button**) for
 RDR2-style interaction prompts in the bottom-right corner: **R** to Rob/Threaten/Shake
 Down (when armed on foot) or Talk, **Y** to Greet, **N** to Antagonize, and **X** to
-Defuse, Wave On, or Let Go. When stopped or cruising slowly in a vehicle, prompts also
-appear for nearby pedestrians and drivers (**Y** to Greet, **N** to Antagonize, **X** to
-Talk or Defuse — leaving **R** free for the car radio). Keybinds and witness settings can
-be customized in `scripts/PedRobbery.ini`.
+Defuse, Ask for Ride (when aiming at a driver with a free seat), or Let Go. During a
+ride, place a marker on the pause map (**ESC → Map**) and the driver will drive you
+there (**Y** to toggle Hurry/Slow, **X** to Stop & Get Out). When stopped or cruising
+slowly in a vehicle, prompts also appear for nearby pedestrians and drivers (**Y** to
+Greet, **N** to Antagonize, **X** to Talk or Defuse — leaving **R** free for the car
+radio). Keybinds and witness settings can be customized in `scripts/PedRobbery.ini`.
 
 Animated 3D city pigeons roam outdoors across San Andreas (`Pigeons.asi`): press
 **J** to toss bread crumbs and bond pigeons into loyal allies (they automatically

@@ -147,6 +147,21 @@ int main() {
     assert(CanTalkToDriver(true, false, 0.0f, 5.5f) == false);  // passenger, not driver
     assert(CanTalkToDriver(false, true, 0.0f, 5.5f) == false);  // not in vehicle
 
+    // 8. Ask-for-ride eligibility and waypoint distance/arrival checks.
+    assert(CanOfferRide(false, true, true, PedDisposition::Idle) == true);
+    assert(CanOfferRide(false, true, true, PedDisposition::Friendly) == true);
+    assert(CanOfferRide(false, true, true, PedDisposition::Agitated) == false);
+    assert(CanOfferRide(false, true, true, PedDisposition::Hostile) == false);
+    assert(CanOfferRide(true, true, true, PedDisposition::Idle) == false);   // player already in car
+    assert(CanOfferRide(false, false, true, PedDisposition::Idle) == false); // target on foot
+    assert(CanOfferRide(false, true, false, PedDisposition::Idle) == false); // no free seat
+
+    assert(std::fabs(RideDistance2D(0.0f, 0.0f, 3.0f, 4.0f) - 5.0f) < 0.001f);
+    assert(HasArrivedAtWaypoint(12.0f) == true);
+    assert(HasArrivedAtWaypoint(18.0f) == true);
+    assert(HasArrivedAtWaypoint(18.5f) == false);
+    assert(HasArrivedAtWaypoint(-1.0f) == false);
+
     assert(ScoreInCarCandidate(0.3f, 8.5f, 1.0f) < 0.0f);   // too close / inside car
     assert(ScoreInCarCandidate(9.0f, 8.5f, 1.0f) < 0.0f);   // out of range
     float frontNear = ScoreInCarCandidate(4.0f, 8.5f, 0.9f);

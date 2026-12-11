@@ -73,7 +73,8 @@ struct NetPed {
     bool unshownTold = false;
     uint64_t corpseMs = 0;   // its body last moved to where its owner's lies
     uint64_t lastHitMs = 0;  // our player hit it (sent to the owner): its loot falls here if it dies of it
-    uint64_t askedMs = 0;    // we asked its owner for it (a Grove member to recruit, a hooker by our car)
+    uint64_t askedMs = 0;          // we asked its owner for it (a Grove member to recruit, a hooker by our car)
+    uint64_t interactAskedMs = 0;  // external mod asked its owner for it (no gang auto-recruit)
     uint8_t hitWeapon = 0, hitPiece = 0, hitDir = 0;  // that hit: it dies of the same one here
     bool dying = false;                               // its death goes through the game's damage (Damage lets it pass)
     uint64_t lastRamMs = 0;  // our player's car hit it (sent once per contact)
@@ -145,6 +146,12 @@ public:
     // driver's), while the copy here is not there yet: Ryder sat beside the host there, his copy still walked here, and
     // our player took his seat ("Ryder sank into the ground")
     bool SeatClaimed(game::CVehicle* v, int seat);
+
+    // Interop for standalone ASI mods (e.g. PedRobbery.asi): query ownership of a ped and request transfer via G_PED_OWNER.
+    // Returns: 0 = offline/local, 1 = locally owned synced ped, 2 = transferable remote mirror, 3 = non-transferable/player.
+    int OwnershipOf(game::CPed* ped);
+    // Returns: 1 = already owned locally, 0 = ownership requested from remote owner, -1 = not transferable.
+    int RequestOwnership(game::CPed* ped);
 
 private:
     void ScanOwned();

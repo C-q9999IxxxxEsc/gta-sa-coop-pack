@@ -15,11 +15,14 @@ struct Config {
     float armedRange = 12.0f;
     float meleeRange = 6.0f;
     float talkRange = 9.0f;
+    float inCarTalkRange = 8.5f;
+    float inCarMaxSpeed = 5.5f;  // m/s (~20 km/h) to allow talking from a stopped or slow-rolling vehicle
     float witnessRange = 18.0f;
     float copSightRange = 28.0f;
 
     int witnessWantedChance = 35;  // percent (0..100) when civilian witnesses escape
     bool enableSpeech = true;
+    bool enableSubtitles = true;
     bool enableWanted = true;
 
     // Native GTA SA global speech contexts (configurable in [Speech]).

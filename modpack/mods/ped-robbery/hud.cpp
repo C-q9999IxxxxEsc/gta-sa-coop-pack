@@ -73,7 +73,8 @@ void RenderHud(const HudModel& hud) {
 
     const bool drawPanel = hud.alpha > 0.01f && !hud.actions.empty();
     const bool drawToast = hud.feedbackAlpha > 0.01f && !hud.feedbackText.empty();
-    if (!drawPanel && !drawToast) return;
+    const bool drawSub = hud.subtitleAlpha > 0.01f && !hud.subtitleText.empty();
+    if (!drawPanel && !drawToast && !drawSub) return;
 
     const float sw = static_cast<float>(ScreenWidth());
     const float sh = static_cast<float>(ScreenHeight());
@@ -195,6 +196,32 @@ void RenderHud(const HudModel& hud) {
         DrawBox(tx + boxW - accentW, ty, accentW, boxH, MakeColor(hud.feedbackColor, ta * 0.92f));
         PrintText(tx + 10.0f * s, ty + (boxH - toastFontH) * 0.42f,
                   2, toastFontH, hud.feedbackText, MakeColor(hud.feedbackColor, ta), 1);
+    }
+
+    // 7. Bottom-center GTA-style conversation subtitle (CJ line -> NPC reply).
+    if (drawSub) {
+        const float sa = hud.subtitleAlpha;
+        const float subH = 24.0f * s;
+        const std::string prefix = hud.subtitleSpeaker.empty() ? std::string() : (hud.subtitleSpeaker + ": ");
+        const float prefixW = prefix.empty() ? 0.0f : MeasureText(1, subH, prefix);
+        const float lineW = MeasureText(1, subH, hud.subtitleText);
+        const float totalW = prefixW + lineW;
+
+        const float padSubX = 16.0f * s;
+        const float padSubY = 7.0f * s;
+        const float boxW = totalW + padSubX * 2.0f;
+        const float boxH = subH + padSubY * 2.0f;
+        const float bx = std::max(16.0f * s, (sw - boxW) * 0.5f);
+        const float by = sh - 90.0f * s - boxH * 0.5f;
+
+        DrawBox(bx, by, boxW, boxH, MakeColor(0x0A0A0D, sa * 0.56f));
+
+        const float textX = bx + padSubX;
+        const float textY = by + padSubY - 1.0f * s;
+        if (!prefix.empty()) {
+            PrintText(textX, textY, 1, subH, prefix, MakeColor(hud.subtitleSpeakerColor, sa), 2);
+        }
+        PrintText(textX + prefixW, textY, 1, subH, hud.subtitleText, MakeColor(0xF7F5EE, sa), 2);
     }
 
     std::memcpy(reinterpret_cast<void*>(addr::FontStatics), savedFont, sizeof(savedFont));

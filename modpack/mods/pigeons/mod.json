@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "pigeons",
+  "name": "Pigeon Flock",
+  "description": "Adds animated 3D city pigeons to San Andreas that roost, forage, bond with you to provide combat & scavenging support, or turn hostile and dive-bomb you if provoked.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": true,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "pigeons",
+    "kind": "dll",
+    "out": "Pigeons.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:modpack/hot-reload"],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32", "-lwinmm"],
+    "hotReload": true
+  },
+  "install": [
+    {
+      "from": "build:Pigeons.asi",
+      "to": "scripts/Pigeons.asi"
+    }
+  ],
+  "configs": [
+    {
+      "from": "Pigeons.ini",
+      "to": "scripts/Pigeons.ini",
+      "preserveExisting": true
+    }
+  ]
+}

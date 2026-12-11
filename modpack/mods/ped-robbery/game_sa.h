@@ -198,12 +198,64 @@ struct CEntity {
     }
 };
 
-struct CPed : CEntity {
+struct CPhysical : CEntity {
+    CVector& MoveSpeed() { return Field<CVector>(this, 0x44); }
+};
+
+struct CPed;
+
+enum eVehicleType : int32_t {
+    VEHICLE_TYPE_AUTOMOBILE = 0,
+    VEHICLE_TYPE_MTRUCK = 1,
+    VEHICLE_TYPE_QUAD = 2,
+    VEHICLE_TYPE_HELI = 3,
+    VEHICLE_TYPE_PLANE = 4,
+    VEHICLE_TYPE_BOAT = 5,
+    VEHICLE_TYPE_TRAIN = 6,
+    VEHICLE_TYPE_FHELI = 7,
+    VEHICLE_TYPE_FPLANE = 8,
+    VEHICLE_TYPE_BIKE = 9,
+    VEHICLE_TYPE_BMX = 10,
+    VEHICLE_TYPE_TRAILER = 11,
+};
+
+struct CVehicle : CPhysical {
+    CPed*& Driver() { return Field<CPed*>(this, 0x460); }
+    CPed** Passengers() { return &Field<CPed*>(this, 0x464); }
+    uint8_t& NumPassengers() { return Field<uint8_t>(this, 0x484); }
+    uint8_t& MaxPassengers() { return Field<uint8_t>(this, 0x488); }
+    float& Health() { return Field<float>(this, 0x4C0); }
+    int32_t& DoorLock() { return Field<int32_t>(this, 0x4F8); }
+    int32_t& VehicleSubClass() { return Field<int32_t>(this, 0x594); }
+
+    bool IsRoadRideable() {
+        int32_t sc = VehicleSubClass();
+        return sc == VEHICLE_TYPE_AUTOMOBILE || sc == VEHICLE_TYPE_MTRUCK ||
+               sc == VEHICLE_TYPE_QUAD || sc == VEHICLE_TYPE_BIKE;
+    }
+
+    int FindFreePassengerSeat() {
+        int cap = MaxPassengers();
+        if (cap > 8) cap = 8;
+        CPed** seats = Passengers();
+        for (int i = 0; i < cap; ++i) {
+            if (seats[i] == nullptr) return i;
+        }
+        return -1;
+    }
+};
+
+struct CPed : CPhysical {
     uint32_t& PedFlags() { return Field<uint32_t>(this, 0x46C); }
+    void*& Intelligence() { return Field<void*>(this, 0x47C); }
     void*& PlayerData() { return Field<void*>(this, 0x480); }
     uint8_t& CreatedBy() { return Field<uint8_t>(this, 0x484); }
+    uint32_t& AcquaintanceRespect() { return Field<uint32_t>(this, 0x4E0); }
+    uint32_t& AcquaintanceLike() { return Field<uint32_t>(this, 0x4E4); }
     int32_t& PedState() { return Field<int32_t>(this, 0x530); }
     float& Health() { return Field<float>(this, 0x540); }
+    float& MaxHealth() { return Field<float>(this, 0x544); }
+    CVehicle*& Vehicle() { return Field<CVehicle*>(this, 0x58C); }
     int32_t& PedType() { return Field<int32_t>(this, 0x598); }
     CWeapon* Weapons() { return &Field<CWeapon>(this, 0x5A0); }
     uint8_t& ActiveWeaponSlot() { return Field<uint8_t>(this, 0x718); }
@@ -246,12 +298,15 @@ constexpr uintptr_t GameState = 0xC8D4C0;
 constexpr uintptr_t MenuManager = 0xBA6748;
 constexpr uintptr_t Pads = 0xB73458;
 constexpr uintptr_t PedPool = 0xB74490;
+constexpr uintptr_t VehiclePool = 0xB74494;
+constexpr uintptr_t RadarTraces = 0xBA86F0;
 constexpr uintptr_t ForegroundApp = 0x8D621C;
 constexpr uintptr_t ScriptSpace = 0xA49960;
 constexpr uintptr_t OnAMissionFlag = 0xA476AC;
 constexpr uintptr_t FontStatics = 0xC71A60;
 constexpr size_t FontStaticsSize = 0x70;
 constexpr int PedPoolElemSize = 0x7C4;
+constexpr int VehiclePoolElemSize = 0xA18;
 }  // namespace addr
 
 inline CPlayerInfo* PlayerInfo(int slot = 0) { return reinterpret_cast<CPlayerInfo*>(addr::Players) + slot; }
@@ -261,10 +316,15 @@ inline bool IsPaused() { return Ref<uint8_t>(addr::UserPause) != 0 || Ref<uint8_
 inline bool MenuActive() { return Ref<uint8_t>(addr::MenuManager + 0x5C) != 0; }
 inline bool HudEnabled() { return Ref<uint8_t>(0xBA6769) != 0; }
 inline bool IsForeground() { return Ref<uint8_t>(addr::ForegroundApp) != 0; }
+inline void* GameWindow() {
+    void* ps = Ref<void*>(0xC17040 + 0x14);  // RsGlobal.ps
+    return ps ? Ref<void*>(reinterpret_cast<uintptr_t>(ps)) : nullptr;
+}
 inline int ScreenWidth() { return Ref<int32_t>(0xC17044); }
 inline int ScreenHeight() { return Ref<int32_t>(0xC17048); }
 inline CPad* GetPad(int i = 0) { return reinterpret_cast<CPad*>(addr::Pads) + i; }
 inline CPoolHeader* PedPool() { return Ref<CPoolHeader*>(addr::PedPool); }
+inline CPoolHeader* VehiclePool() { return Ref<CPoolHeader*>(addr::VehiclePool); }
 
 inline bool IsOnMission() {
     int32_t off = Ref<int32_t>(addr::OnAMissionFlag);
@@ -284,6 +344,8 @@ inline bool WideScreenOn() { return Ref<uint8_t>(addr::TheCamera + 0x3D) != 0; }
 inline CPed* FindPlayerPed(int id = 0) { return Call<0x56E210, CPed*>(id); }
 inline int GetPedRef(CPed* ped) { return ped ? Call<0x54FF60, int>(ped) : -1; }
 inline CPed* GetPed(int handle) { return handle < 0 ? nullptr : Call<0x54FF90, CPed*>(handle); }
+inline int GetVehicleRef(CVehicle* v) { return v ? Call<0x54FFC0, int>(v) : -1; }
+inline CVehicle* GetVehicle(int handle) { return handle < 0 ? nullptr : Call<0x54FFF0, CVehicle*>(handle); }
 
 inline bool IsPedValid(CPed* ped) {
     CPoolHeader* pool = PedPool();
@@ -296,6 +358,36 @@ inline bool IsPedValid(CPed* ped) {
     uintptr_t idx = off / static_cast<uintptr_t>(addr::PedPoolElemSize);
     if (idx >= static_cast<uintptr_t>(pool->size)) return false;
     return pool->byteMap[idx] >= 0;
+}
+
+inline bool IsVehicleValid(CVehicle* v) {
+    CPoolHeader* pool = VehiclePool();
+    if (!pool || !v) return false;
+    uintptr_t base = reinterpret_cast<uintptr_t>(pool->objects);
+    uintptr_t addrVal = reinterpret_cast<uintptr_t>(v);
+    if (addrVal < base) return false;
+    uintptr_t off = addrVal - base;
+    if (off % static_cast<uintptr_t>(addr::VehiclePoolElemSize) != 0) return false;
+    uintptr_t idx = off / static_cast<uintptr_t>(addr::VehiclePoolElemSize);
+    if (idx >= static_cast<uintptr_t>(pool->size)) return false;
+    return pool->byteMap[idx] >= 0;
+}
+
+inline float FindGroundZFor3DCoord(float x, float y, float z, bool& found) {
+    found = false;
+    return Call<0x5696C0, float>(x, y, z, &found, static_cast<CEntity**>(nullptr));
+}
+
+// Reads the player's pause-menu map target blip (FrontEndMenuManager.m_nTargetBlipIndex + CRadar::ms_RadarTrace).
+inline bool GetMapWaypoint(float& outX, float& outY) {
+    int32_t h = Ref<int32_t>(addr::MenuManager + 0x2C);
+    if (!h || (h & 0xFFFF) >= 175) return false;
+    uintptr_t t = addr::RadarTraces + static_cast<uintptr_t>(h & 0xFFFF) * 0x28;
+    if (!(Ref<uint8_t>(t + 0x25) & 2) || Ref<uint16_t>(t + 0x14) != static_cast<uint16_t>(h >> 16)) return false;
+    const CVector& p = Ref<CVector>(t + 0x08);
+    outX = p.x;
+    outY = p.y;
+    return true;
 }
 
 inline int WantedLevel() {
@@ -320,6 +412,27 @@ inline int SpawnMoneyPickup(const CVector& pos, int amount) {
     return Call<0x456F20, int>(pos.x, pos.y, pos.z, kModelMoney, kPickupMoney,
                                static_cast<uint32_t>(amount), static_cast<uint32_t>(0), 0, static_cast<char*>(nullptr));
 }
+
+// CTaskManager::FindActiveTaskByType: searches active primary chain and secondary tasks.
+inline void* FindActiveTask(CPed* ped, int taskType) {
+    if (!ped) return nullptr;
+    void* intel = ped->Intelligence();
+    return intel ? CallMethod<0x681740, void*>(reinterpret_cast<uint8_t*>(intel) + 4, taskType) : nullptr;
+}
+
+inline void SetPedDefaultDecisionMaker(CPed* ped) {
+    if (ped) CallMethod<0x5E06E0>(ped);  // CPed::SetPedDefaultDecisionMaker
+}
+
+namespace task {
+constexpr int SIMPLE_HANDS_UP = 413;
+constexpr int COMPLEX_REACT_TO_GUN_AIMED_AT = 601;
+constexpr int COMPLEX_KILL_PED_ON_FOOT = 1000;
+constexpr int SIMPLE_FIGHT = 1016;
+constexpr int SIMPLE_USE_GUN = 1017;
+}  // namespace task
+
+constexpr int kEmptyDecisionMaker = 65542;  // SET_CHAR_DECISION_MAKER template "Empty"
 
 // Minimal, self-contained SCM opcode executor (CRunningScript::ProcessOneCommand).
 class ScriptCmd {
@@ -382,11 +495,18 @@ private:
 };
 
 namespace op {
+constexpr uint16_t CAR_GOTO_COORDINATES = 0x00A7;
+constexpr uint16_t CAR_WANDER_RANDOMLY = 0x00A8;
+constexpr uint16_t SET_CAR_CRUISE_SPEED = 0x00AD;
+constexpr uint16_t SET_CAR_DRIVING_STYLE = 0x00AE;
 constexpr uint16_t ALTER_WANTED_LEVEL_NO_DROP = 0x010E;
 constexpr uint16_t TASK_LOOK_AT_CHAR = 0x05BF;
 constexpr uint16_t TASK_HANDS_UP = 0x05C4;
+constexpr uint16_t TASK_ENTER_CAR_AS_PASSENGER = 0x05CA;
+constexpr uint16_t TASK_LEAVE_CAR = 0x05CD;
 constexpr uint16_t TASK_SMART_FLEE_CHAR = 0x05DD;
 constexpr uint16_t TASK_KILL_CHAR_ON_FOOT = 0x05E2;
+constexpr uint16_t SET_CHAR_DECISION_MAKER = 0x060B;
 constexpr uint16_t TASK_TURN_CHAR_TO_FACE_CHAR = 0x0639;
 constexpr uint16_t CLEAR_CHAR_TASKS = 0x0687;
 }  // namespace op

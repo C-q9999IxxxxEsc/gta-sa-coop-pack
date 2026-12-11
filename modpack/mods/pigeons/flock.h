@@ -9,6 +9,7 @@
 
 #include "config.h"
 #include "game_sa.h"
+#include "sound.h"
 
 namespace pigeons {
 
@@ -73,6 +74,7 @@ struct Pigeon {
     float attackCooldown = 0.0f;
     float droppingCooldown = 0.0f;
     float scavengeCooldown = 12.0f;
+    float cooTimer = 5.0f;
 
     int targetPedHandle = -1;
     CVector homeAnchor{};
@@ -155,7 +157,7 @@ struct WorldBridge {
     std::function<void(const CVector& pos, int amount)> spawnCashGift;
     std::function<void(int pedHandle, uint16_t speechCtx)> pedReactSpeech;
     std::function<void(uint16_t speechCtx)> playerSpeech;
-    std::function<void(int eventId)> playSound;
+    std::function<void(PigeonSound sound, const CVector& pos, float gain, bool is2D)> playSound;
 };
 
 struct HudModel {
@@ -218,6 +220,8 @@ private:
     int RandInt(int lo, int hi);
 
     void ShowToast(const std::string& text, uint32_t rgb, uint32_t nowMs, uint32_t durationMs = 2600);
+    void PlaySfx(const WorldBridge& world, PigeonSound sound, const CVector& pos,
+                 float gain = 1.0f, bool is2D = false) const;
     void EmitFeathers(const CVector& pos, Plumage plumage, int count, float speedScale = 1.0f);
     void AdjustTrust(int delta);
 
@@ -257,6 +261,9 @@ private:
     bool m_hasPrevHealth = false;
     uint32_t m_lastPlayerHurtMs = 0;
     uint32_t m_lastShotCheckMs = 0;
+    uint32_t m_lastAmbientCooMs = 0;
+    uint32_t m_lastWingFlapMs = 0;
+    uint32_t m_lastSwooshMs = 0;
     bool m_prevFiring = false;
     float m_spawnCooldown = 0.4f;
     float m_hudAlpha = 0.0f;

@@ -13,6 +13,7 @@ struct Config {
     bool showHud = true;
     bool alwaysShowHud = false;
     bool enableSound = true;
+    int soundVolume = 80;  // 0..100 master pigeon audio volume
 
     int feedKey = 'J';
     int commandKey = 'K';

@@ -15,6 +15,7 @@
 #include "hot_reload_api.h"
 #include "hud.h"
 #include "render3d.h"
+#include "sound.h"
 
 namespace {
 
@@ -103,8 +104,8 @@ pigeons::WorldBridge MakeGameWorldBridge() {
             PedSay(me, speechCtx, 0);
         }
     };
-    wb.playSound = [](int eventId) {
-        PlayFrontendAudio(eventId, 0.0f, 1.0f);
+    wb.playSound = [](pigeons::PigeonSound sound, const CVector& pos, float gain, bool is2D) {
+        pigeons::PlayPigeonSound(sound, pos, gain, is2D);
     };
     return wb;
 }
@@ -155,14 +156,28 @@ int FindAimedNpcHandle(pigeons::sa::CPed* me, bool aiming, const pigeons::sa::CV
 void TickPigeons() {
     using namespace pigeons::sa;
 
-    if (!g_sim.GetConfig().enabled) return;
+    const pigeons::Config& cfg = g_sim.GetConfig();
+    if (!cfg.enabled) {
+        pigeons::UpdatePigeonAudioListener({}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, true, 0.0f);
+        return;
+    }
+
+    if (cfg.enableSound) {
+        pigeons::InitPigeonAudio();
+    }
+
     if (GameState() != GAME_STATE_IDLE || IsPaused() || MenuActive() || cam::WideScreenOn()) {
+        pigeons::UpdatePigeonAudioListener(cam::Source(), cam::Front(), cam::Up(), true, 0.0f);
         g_prevFeedDown = false;
         g_prevCommandDown = false;
         g_prevProvokeDown = false;
         g_lastTickMs = TimeMs();
         return;
     }
+
+    bool audioMuted = !cfg.enableSound || !IsForeground();
+    pigeons::UpdatePigeonAudioListener(cam::Source(), cam::Front(), cam::Up(), audioMuted,
+                                       static_cast<float>(cfg.soundVolume) / 100.0f);
 
     uint32_t nowMs = TimeMs();
     float dt = (g_lastTickMs > 0 && nowMs >= g_lastTickMs)
@@ -195,7 +210,6 @@ void TickPigeons() {
     in.aiming = controlsOk && (pad->NewState.RightShoulder1 > 0);
     in.firing = controlsOk && (pad->NewState.ButtonCircle > 0);
 
-    const pigeons::Config& cfg = g_sim.GetConfig();
     bool fg = IsForeground() && controlsOk;
     bool feedDown = fg && ((GetAsyncKeyState(cfg.feedKey) & 0x8000) != 0);
     bool cmdDown = fg && ((GetAsyncKeyState(cfg.commandKey) & 0x8000) != 0);
@@ -349,6 +363,7 @@ __declspec(dllexport) void __cdecl HotReloadRenderHud() {
 }
 
 __declspec(dllexport) void __cdecl HotReloadShutdown() {
+    pigeons::ShutdownPigeonAudio();
     g_sim.Reset();
 }
 

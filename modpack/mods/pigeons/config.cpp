@@ -136,6 +136,7 @@ Config ParseConfigText(const std::string& text) {
             else if (key == "SHOWHUD") cfg.showHud = ParseBool(val, cfg.showHud);
             else if (key == "ALWAYSSHOWHUD") cfg.alwaysShowHud = ParseBool(val, cfg.alwaysShowHud);
             else if (key == "ENABLESOUND") cfg.enableSound = ParseBool(val, cfg.enableSound);
+            else if (key == "SOUNDVOLUME") cfg.soundVolume = ParseInt(val, cfg.soundVolume, 0, 100);
         } else if (section == "KEYS") {
             if (key == "FEEDKEY") cfg.feedKey = ParseKeyCode(val, cfg.feedKey);
             else if (key == "COMMANDKEY") cfg.commandKey = ParseKeyCode(val, cfg.commandKey);

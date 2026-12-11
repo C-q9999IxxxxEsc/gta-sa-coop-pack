@@ -16,7 +16,7 @@
     "includes": [".", "repo:modpack/hot-reload"],
     "defines": [],
     "cflags": ["-Werror"],
-    "libs": ["-lkernel32", "-luser32"],
+    "libs": ["-lkernel32", "-luser32", "-lwinmm"],
     "hotReload": true
   },
   "install": [

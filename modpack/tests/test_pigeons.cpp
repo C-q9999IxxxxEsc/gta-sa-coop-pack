@@ -7,6 +7,7 @@
 #include "config.h"
 #include "flock.h"
 #include "render3d.h"
+#include "sound.h"
 
 namespace {
 
@@ -22,6 +23,7 @@ struct MockWorldState {
     int cashGifts = 0;
     int totalCash = 0;
     int soundCalls = 0;
+    int soundCounts[static_cast<size_t>(PigeonSound::Count)] = {};
 };
 
 WorldBridge MakeMockWorld(MockWorldState& st) {
@@ -49,7 +51,11 @@ WorldBridge MakeMockWorld(MockWorldState& st) {
     };
     wb.pedReactSpeech = [](int, uint16_t) {};
     wb.playerSpeech = [](uint16_t) {};
-    wb.playSound = [&](int) { ++st.soundCalls; };
+    wb.playSound = [&](PigeonSound s, const CVector&, float, bool) {
+        ++st.soundCalls;
+        size_t idx = static_cast<size_t>(s);
+        if (idx < static_cast<size_t>(PigeonSound::Count)) ++st.soundCounts[idx];
+    };
     return wb;
 }
 
@@ -91,6 +97,7 @@ int main() {
         "SpawnRadius=35.0\n"
         "DespawnRadius=20.0 ; clamped above SpawnRadius\n"
         "ShowHud=true\n"
+        "SoundVolume=125 ; clamped to 100\n"
         "[Keys]\n"
         "FeedKey=G\n"
         "CommandKey=H\n"
@@ -114,6 +121,7 @@ int main() {
     assert(cfg.allyAttackDamage == 18);
     assert(cfg.hostileAttackDamage == 9);
     assert(cfg.droppingDamage == 4);
+    assert(cfg.soundVolume == 100);
 
     // 2. Ray-sphere shooting hit detection.
     assert(RaySphereHit({0, 0, 0}, {0, 1, 0}, {0, 10, 0}, 0.65f, 50.0f) > 9.0f);
@@ -148,6 +156,9 @@ int main() {
             sim.Tick(stepIn, wb);
         }
         assert(sim.CountDisposition(Disposition::Ally) >= 1);
+        assert(st.soundCounts[static_cast<size_t>(PigeonSound::FeedToss)] >= 1);
+        assert(st.soundCounts[static_cast<size_t>(PigeonSound::BondChirp)] >= 1);
+        assert(st.soundCounts[static_cast<size_t>(PigeonSound::Coo)] >= 1);
         HudModel hud = sim.BuildHudModel(t);
         assert(hud.allyCount >= 1);
         assert(hud.attitude == "ALLIED");
@@ -238,6 +249,8 @@ int main() {
         }
         assert(st.playerDamageCalls >= 1);
         assert(st.totalPlayerDamage >= 7);
+        assert(st.soundCounts[static_cast<size_t>(PigeonSound::AngrySquawk)] >= 1);
+        assert(st.soundCounts[static_cast<size_t>(PigeonSound::DiveSwoosh)] >= 1);
     }
 
     // 7. Shooting a pigeon drops feathers, downs it, and triggers flock retaliation.
@@ -262,6 +275,7 @@ int main() {
         assert(!sim.Feathers().empty());
         assert(sim.Trust() <= -20);
         assert(sim.CountDisposition(Disposition::Hostile) >= 1);
+        assert(st.soundCounts[static_cast<size_t>(PigeonSound::Hurt)] >= 1);
     }
 
     // 8. Procedural 3D mesh generator produces valid triangles and animates wing flapping.
@@ -294,6 +308,35 @@ int main() {
         std::vector<sa::RwIm3DVertex> shadow;
         AppendShadowTriangles(p, shadow);
         assert(!shadow.empty() && shadow.size() % 3 == 0);
+    }
+
+    // 9. Procedural pigeon audio synthesizer & 3D stereo spatialization.
+    {
+        for (int s = 0; s < static_cast<int>(PigeonSound::Count); ++s) {
+            std::vector<float> clip = GeneratePigeonClip(static_cast<PigeonSound>(s), 0);
+            assert(!clip.empty());
+            double sumSq = 0.0;
+            for (float v : clip) {
+                assert(std::isfinite(v) && v >= -1.0f && v <= 1.0f);
+                sumSq += static_cast<double>(v) * static_cast<double>(v);
+            }
+            double rms = std::sqrt(sumSq / static_cast<double>(clip.size()));
+            assert(rms > 0.01);
+        }
+
+        // Spatial panning: listener at origin facing +Y (North), up = +Z => +X is Right.
+        float l = 0.0f, r = 0.0f;
+        ComputeSpatialGainPan({0, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 5, 0}, 35.0f, l, r);
+        assert(l > 0.5f && std::fabs(l - r) < 0.02f);  // dead ahead -> centered
+
+        ComputeSpatialGainPan({0, 0, 0}, {0, 1, 0}, {0, 0, 1}, {6, 0, 0}, 35.0f, l, r);
+        assert(r > 0.6f && l < 0.05f);  // right side -> right channel
+
+        ComputeSpatialGainPan({0, 0, 0}, {0, 1, 0}, {0, 0, 1}, {-6, 0, 0}, 35.0f, l, r);
+        assert(l > 0.6f && r < 0.05f);  // left side -> left channel
+
+        ComputeSpatialGainPan({0, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 40, 0}, 35.0f, l, r);
+        assert(l == 0.0f && r == 0.0f);  // beyond max distance -> silent
     }
 
     std::puts("Pigeons C++ unit tests: OK");

@@ -11,12 +11,6 @@ namespace {
 constexpr float kPi = 3.14159265f;
 constexpr float kTwoPi = 6.28318530f;
 
-// GTA SA native frontend audio event IDs (CAudioEngine::ReportFrontendAudioEvent).
-constexpr int kSfxFeed = 1052;
-constexpr int kSfxBond = 1057;
-constexpr int kSfxCommand = 1054;
-constexpr int kSfxAlert = 1055;
-
 // GTA SA native global speech contexts (CPed::Say).
 constexpr uint16_t kSpeechPedPanic = 319;
 constexpr uint16_t kSpeechPedPain = 340;
@@ -111,6 +105,9 @@ void FlockSimulation::Reset() {
     m_hasPrevHealth = false;
     m_lastPlayerHurtMs = 0;
     m_lastShotCheckMs = 0;
+    m_lastAmbientCooMs = 0;
+    m_lastWingFlapMs = 0;
+    m_lastSwooshMs = 0;
     m_prevFiring = false;
     m_spawnCooldown = 0.25f;
     m_hudAlpha = 0.0f;
@@ -144,6 +141,13 @@ void FlockSimulation::ShowToast(const std::string& text, uint32_t rgb, uint32_t 
     m_toastColor = rgb;
     m_toastUntilMs = nowMs + durationMs;
     m_lastHudActivityMs = nowMs;
+}
+
+void FlockSimulation::PlaySfx(const WorldBridge& world, PigeonSound sound, const CVector& pos,
+                              float gain, bool is2D) const {
+    if (m_cfg.enableSound && world.playSound) {
+        world.playSound(sound, pos, gain, is2D);
+    }
 }
 
 void FlockSimulation::AdjustTrust(int delta) {
@@ -198,6 +202,7 @@ void FlockSimulation::SpawnPigeonAt(const CVector& pos, Disposition disp, Plumag
     p.orbitHeight = RandRange(2.8f, 5.8f);
     p.scavengeCooldown = RandRange(12.0f, 26.0f);
     p.droppingCooldown = RandRange(2.5f, 6.5f);
+    p.cooTimer = RandRange(1.2f, 6.5f);
 
     if (disp == Disposition::Ally) {
         p.state = airborne ? PigeonState::AllyOrbit : PigeonState::GroundIdle;
@@ -280,7 +285,10 @@ void FlockSimulation::HandleFeedAction(const FrameInput& in, const WorldBridge& 
     }
 
     if (attracted > 0 || calmed > 0) AdjustTrust(6);
-    if (m_cfg.enableSound && world.playSound) world.playSound(kSfxFeed);
+    PlaySfx(world, PigeonSound::FeedToss, dropPos, 0.85f, true);
+    if (attracted > 0) {
+        PlaySfx(world, PigeonSound::WingFlap, dropPos, 0.72f);
+    }
     if (world.playerSpeech) world.playerSpeech(kSpeechPlayerPositive);
 
     if (calmed > 0) {
@@ -312,9 +320,11 @@ void FlockSimulation::HandleCommandAction(const FrameInput& in, const WorldBridg
             }
         }
         if (recruited > 0) {
-            if (m_cfg.enableSound && world.playSound) world.playSound(kSfxBond);
+            PlaySfx(world, PigeonSound::Whistle, in.playerPos, 0.85f, true);
+            PlaySfx(world, PigeonSound::BondChirp, in.playerPos, 0.80f);
             ShowToast("WHISTLED - ALLIED PIGEONS RALLIED!", 0x8BE0A4, in.nowMs);
         } else {
+            PlaySfx(world, PigeonSound::Whistle, in.playerPos, 0.75f, true);
             ShowToast("FEED PIGEONS [" + KeyLabel(m_cfg.feedKey) + "] TO BOND ALLIES", 0xEED484, in.nowMs);
         }
         return;
@@ -333,7 +343,10 @@ void FlockSimulation::HandleCommandAction(const FrameInput& in, const WorldBridg
             p.stateTimer = 5.0f;
             ++launched;
         }
-        if (m_cfg.enableSound && world.playSound) world.playSound(kSfxCommand);
+        PlaySfx(world, PigeonSound::Whistle, in.playerPos, 0.90f, true);
+        if (launched > 0) {
+            PlaySfx(world, PigeonSound::WingFlap, in.playerPos, 0.80f);
+        }
         char buf[64];
         std::snprintf(buf, sizeof(buf), "FLOCK ATTACKING TARGET! (%d ALLIES)", launched);
         ShowToast(buf, 0x7BE6B8, in.nowMs);
@@ -357,7 +370,7 @@ void FlockSimulation::HandleCommandAction(const FrameInput& in, const WorldBridg
             ShowToast("FLOCK MODE: SUPPORT (DEFEND & SCAVENGE)", 0x8BE0A4, in.nowMs);
             break;
     }
-    if (m_cfg.enableSound && world.playSound) world.playSound(kSfxCommand);
+    PlaySfx(world, PigeonSound::Whistle, in.playerPos, 0.85f, true);
 }
 
 void FlockSimulation::ProvokeNearbyPigeons(const CVector& origin, float radius, int maxConvert,
@@ -382,7 +395,8 @@ void FlockSimulation::ProvokeNearbyPigeons(const CVector& origin, float radius, 
     }
 
     if (turned > 0) {
-        if (m_cfg.enableSound && world.playSound) world.playSound(kSfxAlert);
+        PlaySfx(world, PigeonSound::AngrySquawk, origin, 0.92f);
+        PlaySfx(world, PigeonSound::WingFlap, origin, 0.85f);
         ShowToast(toastMsg, 0xF06860, nowMs);
     }
 }
@@ -425,7 +439,8 @@ void FlockSimulation::HandleProvokeAction(const FrameInput& in, const WorldBridg
         }
     }
 
-    if (m_cfg.enableSound && world.playSound) world.playSound(kSfxAlert);
+    PlaySfx(world, PigeonSound::AngrySquawk, in.playerPos, 0.95f);
+    PlaySfx(world, PigeonSound::WingFlap, in.playerPos, 0.85f);
     if (turned > 0) {
         ShowToast("PIGEON SWARM PROVOKED - INCOMING!", 0xF06860, in.nowMs, 3000);
     } else {
@@ -449,6 +464,7 @@ void FlockSimulation::HandlePlayerAttackChecks(const FrameInput& in, const World
                 p.state = PigeonState::Falling;
                 p.vel = in.playerVel * 0.45f + CVector{0.0f, 0.0f, 3.0f};
                 EmitFeathers(p.pos, p.plumage, 12, 1.3f);
+                PlaySfx(world, PigeonSound::Hurt, p.pos, 0.95f);
                 AdjustTrust(-15);
                 ProvokeNearbyPigeons(p.pos, 26.0f, 4, in.nowMs, world, "PIGEON HIT - FLOCK ANGERED!");
             }
@@ -467,6 +483,8 @@ void FlockSimulation::HandlePlayerAttackChecks(const FrameInput& in, const World
 
     if (IsGunWeapon(in.activeWeapon)) {
         // Startle very close unbonded neutral pigeons on gunshot.
+        bool startledAny = false;
+        CVector startlePos{};
         for (Pigeon& p : m_pigeons) {
             if (p.disposition == Disposition::Neutral &&
                 (p.state == PigeonState::GroundIdle || p.state == PigeonState::GroundPeck) &&
@@ -475,7 +493,15 @@ void FlockSimulation::HandlePlayerAttackChecks(const FrameInput& in, const World
                 p.stateTimer = RandRange(2.5f, 4.5f);
                 p.vel.z = 3.5f;
                 EmitFeathers(p.pos, p.plumage, 2, 0.5f);
+                if (!startledAny) {
+                    startledAny = true;
+                    startlePos = p.pos;
+                }
             }
+        }
+        if (startledAny && in.nowMs - m_lastWingFlapMs >= 260) {
+            m_lastWingFlapMs = in.nowMs;
+            PlaySfx(world, PigeonSound::WingFlap, startlePos, 0.85f);
         }
 
         // Ray-sphere intersection from camera along aim direction.
@@ -523,6 +549,7 @@ void FlockSimulation::HandlePlayerAttackChecks(const FrameInput& in, const World
     }
 
     if (hitAny) {
+        PlaySfx(world, PigeonSound::Hurt, hitPos, 0.95f);
         AdjustTrust(killedAlly ? -30 : -20);
         if (killedAlly && m_cfg.enableHostileRetaliation) {
             // Betraying an ally turns nearby allies against you too!
@@ -535,7 +562,7 @@ void FlockSimulation::HandlePlayerAttackChecks(const FrameInput& in, const World
                 }
             }
             ShowToast("ALLY BETRAYED! FLOCK TURNED HOSTILE!", 0xF05850, in.nowMs, 3200);
-            if (m_cfg.enableSound && world.playSound) world.playSound(kSfxAlert);
+            PlaySfx(world, PigeonSound::AngrySquawk, hitPos, 0.95f);
         } else {
             ProvokeNearbyPigeons(hitPos, 32.0f, 6, in.nowMs, world, "PIGEON DOWN! FLOCK RETALIATING!");
         }
@@ -671,6 +698,7 @@ void FlockSimulation::UpdatePigeon(Pigeon& p, const FrameInput& in, const WorldB
     p.attackCooldown = std::max(0.0f, p.attackCooldown - dt);
     p.droppingCooldown = std::max(0.0f, p.droppingCooldown - dt);
     p.scavengeCooldown = std::max(0.0f, p.scavengeCooldown - dt);
+    p.cooTimer -= dt;
     p.aggroFlash = std::max(0.0f, p.aggroFlash - dt * 1.4f);
 
     // Refresh ground height underneath periodically so shadows & landings stay crisp.
@@ -699,6 +727,21 @@ void FlockSimulation::UpdatePigeon(Pigeon& p, const FrameInput& in, const WorldB
         return;
     }
 
+    // Natural ambient vocalizations (cooing when calm/allied, angry squawks when hostile).
+    if (p.cooTimer <= 0.0f) {
+        p.cooTimer = (p.disposition == Disposition::Hostile) ? RandRange(2.8f, 6.2f) : RandRange(5.5f, 13.5f);
+        float playerDist = (p.pos - in.playerPos).Length();
+        uint32_t minGap = (p.disposition == Disposition::Hostile) ? 900u : 1700u;
+        if (playerDist < 28.0f && (m_lastAmbientCooMs == 0 || in.nowMs - m_lastAmbientCooMs >= minGap)) {
+            m_lastAmbientCooMs = in.nowMs;
+            if (p.disposition == Disposition::Hostile) {
+                PlaySfx(world, PigeonSound::AngrySquawk, p.pos, 0.78f);
+            } else {
+                PlaySfx(world, PigeonSound::Coo, p.pos, 0.68f);
+            }
+        }
+    }
+
     // Check if neutral ground pigeon is startled by sprinting player.
     if (p.disposition == Disposition::Neutral &&
         (p.state == PigeonState::GroundIdle || p.state == PigeonState::GroundPeck)) {
@@ -709,6 +752,10 @@ void FlockSimulation::UpdatePigeon(Pigeon& p, const FrameInput& in, const WorldB
             p.stateTimer = RandRange(2.4f, 4.2f);
             p.vel = (p.pos - in.playerPos).Normalized() * 5.0f + CVector{0.0f, 0.0f, 3.8f};
             EmitFeathers(p.pos, p.plumage, 2, 0.6f);
+            if (m_lastWingFlapMs == 0 || in.nowMs - m_lastWingFlapMs >= 260) {
+                m_lastWingFlapMs = in.nowMs;
+                PlaySfx(world, PigeonSound::WingFlap, p.pos, 0.85f);
+            }
         }
     }
 
@@ -744,6 +791,11 @@ void FlockSimulation::UpdatePigeon(Pigeon& p, const FrameInput& in, const WorldB
                         if (world.damagePed) world.damagePed(target->handle, dmg, 9);
                         if (world.pedReactSpeech) world.pedReactSpeech(target->handle, kSpeechPedPain);
                         EmitFeathers(p.pos, p.plumage, 5, 0.9f);
+                        if (m_lastSwooshMs == 0 || in.nowMs - m_lastSwooshMs >= 320) {
+                            m_lastSwooshMs = in.nowMs;
+                            PlaySfx(world, PigeonSound::DiveSwoosh, p.pos, 0.88f);
+                            PlaySfx(world, PigeonSound::AngrySquawk, p.pos, 0.72f);
+                        }
                         p.attackCooldown = (m_allyMode == AllyMode::Aggressive) ? RandRange(1.2f, 2.0f) : RandRange(1.8f, 2.8f);
                         p.vel = (p.pos - headPos).Normalized() * 6.0f + CVector{0.0f, 0.0f, 5.2f};
                     }
@@ -798,14 +850,14 @@ void FlockSimulation::UpdatePigeon(Pigeon& p, const FrameInput& in, const WorldB
                 p.scavengeCooldown = RandRange(24.0f, 42.0f);
                 if (in.playerHealth < in.playerMaxHealth - 8.0f && world.healPlayer) {
                     world.healPlayer(6.0f);
-                    if (m_cfg.enableSound && world.playSound) world.playSound(kSfxBond);
+                    PlaySfx(world, PigeonSound::BondChirp, p.pos, 0.85f);
                     ShowToast("ALLY PIGEON BOOSTED MORALE (+6 HP)", 0x8BE0A4, in.nowMs);
                 } else if (world.spawnCashGift) {
                     int cash = RandInt(15, 55);
                     CVector giftPos = in.playerPos + ForwardFromHeading(in.playerHeading) * 1.6f;
                     giftPos.z = in.playerPos.z;
                     world.spawnCashGift(giftPos, cash);
-                    if (m_cfg.enableSound && world.playSound) world.playSound(kSfxBond);
+                    PlaySfx(world, PigeonSound::BondChirp, p.pos, 0.85f);
                     char buf[64];
                     std::snprintf(buf, sizeof(buf), "ALLY PIGEON SCAVENGED $%d!", cash);
                     ShowToast(buf, 0x9CE89A, in.nowMs);
@@ -826,6 +878,11 @@ void FlockSimulation::UpdatePigeon(Pigeon& p, const FrameInput& in, const WorldB
 
                 if ((playerHead - p.pos).Length() < (in.playerInVehicle ? 1.8f : 1.35f)) {
                     EmitFeathers(p.pos, p.plumage, 5, 0.9f);
+                    if (m_lastSwooshMs == 0 || in.nowMs - m_lastSwooshMs >= 320) {
+                        m_lastSwooshMs = in.nowMs;
+                        PlaySfx(world, PigeonSound::DiveSwoosh, p.pos, 0.95f);
+                        PlaySfx(world, PigeonSound::AngrySquawk, p.pos, 0.85f);
+                    }
                     if (!in.playerInVehicle) {
                         int dmg = m_cfg.hostileAttackDamage;
                         if (p.plumage == Plumage::King) dmg += 3;
@@ -902,6 +959,10 @@ void FlockSimulation::UpdatePigeon(Pigeon& p, const FrameInput& in, const WorldB
                         p.state = PigeonState::Takeoff;
                         p.stateTimer = RandRange(1.2f, 2.0f);
                         p.vel = ForwardFromHeading(p.yaw) * 4.0f + CVector{0.0f, 0.0f, 4.2f};
+                        if (m_lastWingFlapMs == 0 || in.nowMs - m_lastWingFlapMs >= 260) {
+                            m_lastWingFlapMs = in.nowMs;
+                            PlaySfx(world, PigeonSound::WingFlap, p.pos, 0.72f);
+                        }
                     }
                 }
                 break;
@@ -927,13 +988,15 @@ void FlockSimulation::UpdatePigeon(Pigeon& p, const FrameInput& in, const WorldB
                     if (p.stateTimer <= 0.0f) {
                         p.stateTimer = 1.4f;
                         if (pile.bitesRemaining > 0) --pile.bitesRemaining;
+                        PlaySfx(world, PigeonSound::Peck, p.pos, 0.65f);
                         AdjustTrust(5);
                         if (CountDisposition(Disposition::Ally) < m_cfg.maxAllies) {
                             p.disposition = Disposition::Ally;
                             p.state = PigeonState::AllyOrbit;
                             p.vel = {0.0f, 0.0f, 3.2f};
                             int newAllies = CountDisposition(Disposition::Ally);
-                            if (m_cfg.enableSound && world.playSound) world.playSound(kSfxBond);
+                            PlaySfx(world, PigeonSound::BondChirp, p.pos, 0.88f);
+                            PlaySfx(world, PigeonSound::WingFlap, p.pos, 0.68f);
                             char buf[64];
                             std::snprintf(buf, sizeof(buf), "PIGEON BONDED! (%d %s)", newAllies,
                                           newAllies == 1 ? "ALLY" : "ALLIES");
@@ -1081,6 +1144,7 @@ void FlockSimulation::UpdateDroppings(const FrameInput& in, const WorldBridge& w
                         world.damagePed(target->handle, m_cfg.droppingDamage, 9);
                     }
                     if (world.pedReactSpeech) world.pedReactSpeech(target->handle, kSpeechPedPanic);
+                    PlaySfx(world, PigeonSound::Splat, d.pos, 0.80f);
                     d.active = false;
                     continue;
                 }
@@ -1090,6 +1154,7 @@ void FlockSimulation::UpdateDroppings(const FrameInput& in, const WorldBridge& w
                 if (!in.playerInVehicle && m_cfg.droppingDamage > 0 && world.damagePlayer) {
                     world.damagePlayer(m_cfg.droppingDamage, 9);
                 }
+                PlaySfx(world, PigeonSound::Splat, d.pos, 0.90f);
                 ShowToast("PIGEON SPLAT!", 0xF5EFE0, in.nowMs, 1700);
                 d.active = false;
                 continue;
@@ -1099,6 +1164,9 @@ void FlockSimulation::UpdateDroppings(const FrameInput& in, const WorldBridge& w
         bool found = false;
         float gz = SafeGroundZ(world, d.pos.x, d.pos.y, d.pos.z + 1.0f, &found);
         if (found && d.pos.z <= gz + 0.05f) {
+            if ((d.pos - in.playerPos).Length() < 18.0f) {
+                PlaySfx(world, PigeonSound::Splat, d.pos, 0.50f);
+            }
             d.active = false;
         }
     }

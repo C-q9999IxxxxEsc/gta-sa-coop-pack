@@ -284,6 +284,7 @@ enum MsgId : uint8_t {
                               // 28.11) gets off the bike as before: no new protocol version
 
     G_VOICE = 200,            // unreliable: voice frame
+    G_MOD_DATA = 201,         // relayed custom mod packet: u32 modTag, raw payload (ignored by clients without that mod)
     G_LAST = 255,
 };
 

@@ -26,4 +26,9 @@ void AppendDroppingTriangles(const DroppingProjectile& d, std::vector<sa::RwIm3D
 // Renders all live pigeons, crumbs, droppings, shadows, and feathers into GTA SA's active 3D scene.
 void RenderFlock3D(const FlockSimulation& sim);
 
+// Overload for rendering a co-op mirrored flock directly.
+void RenderFlock3D(const std::vector<Pigeon>& pigeons, const std::vector<CrumbPile>& crumbs,
+                   const std::vector<FeatherParticle>& feathers,
+                   const std::vector<DroppingProjectile>& droppings);
+
 }  // namespace pigeons

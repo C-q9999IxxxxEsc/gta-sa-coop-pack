@@ -165,6 +165,9 @@ int FlockSimulation::CountDisposition(Disposition d) const {
 
 void FlockSimulation::EmitFeathers(const CVector& pos, Plumage plumage, int count, float speedScale) {
     constexpr size_t kMaxFeathers = 140;
+    if (m_activeWorld && m_activeWorld->onFeathers && count > 0) {
+        m_activeWorld->onFeathers(pos, plumage, count, speedScale);
+    }
     for (int i = 0; i < count; ++i) {
         if (m_feathers.size() >= kMaxFeathers) {
             m_feathers.erase(m_feathers.begin());
@@ -1176,17 +1179,158 @@ void FlockSimulation::UpdateDroppings(const FrameInput& in, const WorldBridge& w
         m_droppings.end());
 }
 
+void FlockSimulation::ApplyRemoteAction(uint8_t actionKind, uint32_t targetPigeonId, const CVector& pos,
+                                        const CVector& dir, uint32_t nowMs, const WorldBridge& world) {
+    if (!m_cfg.enabled) return;
+    m_activeWorld = &world;
+
+    switch (actionKind) {
+        case 1: {  // Feed: drop bread crumbs at the remote player's drop spot!
+            bool found = false;
+            float gz = SafeGroundZ(world, pos.x, pos.y, pos.z + 2.0f, &found);
+            CVector dropPos = pos;
+            if (found) dropPos.z = gz + 0.04f;
+
+            if (m_crumbs.size() >= 6) m_crumbs.erase(m_crumbs.begin());
+            m_crumbs.push_back(CrumbPile{dropPos, 9, 28.0f});
+
+            int attracted = 0;
+            for (Pigeon& p : m_pigeons) {
+                if (p.state == PigeonState::Falling) continue;
+                if ((p.pos - dropPos).Length() > 30.0f) continue;
+                if (p.disposition == Disposition::Hostile) {
+                    p.disposition = Disposition::Neutral;
+                    p.state = PigeonState::GroundEat;
+                    p.stateTimer = 4.5f;
+                    ++attracted;
+                } else if (p.disposition == Disposition::Neutral) {
+                    p.state = PigeonState::GroundEat;
+                    p.stateTimer = 5.0f;
+                    ++attracted;
+                }
+            }
+            if (attracted == 0 && static_cast<int>(m_pigeons.size()) < m_cfg.maxPigeons) {
+                int toSpawn = std::min(3, m_cfg.maxPigeons - static_cast<int>(m_pigeons.size()));
+                for (int i = 0; i < toSpawn; ++i) {
+                    float ang = RandRange(0.0f, kTwoPi);
+                    float r = RandRange(8.0f, 15.0f);
+                    CVector sp = dropPos + CVector{std::cos(ang) * r, std::sin(ang) * r, RandRange(4.0f, 8.0f)};
+                    SpawnPigeonAt(sp, Disposition::Neutral, (NextRand01() < 0.2f) ? Plumage::White : Plumage::Rock, true);
+                    m_pigeons.back().state = PigeonState::GroundEat;
+                    m_pigeons.back().stateTimer = 6.0f;
+                    ++attracted;
+                }
+            }
+            if (attracted > 0) AdjustTrust(6);
+            PlaySfx(world, PigeonSound::FeedToss, dropPos, 0.85f);
+            if (attracted > 0) PlaySfx(world, PigeonSound::WingFlap, dropPos, 0.72f);
+            ShowToast("PARTNER FED PIGEONS!", 0xEED484, nowMs, 2200);
+            break;
+        }
+        case 2: {  // Command / Whistle from remote player
+            int allyCount = CountDisposition(Disposition::Ally);
+            if (allyCount == 0 && m_trust >= 12) {
+                int recruited = 0;
+                for (Pigeon& p : m_pigeons) {
+                    if (recruited >= 2 || CountDisposition(Disposition::Ally) >= m_cfg.maxAllies) break;
+                    if (p.disposition == Disposition::Neutral && p.state != PigeonState::Falling &&
+                        (p.pos - pos).Length() <= 32.0f) {
+                        p.disposition = Disposition::Ally;
+                        p.state = PigeonState::AllyOrbit;
+                        p.stateTimer = 4.0f;
+                        ++recruited;
+                    }
+                }
+                PlaySfx(world, PigeonSound::Whistle, pos, 0.85f);
+                if (recruited > 0) PlaySfx(world, PigeonSound::BondChirp, pos, 0.80f);
+            } else if (allyCount > 0) {
+                switch (m_allyMode) {
+                    case AllyMode::Support: m_allyMode = AllyMode::Aggressive; break;
+                    case AllyMode::Aggressive: m_allyMode = AllyMode::Roost; m_commandTargetHandle = -1; break;
+                    case AllyMode::Roost: default: m_allyMode = AllyMode::Support; break;
+                }
+                PlaySfx(world, PigeonSound::Whistle, pos, 0.85f);
+            } else {
+                PlaySfx(world, PigeonSound::Whistle, pos, 0.75f);
+            }
+            break;
+        }
+        case 3: {  // Provoke from remote player
+            AdjustTrust(-18);
+            ProvokeNearbyPigeons(pos, 38.0f, 6, nowMs, world, "PARTNER PROVOKED PIGEONS!");
+            if (CountDisposition(Disposition::Hostile) < 4 && m_cfg.enableHostileRetaliation) {
+                int toSpawn = std::min(4 - CountDisposition(Disposition::Hostile),
+                                       std::max(0, m_cfg.maxPigeons - static_cast<int>(m_pigeons.size())));
+                for (int i = 0; i < toSpawn; ++i) {
+                    float ang = RandRange(0.0f, kTwoPi);
+                    float r = RandRange(12.0f, 20.0f);
+                    CVector sp = pos + CVector{std::cos(ang) * r, std::sin(ang) * r, RandRange(6.0f, 11.0f)};
+                    SpawnPigeonAt(sp, Disposition::Hostile, (i == 0) ? Plumage::King : Plumage::Rock, true);
+                    m_pigeons.back().attackCooldown = RandRange(0.6f, 2.0f);
+                }
+            }
+            PlaySfx(world, PigeonSound::AngrySquawk, pos, 0.92f);
+            PlaySfx(world, PigeonSound::WingFlap, pos, 0.85f);
+            break;
+        }
+        case 4: {  // HitPigeon from remote player's gun/melee
+            for (Pigeon& p : m_pigeons) {
+                if (p.id != targetPigeonId || p.state == PigeonState::Falling) continue;
+                p.hp -= 25.0f;
+                EmitFeathers(p.pos, p.plumage, 14, 1.35f);
+                PlaySfx(world, PigeonSound::Hurt, p.pos, 0.95f);
+                if (p.hp <= 0.0f) {
+                    bool wasAlly = (p.disposition == Disposition::Ally);
+                    p.state = PigeonState::Falling;
+                    CVector d = dir.LengthSq() > 0.01f ? dir.Normalized() : CVector{0.0f, 1.0f, 0.0f};
+                    p.vel = d * 4.5f + CVector{0.0f, 0.0f, 1.8f};
+                    AdjustTrust(wasAlly ? -30 : -20);
+                    ProvokeNearbyPigeons(p.pos, 32.0f, 6, nowMs, world, "PIGEON DOWN! FLOCK RETALIATING!");
+                }
+                break;
+            }
+            break;
+        }
+        case 5: {  // StartleNear from remote player sprinting/shooting nearby
+            bool any = false;
+            CVector firstPos = pos;
+            for (Pigeon& p : m_pigeons) {
+                if (p.disposition == Disposition::Neutral &&
+                    (p.state == PigeonState::GroundIdle || p.state == PigeonState::GroundPeck) &&
+                    (p.pos - pos).Length() < 12.0f) {
+                    p.state = PigeonState::Fleeing;
+                    p.stateTimer = RandRange(2.4f, 4.2f);
+                    p.vel = (p.pos - pos).Normalized() * 5.0f + CVector{0.0f, 0.0f, 3.8f};
+                    EmitFeathers(p.pos, p.plumage, 2, 0.6f);
+                    if (!any) { any = true; firstPos = p.pos; }
+                }
+            }
+            if (any && (m_lastWingFlapMs == 0 || nowMs - m_lastWingFlapMs >= 260)) {
+                m_lastWingFlapMs = nowMs;
+                PlaySfx(world, PigeonSound::WingFlap, firstPos, 0.80f);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+
+    m_activeWorld = nullptr;
+}
+
 void FlockSimulation::Tick(const FrameInput& in, const WorldBridge& world) {
     if (!m_cfg.enabled || !in.playerValid) {
         m_hudAlpha = 0.0f;
         return;
     }
+    m_activeWorld = &world;
 
     // Pause outdoor flock cleanly when CJ steps into an interior.
     if (in.playerArea != 0) {
         m_hudAlpha = std::max(0.0f, m_hudAlpha - in.dt * 4.0f);
         m_crumbs.clear();
         m_droppings.clear();
+        m_activeWorld = nullptr;
         return;
     }
 
@@ -1241,6 +1385,7 @@ void FlockSimulation::Tick(const FrameInput& in, const WorldBridge& world) {
     float targetAlpha = wantHud ? 1.0f : 0.0f;
     m_hudAlpha += (targetAlpha - m_hudAlpha) * std::min(1.0f, (wantHud ? 7.0f : 3.5f) * in.dt);
     if (m_hudAlpha < 0.005f) m_hudAlpha = 0.0f;
+    m_activeWorld = nullptr;
 }
 
 HudModel FlockSimulation::BuildHudModel(uint32_t nowMs) const {

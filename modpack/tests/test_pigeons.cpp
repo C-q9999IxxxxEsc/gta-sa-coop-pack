@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "config.h"
+#include "coop_sync.h"
 #include "flock.h"
 #include "render3d.h"
 #include "sound.h"
@@ -337,6 +338,76 @@ int main() {
 
         ComputeSpatialGainPan({0, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 40, 0}, 35.0f, l, r);
         assert(l == 0.0f && r == 0.0f);  // beyond max distance -> silent
+    }
+
+    // 10. Co-op pigeon networking: wire codecs, mirror interpolation, and remote actions.
+    {
+        MockWorldState st;
+        int featherCallbacks = 0;
+        WorldBridge wb = MakeMockWorld(st);
+        wb.onFeathers = [&](const CVector&, Plumage, int count, float) { featherCallbacks += count; };
+
+        FlockSimulation hostSim;
+        Config c;
+        c.maxPigeons = 8;
+        hostSim.Init(c);
+        hostSim.SpawnPigeonAt({10.0f, 20.0f, 12.0f}, Disposition::Ally, Plumage::King, true);
+        hostSim.SpawnPigeonAt({14.0f, 22.0f, 10.04f}, Disposition::Neutral, Plumage::White, false);
+        uint32_t targetId = hostSim.Pigeons()[1].id;
+
+        // Remote client feeds pigeons at (15, 22, 10) -> host drops crumbs & attracts pigeons.
+        hostSim.ApplyRemoteAction(static_cast<uint8_t>(RemoteActionKind::Feed), 0,
+                                  {15.0f, 22.0f, 10.0f}, {0, 1, 0}, 5000, wb);
+        assert(!hostSim.Crumbs().empty());
+        assert(hostSim.Trust() > 0);
+
+        // Snapshot encode/decode round-trip.
+        auto snapBytes = EncodeSnapshot(hostSim, {10.0f, 20.0f, 11.0f});
+        FlockSnapshot decoded;
+        assert(DecodeSnapshot(snapBytes.data(), snapBytes.size(), decoded));
+        assert(decoded.pigeons.size() == hostSim.Pigeons().size());
+        assert(decoded.crumbs.size() == hostSim.Crumbs().size());
+        assert(decoded.trust == hostSim.Trust());
+        assert(!DecodeSnapshot(snapBytes.data(), 4, decoded));  // truncated rejected
+
+        // Client mirror applies snapshot, interpolates smoothly, and detects ray-sphere hits.
+        CoopFlockMirror mirror;
+        mirror.ApplySnapshot(decoded, 5000);
+        assert(mirror.IsActiveFor({12.0f, 20.0f, 11.0f}, 5100) == true);
+        assert(mirror.IsActiveFor({300.0f, 20.0f, 11.0f}, 5100) == false);  // too far -> local fallback
+        assert(mirror.IsActiveFor({12.0f, 20.0f, 11.0f}, 8500) == false);   // stale snapshot -> local fallback
+
+        mirror.Tick(0.05f, 5100, c, {12.0f, 20.0f, 11.0f}, wb.findGroundZ);
+        assert(mirror.Pigeons().size() == hostSim.Pigeons().size());
+        uint32_t hitId = mirror.FindHitPigeon({14.0f, 15.0f, 10.16f}, {0.0f, 1.0f, 0.0f}, 40.0f);
+        assert(hitId == targetId);
+
+        // Sound, feather, and client-action codec round-trips.
+        NetSoundEvent seIn{PigeonSound::Coo, 0.75f, false, {1.0f, 2.0f, 3.0f}};
+        NetSoundEvent seOut;
+        auto seBytes = EncodeSoundEvent(seIn);
+        assert(DecodeSoundEvent(seBytes.data(), seBytes.size(), seOut));
+        assert(seOut.sound == PigeonSound::Coo && std::fabs(seOut.gain - 0.75f) < 0.02f);
+
+        NetFeathersEvent feIn{Plumage::King, 12, 1.3f, {4.0f, 5.0f, 6.0f}};
+        NetFeathersEvent feOut;
+        auto feBytes = EncodeFeathersEvent(feIn);
+        assert(DecodeFeathersEvent(feBytes.data(), feBytes.size(), feOut));
+        assert(feOut.plumage == Plumage::King && feOut.count == 12);
+        mirror.AddFeathers(feOut);
+        assert(mirror.Feathers().size() == 12);
+
+        NetClientAction actIn{RemoteActionKind::HitPigeon, targetId, {14.0f, 15.0f, 10.0f}, {0.0f, 1.0f, 0.0f}};
+        NetClientAction actOut;
+        auto actBytes = EncodeClientAction(actIn);
+        assert(DecodeClientAction(actBytes.data(), actBytes.size(), actOut));
+        assert(actOut.kind == RemoteActionKind::HitPigeon && actOut.targetPigeonId == targetId);
+
+        // Remote client hits pigeon on host -> downs pigeon and fires onFeathers broadcast callback.
+        hostSim.ApplyRemoteAction(static_cast<uint8_t>(actOut.kind), actOut.targetPigeonId,
+                                  actOut.pos, actOut.dir, 5200, wb);
+        assert(hostSim.Pigeons()[1].state == PigeonState::Falling);
+        assert(featherCallbacks >= 14);
     }
 
     std::puts("Pigeons C++ unit tests: OK");

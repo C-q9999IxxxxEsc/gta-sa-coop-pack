@@ -158,6 +158,7 @@ struct WorldBridge {
     std::function<void(int pedHandle, uint16_t speechCtx)> pedReactSpeech;
     std::function<void(uint16_t speechCtx)> playerSpeech;
     std::function<void(PigeonSound sound, const CVector& pos, float gain, bool is2D)> playSound;
+    std::function<void(const CVector& pos, Plumage plumage, int count, float speedScale)> onFeathers;
 };
 
 struct HudModel {
@@ -211,8 +212,10 @@ public:
     int CountDisposition(Disposition d) const;
     int CommandTargetHandle() const { return m_commandTargetHandle; }
 
-    // Exposed helpers for deterministic unit testing.
+    // Exposed helpers for deterministic unit testing and co-op remote client actions.
     void SpawnPigeonAt(const CVector& pos, Disposition disp, Plumage plumage, bool airborne);
+    void ApplyRemoteAction(uint8_t actionKind, uint32_t targetPigeonId, const CVector& pos,
+                           const CVector& dir, uint32_t nowMs, const WorldBridge& world);
 
 private:
     float NextRand01();
@@ -273,6 +276,7 @@ private:
     std::string m_toastText;
     uint32_t m_toastColor = 0xF5F1E6;
     uint32_t m_toastUntilMs = 0;
+    const WorldBridge* m_activeWorld = nullptr;
 };
 
 }  // namespace pigeons

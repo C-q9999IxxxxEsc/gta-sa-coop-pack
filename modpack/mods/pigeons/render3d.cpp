@@ -389,18 +389,15 @@ void AppendDroppingTriangles(const DroppingProjectile& d, std::vector<RwIm3DVert
     PushTri(out, bot, e0, e2, col);
 }
 
-void RenderFlock3D(const FlockSimulation& sim) {
-    if (!sim.GetConfig().enabled) return;
+void RenderFlock3D(const std::vector<Pigeon>& pigeons, const std::vector<CrumbPile>& crumbs,
+                   const std::vector<FeatherParticle>& feathers,
+                   const std::vector<DroppingProjectile>& droppings) {
     if (GameState() != GAME_STATE_IDLE || MenuActive() || cam::WideScreenOn()) return;
     if (!Ref<void*>(addr::SceneCamera) || !Ref<void*>(addr::RwEngineInstance)) return;
 
     CPed* player = FindPlayerPed(0);
     if (!player || player->AreaCode() != 0) return;
 
-    const auto& pigeons = sim.Pigeons();
-    const auto& crumbs = sim.Crumbs();
-    const auto& feathers = sim.Feathers();
-    const auto& droppings = sim.Droppings();
     if (pigeons.empty() && crumbs.empty() && feathers.empty() && droppings.empty()) return;
 
     static std::vector<RwIm3DVertex> opaqueBatch;
@@ -448,6 +445,11 @@ void RenderFlock3D(const FlockSimulation& sim) {
         guard.Set(8 /* rwRENDERSTATEZWRITEENABLE */, 0);
         FlushTriList(alphaBatch);
     }
+}
+
+void RenderFlock3D(const FlockSimulation& sim) {
+    if (!sim.GetConfig().enabled) return;
+    RenderFlock3D(sim.Pigeons(), sim.Crumbs(), sim.Feathers(), sim.Droppings());
 }
 
 }  // namespace pigeons

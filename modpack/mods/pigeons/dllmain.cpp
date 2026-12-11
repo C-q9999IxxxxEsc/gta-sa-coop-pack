@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "config.h"
+#include "coop_sync.h"
 #include "flock.h"
 #include "game_sa.h"
 #include "hot_reload_api.h"
@@ -25,10 +26,66 @@ VoidFn g_origGameProcess = nullptr;
 VoidFn g_origDebugDisplayText = nullptr;
 
 pigeons::FlockSimulation g_sim;
+pigeons::CoopFlockMirror g_mirror;
+bool g_renderMirror = false;
 uint32_t g_lastTickMs = 0;
+uint32_t g_lastSnapshotSentMs = 0;
+uint32_t g_lastMirrorShotMs = 0;
+bool g_prevMirrorFiring = false;
 bool g_prevFeedDown = false;
 bool g_prevCommandDown = false;
 bool g_prevProvokeDown = false;
+
+// Optional SA:COOP interop resolved dynamically from coop.asi / coop.dll (null in single-player).
+using CoopGetSessionModeFn = int(__cdecl*)();
+using CoopSendModPacketFn = int(__cdecl*)(uint8_t channel, uint32_t modTag, const void* data, uint32_t len);
+using CoopModPacketCb = void(__cdecl*)(uint8_t fromPeerId, uint32_t modTag, const void* data, uint32_t len);
+using CoopSetModPacketCallbackFn = void(__cdecl*)(uint32_t modTag, CoopModPacketCb cb);
+
+CoopGetSessionModeFn g_coopSessionMode = nullptr;
+CoopSendModPacketFn g_coopSendModPacket = nullptr;
+CoopSetModPacketCallbackFn g_coopSetModCallback = nullptr;
+bool g_coopResolved = false;
+bool g_coopCbRegistered = false;
+
+void __cdecl OnCoopModPacket(uint8_t fromPeerId, uint32_t modTag, const void* data, uint32_t len);
+
+void EnsureCoopInterop() {
+    if (!g_coopResolved) {
+        HMODULE coopMod = GetModuleHandleA("coop.asi");
+        if (!coopMod) coopMod = GetModuleHandleA("coop.dll");
+        if (coopMod) {
+            g_coopSessionMode =
+                reinterpret_cast<CoopGetSessionModeFn>(GetProcAddress(coopMod, "CoopGetSessionMode"));
+            g_coopSendModPacket =
+                reinterpret_cast<CoopSendModPacketFn>(GetProcAddress(coopMod, "CoopSendModPacket"));
+            g_coopSetModCallback =
+                reinterpret_cast<CoopSetModPacketCallbackFn>(GetProcAddress(coopMod, "CoopSetModPacketCallback"));
+        }
+        g_coopResolved = true;
+    }
+    if (!g_coopCbRegistered && g_coopSetModCallback) {
+        g_coopSetModCallback(pigeons::kModTagPigeons, &OnCoopModPacket);
+        g_coopCbRegistered = true;
+    }
+}
+
+void UnregisterCoopInterop() {
+    if (g_coopCbRegistered && g_coopSetModCallback) {
+        g_coopSetModCallback(pigeons::kModTagPigeons, nullptr);
+    }
+    g_coopCbRegistered = false;
+}
+
+int GetCoopSessionMode() {
+    EnsureCoopInterop();
+    return g_coopSessionMode ? g_coopSessionMode() : 0;  // 0=offline, 1=client, 2=host
+}
+
+void SendCoopPacket(uint8_t channel, const std::vector<uint8_t>& bytes) {
+    if (!g_coopSendModPacket || bytes.empty()) return;
+    g_coopSendModPacket(channel, pigeons::kModTagPigeons, bytes.data(), static_cast<uint32_t>(bytes.size()));
+}
 
 bool IsSupportedExecutable() {
     auto* base = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
@@ -106,8 +163,60 @@ pigeons::WorldBridge MakeGameWorldBridge() {
     };
     wb.playSound = [](pigeons::PigeonSound sound, const CVector& pos, float gain, bool is2D) {
         pigeons::PlayPigeonSound(sound, pos, gain, is2D);
+        if (GetCoopSessionMode() == 2) {
+            pigeons::NetSoundEvent ev{sound, gain, false, pos};
+            SendCoopPacket(1 /* CH_STATE */, pigeons::EncodeSoundEvent(ev));
+        }
+    };
+    wb.onFeathers = [](const CVector& pos, pigeons::Plumage plumage, int count, float speedScale) {
+        if (GetCoopSessionMode() == 2) {
+            pigeons::NetFeathersEvent ev{plumage, count, speedScale, pos};
+            SendCoopPacket(1 /* CH_STATE */, pigeons::EncodeFeathersEvent(ev));
+        }
     };
     return wb;
+}
+
+pigeons::WorldBridge& GetGameWorldBridge() {
+    static pigeons::WorldBridge bridge = MakeGameWorldBridge();
+    return bridge;
+}
+
+void __cdecl OnCoopModPacket(uint8_t /*fromPeerId*/, uint32_t modTag, const void* data, uint32_t len) {
+    if (modTag != pigeons::kModTagPigeons || !data || len == 0) return;
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    auto msgType = static_cast<pigeons::PigeonNetMsg>(bytes[0]);
+    uint32_t nowMs = pigeons::sa::TimeMs();
+
+    int mode = GetCoopSessionMode();
+    if (mode == 1) {
+        // Connected client receiving authoritative host flock updates/events.
+        if (msgType == pigeons::PigeonNetMsg::Snapshot) {
+            pigeons::FlockSnapshot snap;
+            if (pigeons::DecodeSnapshot(bytes, len, snap)) {
+                g_mirror.ApplySnapshot(snap, nowMs);
+            }
+        } else if (msgType == pigeons::PigeonNetMsg::SoundEvent) {
+            pigeons::NetSoundEvent ev;
+            if (pigeons::DecodeSoundEvent(bytes, len, ev)) {
+                if (g_sim.GetConfig().enableSound) {
+                    pigeons::PlayPigeonSound(ev.sound, ev.pos, ev.gain, ev.is2D);
+                }
+            }
+        } else if (msgType == pigeons::PigeonNetMsg::FeathersEvent) {
+            pigeons::NetFeathersEvent ev;
+            if (pigeons::DecodeFeathersEvent(bytes, len, ev)) {
+                g_mirror.AddFeathers(ev);
+            }
+        }
+    } else if (mode == 2 && msgType == pigeons::PigeonNetMsg::ClientAction) {
+        // Host applying remote partner's feed/command/provoke/hit action to the shared flock.
+        pigeons::NetClientAction act;
+        if (pigeons::DecodeClientAction(bytes, len, act)) {
+            g_sim.ApplyRemoteAction(static_cast<uint8_t>(act.kind), act.targetPigeonId,
+                                    act.pos, act.dir, nowMs, GetGameWorldBridge());
+        }
+    }
 }
 
 int FindAimedNpcHandle(pigeons::sa::CPed* me, bool aiming, const pigeons::sa::CVector& camSrc,
@@ -255,14 +364,84 @@ void TickPigeons() {
         }
     }
 
-    static pigeons::WorldBridge bridge = MakeGameWorldBridge();
+    int sessionMode = GetCoopSessionMode();
+    pigeons::WorldBridge& bridge = GetGameWorldBridge();
+
+    if (sessionMode == 1 && in.playerArea == 0 && g_mirror.IsActiveFor(in.playerPos, nowMs)) {
+        // Connected client near host: render interpolated shared host flock and forward player actions to host!
+        g_renderMirror = true;
+        g_mirror.Tick(dt, nowMs, cfg, in.playerPos, bridge.findGroundZ);
+
+        if (in.playerAlive) {
+            CVector fwd{-std::sin(in.playerHeading), std::cos(in.playerHeading), 0.0f};
+            if (in.feedPressed && !in.playerInVehicle) {
+                CVector dropPos = in.playerPos + fwd * 2.1f;
+                pigeons::NetClientAction act{pigeons::RemoteActionKind::Feed, 0, dropPos, fwd};
+                SendCoopPacket(0 /* CH_RELIABLE */, pigeons::EncodeClientAction(act));
+                if (cfg.enableSound) pigeons::PlayPigeonSound(pigeons::PigeonSound::FeedToss, dropPos, 0.85f, true);
+                g_mirror.ShowToast("CRUMBS TOSSED - PIGEONS FLOCKING!", 0xEED484, nowMs);
+            }
+            if (in.commandPressed) {
+                pigeons::NetClientAction act{pigeons::RemoteActionKind::Command, 0, in.playerPos, fwd};
+                SendCoopPacket(0 /* CH_RELIABLE */, pigeons::EncodeClientAction(act));
+                if (cfg.enableSound) pigeons::PlayPigeonSound(pigeons::PigeonSound::Whistle, in.playerPos, 0.85f, true);
+                g_mirror.ShowToast("WHISTLED TO SHARED FLOCK!", 0x8BE0A4, nowMs);
+            }
+            if (in.provokePressed) {
+                pigeons::NetClientAction act{pigeons::RemoteActionKind::Provoke, 0, in.playerPos, fwd};
+                SendCoopPacket(0 /* CH_RELIABLE */, pigeons::EncodeClientAction(act));
+                g_mirror.ShowToast("PIGEON SWARM PROVOKED!", 0xF06860, nowMs);
+            }
+
+            // Shooting or melee swatting synced host pigeons.
+            bool fireTrig = in.firing && (!g_prevMirrorFiring || (nowMs - g_lastMirrorShotMs >= 110));
+            g_prevMirrorFiring = in.firing;
+            if (fireTrig && !in.playerInVehicle) {
+                g_lastMirrorShotMs = nowMs;
+                uint32_t hitId = 0;
+                if (in.activeWeapon >= 22 && in.activeWeapon <= 38) {
+                    hitId = g_mirror.FindHitPigeon(in.camSource, in.camFront, 65.0f);
+                    pigeons::NetClientAction st{pigeons::RemoteActionKind::StartleNear, 0, in.playerPos, in.camFront};
+                    SendCoopPacket(1, pigeons::EncodeClientAction(st));
+                } else if (in.activeWeapon >= 0 && in.activeWeapon <= 15) {
+                    CVector strikePos = in.playerPos + fwd * 1.4f + CVector{0.0f, 0.0f, 0.4f};
+                    hitId = g_mirror.FindMeleePigeon(strikePos, 2.3f);
+                }
+                if (hitId != 0) {
+                    pigeons::NetClientAction act{pigeons::RemoteActionKind::HitPigeon, hitId, in.playerPos, in.camFront};
+                    SendCoopPacket(0 /* CH_RELIABLE */, pigeons::EncodeClientAction(act));
+                }
+            }
+        } else {
+            g_prevMirrorFiring = false;
+        }
+        return;
+    }
+
+    // Single-player, Host, or Connected Client far from host (> 115m): run local simulation.
+    g_renderMirror = false;
+    if (sessionMode != 1) {
+        g_mirror.Reset();
+    }
     g_sim.Tick(in, bridge);
+
+    // Host broadcasts compact flock snapshots at ~15 Hz so connected partners see the exact same pigeons!
+    if (sessionMode == 2 && in.playerArea == 0 && (nowMs - g_lastSnapshotSentMs >= 66)) {
+        g_lastSnapshotSentMs = nowMs;
+        SendCoopPacket(1 /* CH_STATE */, pigeons::EncodeSnapshot(g_sim, in.playerPos));
+    }
 }
 
 void RenderPigeonsFrame() {
-    if (!g_sim.GetConfig().enabled) return;
-    pigeons::RenderFlock3D(g_sim);
-    pigeons::RenderHud(g_sim.BuildHudModel(pigeons::sa::TimeMs()));
+    const pigeons::Config& cfg = g_sim.GetConfig();
+    if (!cfg.enabled) return;
+    if (g_renderMirror) {
+        pigeons::RenderFlock3D(g_mirror.Pigeons(), g_mirror.Crumbs(), g_mirror.Feathers(), g_mirror.Droppings());
+        pigeons::RenderHud(g_mirror.BuildHudModel(cfg, pigeons::sa::TimeMs(), false));
+    } else {
+        pigeons::RenderFlock3D(g_sim);
+        pigeons::RenderHud(g_sim.BuildHudModel(pigeons::sa::TimeMs()));
+    }
 }
 
 void __cdecl HookGameProcess() {
@@ -370,7 +549,10 @@ __declspec(dllexport) void __cdecl HotReloadRenderHud() {
 }
 
 __declspec(dllexport) void __cdecl HotReloadShutdown() {
+    UnregisterCoopInterop();
     pigeons::ShutdownPigeonAudio();
+    g_mirror.Reset();
+    g_renderMirror = false;
     g_sim.Reset();
 }
 

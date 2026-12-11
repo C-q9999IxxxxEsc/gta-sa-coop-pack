@@ -13,3 +13,4 @@ __pycache__/
 # Downloaded mod dependencies and local installation data
 /.modpack-cache/
 /.modpack-test/
+/.dev-config.json

@@ -4,8 +4,10 @@
 
 ```text
 src/                         Modified SA:COOP client, server and ASI loader
-tools/build.py               Compiler driver; includes shopping compatibility target
+tools/build.py               Compiler driver; includes shopping compatibility and dev hot-reload targets
+tools/dev.py                 Dev watcher & hot-reload CLI (live mod/INI reload + fast coop.asi deploy)
 tools/modpack.py             Dependency verification and full release packaging
+modpack/hot-reload/          Dev-only DevHotReload.asi host & C ABI (excluded from player releases)
 modpack/shopping-compat/     Previously local compatibility source
 modpack/config/              Non-personal defaults
 modpack/installer/           Setup, uninstall and play scripts
@@ -43,6 +45,32 @@ Build identity appears in startup logs and `coop/modpack-build.json`.
 ZIP entries have stable order, timestamps and permissions. Dependency archives
 reproduce their pinned checksum. Compiler outputs are not promised to be
 bit-for-bit identical across different toolchain/platform versions.
+
+## Dev hot-reloading (custom ASI mods & INI configs)
+
+Iterate on custom ASI mods (such as `PedRobbery.asi`) and INI configs while GTA San Andreas stays open:
+
+```powershell
+# 1. One-time setup: installs dev-only DevHotReload.asi and saves your game path in .dev-config.json
+python tools/dev.py setup --game "C:\Games\GTA San Andreas"
+
+# 2. Launch GTA SA once, then start the live watcher
+python tools/dev.py watch
+
+# Useful shortcuts:
+python tools/dev.py watch --target ped_robbery --debug   # watch only PedRobbery (-O0 faster builds)
+python tools/dev.py deploy --target client --restart     # rebuild coop.asi, restart GTA SA, and apply
+python tools/dev.py status                               # inspect active hot-reload mods & log tail
+python tools/dev.py teardown                             # remove DevHotReload.asi and restore static layout
+```
+
+How it works:
+- `DevHotReload.asi` installs the GTA SA frame/HUD hooks once and shadow-copies DLLs from `scripts/hotreload/` into `scripts/hotreload/.shadow/`, so the source binaries on disk are never locked.
+- Saving a C++ file triggers an incremental build + atomic deploy -> GTA SA reloads the mod live on the next frame with a top-center HUD banner (`RELOADED PedRobbery (#2)`).
+- Saving `modpack/config/scripts/PedRobbery.ini` (or editing `scripts/PedRobbery.ini` directly) reloads config live without unloading the DLL.
+- Press **`Ctrl+F10`** in-game anytime to force-reload all mods and reset their state.
+- `DevHotReload.asi` is strictly dev-only and is never packaged into player release ZIPs.
+- To make a new custom ASI mod hot-reloadable, implement the C exports in `modpack/hot-reload/hot_reload_api.h` and register it in `HOT_RELOAD_MODS` in `tools/dev.py`.
 
 ## First push and publication
 

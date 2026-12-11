@@ -105,7 +105,14 @@ def targets(extra=()):
         "includes": [], "defines": [], "cflags": ["-Werror"], "deps": [],
         "libs": ["-lkernel32"],
     }
-    return {"client": client, "server": server, "loader": loader, "shopping": shopping}
+    # Dev-only hot-reload host (installed locally by tools/dev.py; excluded from release modpack ZIPs).
+    hot_reload = {
+        "name": "hot_reload", "kind": "dll", "out": "DevHotReload.asi",
+        "sources": glob("modpack/hot-reload", "*.cpp"),
+        "includes": ["modpack/hot-reload"], "defines": [], "cflags": ["-Werror"], "deps": [],
+        "libs": ["-lkernel32", "-luser32"],
+    }
+    return {"client": client, "server": server, "loader": loader, "shopping": shopping, "hot_reload": hot_reload}
 
 
 def parse_depfile(text: str):

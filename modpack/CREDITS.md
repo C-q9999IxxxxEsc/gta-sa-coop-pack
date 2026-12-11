@@ -12,7 +12,6 @@ over third-party mods. Each component retains its own terms.
 | Framerate Vigilante | Junior_Djjr / MixMods | 01/10/26 (MM/DD/YY), GTA SA build |
 | Authentic Clothing Pack | Supplied V2 readme and its contributor credits | V2 |
 | ShoppingDatLimitAdjuster | ArtemMaps/wuzimu7171 | Clothing Pack V2 supplied binary |
-| fastman92 Limit Adjuster | [fastman92](https://www.fastman92.com) | 7.6 |
 
 SA:COOP source, ENet, MinHook and FontAwesome notices are copied into
 `coop/licenses`. Mod Loader's license and library notices remain in
@@ -28,9 +27,10 @@ associates, ebrahem1, crow-crow, subhuman67859, Kalikokyle, Talha Hyder,
 Slurpaza and Tony Iron. The readme links to
 https://gtaforums.com/topic/985222-endochronics-thrift-store/.
 
-The custom mouse/car-entry changes, `PedRobbery.asi`, and the shopping
-compatibility loader are maintained in this repository. The shopping vendor DLL
-is unmodified, only renamed from `.asi` to `.dll` for controlled initialization.
+The custom mouse/car-entry changes, `PedRobbery.asi`, `DirectoryLimits.asi`, and
+the shopping compatibility loader are maintained in this repository. The shopping
+vendor DLL is unmodified, only renamed from `.asi` to `.dll` for controlled
+initialization.
 
 Co-op animation, skin and voice content is inherited from upstream's `package/coop`.
 See the [upstream SA:COOP repository](https://github.com/Karimov-Akbar/sa-coop) for upstream asset credits.

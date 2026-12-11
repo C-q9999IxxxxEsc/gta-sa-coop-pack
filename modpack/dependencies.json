@@ -69,7 +69,7 @@
       "category": "content",
       "required": false,
       "defaultEnabled": true,
-      "dependsOn": ["modloader", "fastman92", "shopping-compat"],
+      "dependsOn": ["modloader", "directory-limits", "shopping-compat"],
       "version": "2",
       "author": "See ReadMe/AuthenticClothingPackV2.txt for supplied credits",
       "upstream": "https://gtaforums.com/topic/985222-endochronics-thrift-store/",
@@ -87,19 +87,6 @@
       "version": "Clothing Pack V2 supplied binary",
       "author": "ArtemMaps/wuzimu7171",
       "files": ["scripts/ShoppingDatLimitAdjusterSA.dll", "scripts/ShoppingDatLimitAdjuster.ini"]
-    },
-    {
-      "id": "fastman92",
-      "name": "fastman92 Limit Adjuster",
-      "description": "Raises clothing and cutscene directory limits.",
-      "category": "compat",
-      "required": false,
-      "defaultEnabled": true,
-      "dependsOn": [],
-      "version": "7.6",
-      "author": "fastman92",
-      "upstream": "https://www.fastman92.com",
-      "files": ["$fastman92limitAdjuster.asi", "fastman92limitAdjuster_GTASA.ini", "DllTricks.dll", "MinHook.x86.dll", "zlib1.dll"]
     }
   ]
 }

@@ -10,6 +10,7 @@ tools/modpack.py             Mod CLI (mods, sync, new-mod, add-mod, remove-mod) 
 tools/dev.py                 Dev watcher & hot-reload CLI (auto-discovers build.hotReload=true mods)
 modpack/mods/                Custom repo-tracked mods (each folder has its own mod.json)
 modpack/hot-reload/          Dev-only DevHotReload.asi host & C ABI (release=false in mod.json)
+modpack/directory-limits/    Lightweight GTA SA 1.0 US Clothes & Cutscene directory limit adjuster
 modpack/shopping-compat/     Shopping compatibility shim (registered via mod.json)
 modpack/config/              Non-personal defaults
 modpack/installer/           Setup (with mod picker & in-place updates), uninstall, play scripts
@@ -153,8 +154,10 @@ The release builder only copies exact locked dependency files, source-controlled
 co-op asset directories, source-built binaries, notices and curated defaults.
 Symbols are kept in `build/release/bin` for debugging, not shipped in the player ZIP.
 
-FLA's optional data-file features are disabled in this configuration; only its
-required libraries and the clothing/cutscene-limit INI are selected.
+Clothing and cutscene directory limits are handled by our repo-built
+`DirectoryLimits.asi` (`modpack/directory-limits/`, default 800/800) instead of
+fastman92 Limit Adjuster, avoiding third-party startup popups while keeping
+`dependencies.lock.json` compatible with the `modpack-dependencies-v1` archive.
 
 ## Installer behavior
 

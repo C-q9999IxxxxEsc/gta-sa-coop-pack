@@ -29,7 +29,7 @@ See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and
 ## Included
 
 - **Modified SA:COOP 0.3.5** (protocol 67): menu mouse input and occupied-seat car-entry fixes, borderless window defaults with automatic monitor resolution.
-- **Core fixes & limits**: SilentPatch, Widescreen Fix, Framerate Vigilante (60 FPS, keep GTA's frame limiter on), Mod Loader, fastman92 Limit Adjuster 7.6.
+- **Core fixes & limits**: SilentPatch, Widescreen Fix, Framerate Vigilante (60 FPS, keep GTA's frame limiter on), Mod Loader, `DirectoryLimits.asi` (lightweight Clothes & Cutscene directory limit adjuster).
 - **Content & gameplay mods**: Authentic Clothing Pack V2 with `ShoppingDatLimitAdjuster` compatibility loader, and `PedRobbery.asi` (aim at pedestrians for `[R]` Rob/Threaten, `[Y]` Greet, `[N]` Antagonize, `[X]` Defuse).
 
 ## Building from Source

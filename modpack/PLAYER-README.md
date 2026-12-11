@@ -30,9 +30,9 @@ prompts in the bottom-right corner: **R** to Rob/Threaten/Shake Down (when armed
 witness settings can be customized in `scripts/PedRobbery.ini`.
 
 The setup verifies the full payload before making changes and backs up every
-file it replaces. Existing `coop/coop.ini`, `modloader/modloader.ini`, and
-`scripts/PedRobbery.ini` are preserved. Other supplied INIs are installed with
-the pack's tested values.
+file it replaces. Existing `coop/coop.ini`, `modloader/modloader.ini`,
+`DirectoryLimits.ini`, and `scripts/PedRobbery.ini` are preserved. Other
+supplied INIs are installed with the pack's tested values.
 
 ## Check without installing & CLI mod selection
 
@@ -85,6 +85,7 @@ If installation is interrupted (for example by a power failure), run
 - Build identity: `<game>\coop\modpack-build.json` and client/server startup logs.
 - Co-op: `<game>\coop\coop.log`, `coop.old.log`, `crash.log`; Windows may redirect
   these to VirtualStore if the game is under Program Files.
+- Directory limits adjuster: `%TEMP%\DirectoryLimits.log`.
 - Shopping loader: `%TEMP%\ShoppingDatCompatibility.log`.
 - Ped robbery mod: `%TEMP%\PedRobbery.log`.
 - Server progress may live in `%LOCALAPPDATA%\SA-COOP\server-data`.

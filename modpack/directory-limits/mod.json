@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "directory-limits",
+  "name": "Directory Limits Adjuster",
+  "description": "Lightweight GTA SA 1.0 US limit adjuster raising Clothes and Cutscene directory limits without popups.",
+  "category": "compat",
+  "required": false,
+  "defaultEnabled": true,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "directory_limits",
+    "kind": "dll",
+    "out": "DirectoryLimits.asi",
+    "sources": ["directory_limits.cpp"],
+    "includes": ["."],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32"],
+    "hotReload": false
+  },
+  "install": [
+    {
+      "from": "build:DirectoryLimits.asi",
+      "to": "DirectoryLimits.asi"
+    }
+  ],
+  "configs": [
+    {
+      "from": "DirectoryLimits.ini",
+      "to": "DirectoryLimits.ini",
+      "preserveExisting": true
+    }
+  ]
+}

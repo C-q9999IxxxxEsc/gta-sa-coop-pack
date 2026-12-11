@@ -120,6 +120,53 @@ bool g_prevGreetDown = false;
 bool g_prevAntagDown = false;
 bool g_prevDefuseDown = false;
 
+// Optional SA:COOP interop resolved dynamically from coop.asi / coop.dll (null in single-player).
+using CoopGetPedOwnershipFn = int(__cdecl*)(void*);
+using CoopRequestPedOwnershipFn = int(__cdecl*)(void*);
+
+CoopGetPedOwnershipFn g_coopGetOwnership = nullptr;
+CoopRequestPedOwnershipFn g_coopRequestOwnership = nullptr;
+bool g_coopResolved = false;
+
+struct PendingCoopAction {
+    bool active = false;
+    int handle = -1;
+    ActionKind kind = ActionKind::Greet;
+    int weapClass = 0;
+    uint32_t expireMs = 0;
+};
+PendingCoopAction g_pendingAction;
+
+void EnsureCoopInterop() {
+    if (g_coopResolved) return;
+    HMODULE coop = GetModuleHandleW(L"coop.asi");
+    if (!coop) coop = GetModuleHandleW(L"coop.dll");
+    if (!coop) return;
+    g_coopGetOwnership = reinterpret_cast<CoopGetPedOwnershipFn>(GetProcAddress(coop, "CoopGetPedOwnership"));
+    g_coopRequestOwnership = reinterpret_cast<CoopRequestPedOwnershipFn>(GetProcAddress(coop, "CoopRequestPedOwnership"));
+    g_coopResolved = true;
+}
+
+// Returns: 0 = offline/local, 1 = locally owned co-op ped, 2 = transferable remote mirror, 3 = non-transferable/player.
+int GetCoopOwnership(CPed* ped) {
+    EnsureCoopInterop();
+    if (!g_coopGetOwnership) return 0;
+    return g_coopGetOwnership(ped);
+}
+
+int RequestCoopOwnership(CPed* ped) {
+    EnsureCoopInterop();
+    if (!g_coopRequestOwnership) return 1;
+    return g_coopRequestOwnership(ped);
+}
+
+// Authoritative focus check that works cleanly with SA:COOP's multi_instance=1 & run_in_background=1.
+bool IsWindowFocused() {
+    HWND gw = static_cast<HWND>(GameWindow());
+    if (gw) return GetForegroundWindow() == gw;
+    return IsForeground();
+}
+
 uint32_t NextRand() {
     uint32_t x = g_rngState ^ (TimeMs() * 2654435761u);
     x ^= x << 13;
@@ -163,19 +210,33 @@ void ResetAll() {
     g_feedbackUntilMs = 0;
     g_witnessHandle = -1;
     g_pendingWantedMs = 0;
+    g_pendingAction = PendingCoopAction{};
     g_hud = HudModel{};
 }
 
-bool IsInteractablePed(CPed* me, CPed* ped, float maxRange) {
+// Eligibility check independent of distance/LOS.
+// Allows transferable SA:COOP remote street mirrors (which are spawned via CREATE_CHAR with CreatedBy()==PED_MISSION),
+// while still protecting real story/mission NPCs and remote player peds.
+bool IsEligiblePed(CPed* me, CPed* ped) {
     if (!ped || ped == me || !IsPedValid(ped) || !ped->IsAlive()) return false;
     if (ped->InVehicle()) return false;
     if (ped->AreaCode() != me->AreaCode()) return false;
 
     int32_t pt = ped->PedType();
-    // Never target local/remote players or story/special mission peds.
     if (pt <= PED_TYPE_PLAYER_UNUSED) return false;
     if (pt == PED_TYPE_SPECIAL || pt == PED_TYPE_MISSION1) return false;
+
+    int own = GetCoopOwnership(ped);
+    if (own == 3) return false;  // remote player, mission mirror, or non-transferable mirror
+    if (own == 2) return true;   // transferable co-op street mirror (will be adopted via G_PED_OWNER)
+
+    // Single-player or local ped: skip script/mission-owned NPCs so story missions cannot soft-lock.
     if (ped->CreatedBy() == PED_MISSION) return false;
+    return true;
+}
+
+bool IsInteractablePed(CPed* me, CPed* ped, float maxRange) {
+    if (!IsEligiblePed(me, ped)) return false;
 
     CVector mePos = me->GetPosition();
     CVector pedPos = ped->GetPosition();
@@ -223,12 +284,7 @@ CPed* FindAimedPed(CPed* me, float maxRange, uint32_t now) {
     for (int i = 0; i < pool->size; ++i) {
         if (pool->byteMap[i] < 0) continue;
         CPed* ped = reinterpret_cast<CPed*>(pool->objects + static_cast<uintptr_t>(i) * addr::PedPoolElemSize);
-        if (!ped || ped == me || !ped->IsAlive() || ped->InVehicle()) continue;
-        if (ped->AreaCode() != me->AreaCode()) continue;
-
-        int32_t pt = ped->PedType();
-        if (pt <= PED_TYPE_PLAYER_UNUSED || pt == PED_TYPE_SPECIAL || pt == PED_TYPE_MISSION1) continue;
-        if (ped->CreatedBy() == PED_MISSION) continue;
+        if (!IsEligiblePed(me, ped)) continue;
 
         CVector pedPos = ped->GetPosition();
         float playerDist = (pedPos - mePos).Length();
@@ -311,7 +367,10 @@ void HandleWitnesses(CPed* me, CPed* victim, uint32_t now) {
         if (other->AreaCode() != me->AreaCode()) continue;
 
         int32_t pt = other->PedType();
-        if (pt <= PED_TYPE_PLAYER_UNUSED || pt == PED_TYPE_SPECIAL || other->CreatedBy() == PED_MISSION) continue;
+        if (pt <= PED_TYPE_PLAYER_UNUSED || pt == PED_TYPE_SPECIAL) continue;
+        int own = GetCoopOwnership(other);
+        if (own == 3) continue;
+        if (own != 2 && other->CreatedBy() == PED_MISSION) continue;
 
         CVector oPos = other->GetPosition();
         float dist = (oPos - victimPos).Length();
@@ -332,8 +391,10 @@ void HandleWitnesses(CPed* me, CPed* victim, uint32_t now) {
             int oHandle = GetPedRef(other);
             if (oHandle >= 0 && panickedCount < 3) {
                 ++panickedCount;
-                SaySafe(other, g_cfg.speechPanic);
-                ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(oHandle).I(meHandle).F(45.0f).I(14000).Run();
+                if (own != 2) {
+                    SaySafe(other, g_cfg.speechPanic);
+                    ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(oHandle).I(meHandle).F(45.0f).I(14000).Run();
+                }
                 if (dist < bestWitnessDist) {
                     bestWitnessDist = dist;
                     bestWitness = oHandle;
@@ -775,11 +836,11 @@ void TickInteraction() {
     g_lastTimeMs = now;
 
     // Sample key states every tick so pre-aim holds never false-fire.
-    bool fg = IsForeground();
-    bool robDown = fg && ((GetAsyncKeyState(g_cfg.robKey) & 0x8000) != 0);
-    bool greetDown = fg && ((GetAsyncKeyState(g_cfg.greetKey) & 0x8000) != 0);
-    bool antagDown = fg && ((GetAsyncKeyState(g_cfg.antagonizeKey) & 0x8000) != 0);
-    bool defuseDown = fg && ((GetAsyncKeyState(g_cfg.defuseKey) & 0x8000) != 0);
+    bool focused = IsWindowFocused();
+    bool robDown = focused && ((GetAsyncKeyState(g_cfg.robKey) & 0x8000) != 0);
+    bool greetDown = focused && ((GetAsyncKeyState(g_cfg.greetKey) & 0x8000) != 0);
+    bool antagDown = focused && ((GetAsyncKeyState(g_cfg.antagonizeKey) & 0x8000) != 0);
+    bool defuseDown = focused && ((GetAsyncKeyState(g_cfg.defuseKey) & 0x8000) != 0);
 
     bool robPressed = robDown && !g_prevRobDown;
     bool greetPressed = greetDown && !g_prevGreetDown;
@@ -792,7 +853,7 @@ void TickInteraction() {
     g_prevDefuseDown = defuseDown;
 
     CPad* pad = GetPad(0);
-    bool controlsOk = pad && pad->DisablePlayerControls == 0;
+    bool controlsOk = focused && pad && pad->DisablePlayerControls == 0;
     int weapClass = ClassifyWeapon(me->ActiveWeapon().type);
 
     CPed* target = nullptr;
@@ -812,7 +873,45 @@ void TickInteraction() {
 
     UpdateTrackedPeds(me, targetHandle, weapClass, now);
 
+    // Execute a deferred action once a co-op mirror finishes transferring ownership to this client.
+    if (g_pendingAction.active) {
+        CPed* pendingPed = GetPed(g_pendingAction.handle);
+        if (now >= g_pendingAction.expireMs || !pendingPed || !IsPedValid(pendingPed) || !pendingPed->IsAlive()) {
+            g_pendingAction.active = false;
+        } else {
+            int own = GetCoopOwnership(pendingPed);
+            if (own == 2) {
+                RequestCoopOwnership(pendingPed);
+            } else if (own == 0 || own == 1) {
+                TrackedPed& tp = g_peds[g_pendingAction.handle];
+                switch (g_pendingAction.kind) {
+                    case ActionKind::Rob:
+                        DoRobAction(me, pendingPed, g_pendingAction.handle, tp, now, g_pendingAction.weapClass);
+                        break;
+                    case ActionKind::Defuse:
+                        DoDefuseAction(me, g_pendingAction.handle, tp, now);
+                        break;
+                    case ActionKind::Greet:
+                        DoGreetAction(me, g_pendingAction.handle, tp, now);
+                        break;
+                    case ActionKind::Antagonize:
+                        DoAntagonizeAction(me, pendingPed, g_pendingAction.handle, tp, now);
+                        break;
+                }
+                g_pendingAction.active = false;
+            } else {
+                g_pendingAction.active = false;
+            }
+        }
+    }
+
     if (target && targetHandle >= 0) {
+        // Proactively request co-op ownership while aiming at a remote street mirror so it is already ours on keypress.
+        int targetOwn = GetCoopOwnership(target);
+        if (targetOwn == 2) {
+            RequestCoopOwnership(target);
+        }
+
         TrackedPed& tp = g_peds[targetHandle];
         float dist = (target->GetPosition() - me->GetPosition()).Length();
         BuildHudForTarget(target, tp, weapClass, dist, now);
@@ -826,30 +925,40 @@ void TickInteraction() {
                 return false;
             };
 
+            auto triggerOrDefer = [&](ActionKind k) {
+                g_lastActionMs = now;
+                g_flashKind = k;
+                g_flashUntilMs = now + 200;
+                if (GetCoopOwnership(target) == 2) {
+                    RequestCoopOwnership(target);
+                    g_pendingAction = {true, targetHandle, k, weapClass, now + 1500};
+                    return;
+                }
+                switch (k) {
+                    case ActionKind::Rob:
+                        DoRobAction(me, target, targetHandle, tp, now, weapClass);
+                        break;
+                    case ActionKind::Defuse:
+                        DoDefuseAction(me, targetHandle, tp, now);
+                        break;
+                    case ActionKind::Greet:
+                        DoGreetAction(me, targetHandle, tp, now);
+                        break;
+                    case ActionKind::Antagonize:
+                        DoAntagonizeAction(me, target, targetHandle, tp, now);
+                        break;
+                }
+                BuildHudForTarget(target, tp, weapClass, dist, now);
+            };
+
             if (robPressed && hasEnabled(ActionKind::Rob)) {
-                g_lastActionMs = now;
-                g_flashKind = ActionKind::Rob;
-                g_flashUntilMs = now + 200;
-                DoRobAction(me, target, targetHandle, tp, now, weapClass);
-                BuildHudForTarget(target, tp, weapClass, dist, now);
+                triggerOrDefer(ActionKind::Rob);
             } else if (defusePressed && hasEnabled(ActionKind::Defuse)) {
-                g_lastActionMs = now;
-                g_flashKind = ActionKind::Defuse;
-                g_flashUntilMs = now + 200;
-                DoDefuseAction(me, targetHandle, tp, now);
-                BuildHudForTarget(target, tp, weapClass, dist, now);
+                triggerOrDefer(ActionKind::Defuse);
             } else if (greetPressed && hasEnabled(ActionKind::Greet)) {
-                g_lastActionMs = now;
-                g_flashKind = ActionKind::Greet;
-                g_flashUntilMs = now + 200;
-                DoGreetAction(me, targetHandle, tp, now);
-                BuildHudForTarget(target, tp, weapClass, dist, now);
+                triggerOrDefer(ActionKind::Greet);
             } else if (antagPressed && hasEnabled(ActionKind::Antagonize)) {
-                g_lastActionMs = now;
-                g_flashKind = ActionKind::Antagonize;
-                g_flashUntilMs = now + 200;
-                DoAntagonizeAction(me, target, targetHandle, tp, now);
-                BuildHudForTarget(target, tp, weapClass, dist, now);
+                triggerOrDefer(ActionKind::Antagonize);
             }
         }
 

@@ -68,13 +68,19 @@ void WriteLog(const char* status, const pedrob::Config& cfg, bool hookTick, bool
     lstrcatA(logPath, "PedRobbery.log");
     FILE* f = std::fopen(logPath, "w");
     if (!f) return;
+    HMODULE coop = GetModuleHandleW(L"coop.asi");
+    if (!coop) coop = GetModuleHandleW(L"coop.dll");
+    bool hasCoopInterop = coop && GetProcAddress(coop, "CoopGetPedOwnership") != nullptr;
     std::fprintf(f,
-                 "PedRobbery.asi status: %s\n"
+                 "PedRobbery.asi status: %s (PID %lu)\n"
                  "Enabled: %s\n"
+                 "CoopInterop: %s\n"
                  "Keys: Rob=%s Greet=%s Antagonize=%s Defuse=%s\n"
                  "Hooks: GameProcess=%s HudDraw=%s\n",
                  status,
+                 static_cast<unsigned long>(GetCurrentProcessId()),
                  cfg.enabled ? "YES" : "NO",
+                 hasCoopInterop ? "YES" : "DEFERRED",
                  pedrob::KeyLabel(cfg.robKey).c_str(),
                  pedrob::KeyLabel(cfg.greetKey).c_str(),
                  pedrob::KeyLabel(cfg.antagonizeKey).c_str(),

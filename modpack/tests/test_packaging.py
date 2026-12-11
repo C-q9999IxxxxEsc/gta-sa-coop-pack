@@ -51,6 +51,12 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(cfg.get("Keys", "AntagonizeKey"), "N")
         self.assertEqual(cfg.get("Keys", "DefuseKey"), "X")
 
+    def test_default_directory_limits_ini_is_valid(self):
+        cfg = configparser.ConfigParser()
+        cfg.read(ROOT / "modpack/directory-limits/DirectoryLimits.ini", encoding="utf-8")
+        self.assertEqual(cfg.getint("DirectoryLimits", "ClothesDirectory"), 800)
+        self.assertEqual(cfg.getint("DirectoryLimits", "CutsceneDirectory"), 800)
+
     def test_default_pigeons_ini_is_valid(self):
         cfg = configparser.ConfigParser()
         cfg.read(ROOT / "modpack/mods/pigeons/Pigeons.ini", encoding="utf-8")

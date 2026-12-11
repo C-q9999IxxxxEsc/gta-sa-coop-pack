@@ -34,13 +34,20 @@ class ModRegistryTests(unittest.TestCase):
         self.assertIn("shopping-compat", reg)
         self.assertEqual(reg["shopping-compat"]["kind"], "source")
         self.assertEqual(reg["shopping-compat"]["dependsOn"], ["shopping"])
-        for dep_id in ("silentpatch", "widescreen", "modloader", "framerate", "clothing", "shopping", "fastman92"):
+        for dep_id in ("silentpatch", "widescreen", "modloader", "framerate", "clothing", "shopping"):
             self.assertIn(dep_id, reg)
+        self.assertNotIn("fastman92", reg)
+        self.assertIn("directory-limits", reg)
+        self.assertEqual(reg["directory-limits"]["kind"], "source")
+        self.assertTrue(reg["directory-limits"]["defaultEnabled"])
 
         targets = registry_mod.build_targets(ROOT)
         self.assertIn("shopping", targets)
         self.assertEqual(targets["shopping"]["out"], "ShoppingDatCompatibility.asi")
         self.assertEqual(targets["shopping"]["sources"], ["modpack/shopping-compat/shopping-compat.cpp"])
+        self.assertIn("directory_limits", targets)
+        self.assertEqual(targets["directory_limits"]["out"], "DirectoryLimits.asi")
+        self.assertEqual(targets["directory_limits"]["sources"], ["modpack/directory-limits/directory_limits.cpp"])
 
         self.assertIn("ped-robbery", reg)
         self.assertEqual(reg["ped-robbery"]["kind"], "source")
@@ -65,13 +72,14 @@ class ModRegistryTests(unittest.TestCase):
         self.assertEqual(auto_en, [])
         self.assertEqual(auto_dis, [])
 
-        # Enabling clothing from minimal pulls in modloader, fastman92, shopping-compat, and shopping.
+        # Enabling clothing from minimal pulls in modloader, directory-limits, shopping-compat, and shopping.
         with_clothing, auto_en, _ = registry_mod.resolve_selection(reg, mods=["clothing"])
         self.assertIn("core", with_clothing)
         self.assertIn("clothing", with_clothing)
-        for dep in ("modloader", "fastman92", "shopping-compat", "shopping"):
+        for dep in ("modloader", "directory-limits", "shopping-compat", "shopping"):
             self.assertIn(dep, with_clothing)
             self.assertIn(dep, auto_en)
+        self.assertNotIn("fastman92", with_clothing)
 
         # Disabling modloader from default auto-disables framerate and clothing.
         no_ml, _, auto_dis = registry_mod.resolve_selection(reg, disable=["modloader"])

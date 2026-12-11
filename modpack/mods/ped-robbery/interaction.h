@@ -90,6 +90,12 @@ int ClassifyWeapon(int32_t weaponType);
 // Pure helper: computes aim-cone score for target selection (lower is better; <0 means outside cone/range).
 float ScoreTargetCandidate(float camToPedDist, float playerToPedDist, float maxRange, float forwardDot);
 
+// Pure helper: returns true if vehicle speed allows talking to nearby pedestrians.
+bool CanTalkFromVehicle(float speedMetersPerSec, float maxSpeedMps);
+
+// Pure helper: scores a nearby on-foot ped for in-car talking (lower is better; <0 means out of range).
+float ScoreInCarCandidate(float playerToPedDist, float maxRange, float forwardDot);
+
 // Initializes the interaction subsystem with the loaded configuration.
 void InitInteraction(const Config& cfg);
 

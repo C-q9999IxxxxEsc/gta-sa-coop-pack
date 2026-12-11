@@ -31,6 +31,8 @@ int main() {
         "ArmedRange=14.5 ; inline comment\n"
         "MeleeRange=5.5\n"
         "TalkRange=8.0\n"
+        "InCarTalkRange=9.5\n"
+        "InCarMaxSpeed=6.0\n"
         "WitnessWantedChance=150\n"
         "EnableSubtitles=0\n"
         "EnableWanted=false\n"
@@ -46,6 +48,8 @@ int main() {
     assert(std::fabs(cfg.armedRange - 14.5f) < 0.01f);
     assert(std::fabs(cfg.meleeRange - 5.5f) < 0.01f);
     assert(std::fabs(cfg.talkRange - 8.0f) < 0.01f);
+    assert(std::fabs(cfg.inCarTalkRange - 9.5f) < 0.01f);
+    assert(std::fabs(cfg.inCarMaxSpeed - 6.0f) < 0.01f);
     assert(cfg.witnessWantedChance == 100);  // clamped
     assert(cfg.enableSubtitles == false);
     assert(cfg.enableWanted == false);
@@ -122,6 +126,21 @@ int main() {
     float deadCenter = ScoreTargetCandidate(5.0f, 5.0f, 12.0f, 0.999f);
     float offCenter = ScoreTargetCandidate(5.0f, 5.0f, 12.0f, 0.95f);
     assert(deadCenter >= 0.0f && offCenter > deadCenter);
+
+    // 7. In-car talk speed gate and candidate scoring.
+    assert(CanTalkFromVehicle(0.0f, 5.5f) == true);
+    assert(CanTalkFromVehicle(5.5f, 5.5f) == true);
+    assert(CanTalkFromVehicle(5.6f, 5.5f) == false);
+    assert(CanTalkFromVehicle(0.0f, 0.0f) == false);   // disabled when maxSpeed <= 0
+    assert(CanTalkFromVehicle(-1.0f, 5.5f) == false);
+
+    assert(ScoreInCarCandidate(0.3f, 8.5f, 1.0f) < 0.0f);   // too close / inside car
+    assert(ScoreInCarCandidate(9.0f, 8.5f, 1.0f) < 0.0f);   // out of range
+    float frontNear = ScoreInCarCandidate(4.0f, 8.5f, 0.9f);
+    float behindSameDist = ScoreInCarCandidate(4.0f, 8.5f, -0.5f);
+    float closerSide = ScoreInCarCandidate(2.0f, 8.5f, 0.0f);
+    assert(frontNear >= 0.0f && behindSameDist > frontNear);
+    assert(closerSide >= 0.0f && closerSide < frontNear);
 
     std::puts("PedRobbery C++ unit tests: OK");
     return 0;

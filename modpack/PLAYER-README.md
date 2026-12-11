@@ -26,8 +26,10 @@ Setup menu (or set `width`/`height` under `[game]` in `coop/coop.ini`).
 
 Aim at any on-foot pedestrian (**Right Mouse Button**) for RDR2-style interaction
 prompts in the bottom-right corner: **R** to Rob/Threaten/Shake Down (when armed),
-**Y** to Greet, **N** to Antagonize, and **X** to Defuse or Let Go. Keybinds and
-witness settings can be customized in `scripts/PedRobbery.ini`.
+**Y** to Greet, **N** to Antagonize, and **X** to Defuse or Let Go. When stopped or
+cruising slowly in a vehicle, prompts also appear for nearby pedestrians (**Y** to
+Greet, **N** to Antagonize, **X** to Talk or Defuse — leaving **R** free for the car
+radio). Keybinds and witness settings can be customized in `scripts/PedRobbery.ini`.
 
 The setup verifies the full payload before making changes and backs up every
 file it replaces. Existing `coop/coop.ini`, `modloader/modloader.ini`, and

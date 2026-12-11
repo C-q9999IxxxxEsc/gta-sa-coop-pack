@@ -146,6 +146,16 @@ float ScoreTargetCandidate(float camToPedDist, float playerToPedDist, float maxR
     return angularPenalty + playerToPedDist * 0.22f;
 }
 
+bool CanTalkFromVehicle(float speedMetersPerSec, float maxSpeedMps) {
+    return maxSpeedMps > 0.0f && speedMetersPerSec >= 0.0f && speedMetersPerSec <= maxSpeedMps;
+}
+
+float ScoreInCarCandidate(float playerToPedDist, float maxRange, float forwardDot) {
+    if (maxRange <= 0.0f || playerToPedDist > maxRange || playerToPedDist < 0.5f) return -1.0f;
+    float viewBonus = std::max(0.0f, forwardDot) * 0.85f;
+    return std::max(0.0f, playerToPedDist - viewBonus);
+}
+
 namespace {
 
 struct TrackedPed {
@@ -483,6 +493,50 @@ CPed* FindAimedPed(CPed* me, float maxRange, uint32_t now) {
     return nullptr;
 }
 
+CPed* FindNearbyPedFromVehicle(CPed* me, float maxRange, uint32_t now) {
+    if (maxRange <= 0.0f) return nullptr;
+    CPoolHeader* pool = PedPool();
+    if (!pool) return nullptr;
+
+    CVector mePos = me->GetPosition();
+    CVector camFwd = cam::Front().Normalized();
+
+    CPed* best = nullptr;
+    float bestScore = 1e9f;
+
+    for (int i = 0; i < pool->size; ++i) {
+        if (pool->byteMap[i] < 0) continue;
+        CPed* ped = reinterpret_cast<CPed*>(pool->objects + static_cast<uintptr_t>(i) * addr::PedPoolElemSize);
+        if (!IsEligiblePed(me, ped)) continue;
+
+        CVector pedPos = ped->GetPosition();
+        CVector delta = pedPos - mePos;
+        float dist = delta.Length();
+        if (dist > maxRange || dist < 0.5f) continue;
+
+        float dot = (delta * (1.0f / dist)).Dot(camFwd);
+        float score = ScoreInCarCandidate(dist, maxRange, dot);
+        if (score < 0.0f || score >= bestScore) continue;
+
+        CVector from{mePos.x, mePos.y, mePos.z + 0.85f};
+        CVector to{pedPos.x, pedPos.y, pedPos.z + 0.65f};
+        if (!LineOfSightClear(from, to)) continue;
+
+        bestScore = score;
+        best = ped;
+    }
+
+    if (best) return best;
+
+    if (g_stickyHandle >= 0 && now - g_stickyMs <= 400) {
+        CPed* prev = GetPed(g_stickyHandle);
+        if (prev && IsEligiblePed(me, prev) && (prev->GetPosition() - mePos).Length() <= maxRange + 1.5f) {
+            return prev;
+        }
+    }
+    return nullptr;
+}
+
 void DropRobberyCash(CPed* me, CPed* ped, int totalAmount) {
     if (totalAmount <= 0) return;
     CVector pedPos = ped->GetPosition();
@@ -721,18 +775,34 @@ void DoGreetAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now
                           now, 1150);
             ShowFeedback(tp.greetCount == 1 ? "GREETED" : "CHATTING...", 0xD8D4C8, now, 1800);
         } else if (tp.greetCount == 1) {
-            static constexpr const char* kCjGreet[] = {
-                "Hey there, how's it going?",
-                "What's up? Nice day out here.",
-                "Hey, how you doing today?",
-            };
-            static constexpr const char* kNpcGreet[] = {
-                "Hey! Doing alright, thanks.",
-                "Not too bad, man. Take it easy.",
-                "Doing fine, how about yourself?",
-            };
-            ShowSubtitle("CJ", kCjGreet[RandRange(0, 2)], 0x8ED498, now, 2200);
-            QueueNpcReply(tp, pt, g_cfg.speechGreet, kNpcGreet[RandRange(0, 2)], now, 1150);
+            if (me->InVehicle()) {
+                static constexpr const char* kCjCarGreet[] = {
+                    "Yo! Nice day for a cruise, huh?",
+                    "Hey out there! How's it going?",
+                    "What's up! Just rolling through.",
+                };
+                static constexpr const char* kNpcCarGreet[] = {
+                    "Sweet ride, man! Take it easy.",
+                    "Hey there! Watch the curb!",
+                    "Doing alright! Nice wheels!",
+                };
+                int idx = RandRange(0, 2);
+                ShowSubtitle("CJ", kCjCarGreet[idx], 0x8ED498, now, 2200);
+                QueueNpcReply(tp, pt, g_cfg.speechGreet, kNpcCarGreet[idx], now, 1150);
+            } else {
+                static constexpr const char* kCjGreet[] = {
+                    "Hey there, how's it going?",
+                    "What's up? Nice day out here.",
+                    "Hey, how you doing today?",
+                };
+                static constexpr const char* kNpcGreet[] = {
+                    "Hey! Doing alright, thanks.",
+                    "Not too bad, man. Take it easy.",
+                    "Doing fine, how about yourself?",
+                };
+                ShowSubtitle("CJ", kCjGreet[RandRange(0, 2)], 0x8ED498, now, 2200);
+                QueueNpcReply(tp, pt, g_cfg.speechGreet, kNpcGreet[RandRange(0, 2)], now, 1150);
+            }
             ShowFeedback("GREETED STRANGER", 0xD8D4C8, now, 1800);
         } else if (tp.greetCount == 2) {
             static constexpr const char* kCjComp[] = {
@@ -1280,12 +1350,12 @@ void ScanActiveFighters(CPed* me, uint32_t now) {
     }
 }
 
-void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dist, uint32_t now) {
+void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dist, bool inVehicle, uint32_t now) {
     int32_t pt = ped->PedType();
     PedProfile prof = ProfileForPedType(pt);
     bool nonGang = !IsGangPedType(pt);
     bool alliedGang = IsAlliedGangPed(ped);
-    bool canRobWeapon = !alliedGang && ((weapClass >= 2) || (weapClass == 1 && dist <= g_cfg.meleeRange));
+    bool canRobWeapon = !inVehicle && !alliedGang && ((weapClass >= 2) || (weapClass == 1 && dist <= g_cfg.meleeRange));
 
     g_hud.visible = true;
     g_hud.armedMode = canRobWeapon || tp.handsUp;
@@ -1356,8 +1426,8 @@ void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dis
         } else if (tp.state != PedDisposition::Hostile) {
             pushAction(ActionKind::Rob, g_cfg.robKey, "Rob", true, true);
         }
-    } else if (nonGang && (tp.state == PedDisposition::Idle || tp.state == PedDisposition::Friendly ||
-                           tp.state == PedDisposition::Agitated)) {
+    } else if (!inVehicle && nonGang && (tp.state == PedDisposition::Idle || tp.state == PedDisposition::Friendly ||
+                                         tp.state == PedDisposition::Agitated)) {
         pushAction(ActionKind::Talk, g_cfg.robKey, TalkOptionLabel(pt, tp.state, tp.specialTalkDone), true, false);
     }
 
@@ -1378,8 +1448,12 @@ void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dis
             greetLabel = (tp.greetCount <= 1) ? "Compliment" : "Joke Around";
         }
         pushAction(ActionKind::Greet, g_cfg.greetKey, greetLabel, true, false);
+        if (inVehicle && nonGang) {
+            // In a vehicle, bind non-gang Talk to defuseKey (X) so robKey (R) never changes the car radio station.
+            pushAction(ActionKind::Talk, g_cfg.defuseKey, TalkOptionLabel(pt, tp.state, tp.specialTalkDone), true, false);
+        }
         pushAction(ActionKind::Antagonize, g_cfg.antagonizeKey, "Antagonize", true, false);
-        if (nonGang) {
+        if (!inVehicle && nonGang) {
             pushAction(ActionKind::Defuse, g_cfg.defuseKey,
                        tp.state == PedDisposition::Friendly ? "Farewell" : "Move Along", true, false);
         }
@@ -1457,10 +1531,19 @@ void TickInteraction() {
 
     CPed* target = nullptr;
     int targetHandle = -1;
+    bool inVehicle = me->InVehicle();
 
-    if (controlsOk && !me->InVehicle() && IsPlayerAiming(me, pad)) {
-        float maxRange = (weapClass >= 2) ? g_cfg.armedRange : std::max(g_cfg.talkRange, g_cfg.meleeRange);
-        target = FindAimedPed(me, maxRange, now);
+    if (controlsOk) {
+        if (!inVehicle && IsPlayerAiming(me, pad)) {
+            float maxRange = (weapClass >= 2) ? g_cfg.armedRange : std::max(g_cfg.talkRange, g_cfg.meleeRange);
+            target = FindAimedPed(me, maxRange, now);
+        } else if (inVehicle && g_cfg.inCarTalkRange > 0.0f) {
+            CVehicle* veh = me->Vehicle();
+            float speedMps = veh ? (veh->MoveSpeed().Length() * 50.0f) : 0.0f;
+            if (CanTalkFromVehicle(speedMps, g_cfg.inCarMaxSpeed)) {
+                target = FindNearbyPedFromVehicle(me, g_cfg.inCarTalkRange, now);
+            }
+        }
         if (target) {
             targetHandle = GetPedRef(target);
             if (targetHandle >= 0) {
@@ -1517,13 +1600,16 @@ void TickInteraction() {
 
         TrackedPed& tp = g_peds[targetHandle];
         float dist = (target->GetPosition() - me->GetPosition()).Length();
-        BuildHudForTarget(target, tp, weapClass, dist, now);
+        BuildHudForTarget(target, tp, weapClass, dist, inVehicle, now);
 
         // Process key press for any enabled action currently listed on the HUD.
         if (controlsOk && now - g_lastActionMs >= 550) {
-            auto hasEnabled = [&](ActionKind k) {
+            auto findActionForVk = [&](int vk, ActionKind& outKind) -> bool {
                 for (const HudAction& a : g_hud.actions) {
-                    if (a.kind == k && a.enabled) return true;
+                    if (a.enabled && a.vk == vk) {
+                        outKind = a.kind;
+                        return true;
+                    }
                 }
                 return false;
             };
@@ -1554,19 +1640,18 @@ void TickInteraction() {
                         DoAntagonizeAction(me, target, targetHandle, tp, now);
                         break;
                 }
-                BuildHudForTarget(target, tp, weapClass, dist, now);
+                BuildHudForTarget(target, tp, weapClass, dist, inVehicle, now);
             };
 
-            if (robPressed && hasEnabled(ActionKind::Rob)) {
-                triggerOrDefer(ActionKind::Rob);
-            } else if (robPressed && hasEnabled(ActionKind::Talk)) {
-                triggerOrDefer(ActionKind::Talk);
-            } else if (defusePressed && hasEnabled(ActionKind::Defuse)) {
-                triggerOrDefer(ActionKind::Defuse);
-            } else if (greetPressed && hasEnabled(ActionKind::Greet)) {
-                triggerOrDefer(ActionKind::Greet);
-            } else if (antagPressed && hasEnabled(ActionKind::Antagonize)) {
-                triggerOrDefer(ActionKind::Antagonize);
+            ActionKind chosen = ActionKind::Greet;
+            if (robPressed && findActionForVk(g_cfg.robKey, chosen)) {
+                triggerOrDefer(chosen);
+            } else if (defusePressed && findActionForVk(g_cfg.defuseKey, chosen)) {
+                triggerOrDefer(chosen);
+            } else if (greetPressed && findActionForVk(g_cfg.greetKey, chosen)) {
+                triggerOrDefer(chosen);
+            } else if (antagPressed && findActionForVk(g_cfg.antagonizeKey, chosen)) {
+                triggerOrDefer(chosen);
             }
         }
 

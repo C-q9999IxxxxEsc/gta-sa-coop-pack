@@ -198,7 +198,13 @@ struct CEntity {
     }
 };
 
-struct CPed : CEntity {
+struct CPhysical : CEntity {
+    CVector& MoveSpeed() { return Field<CVector>(this, 0x44); }
+};
+
+struct CVehicle : CPhysical {};
+
+struct CPed : CPhysical {
     uint32_t& PedFlags() { return Field<uint32_t>(this, 0x46C); }
     void*& Intelligence() { return Field<void*>(this, 0x47C); }
     void*& PlayerData() { return Field<void*>(this, 0x480); }
@@ -208,6 +214,7 @@ struct CPed : CEntity {
     int32_t& PedState() { return Field<int32_t>(this, 0x530); }
     float& Health() { return Field<float>(this, 0x540); }
     float& MaxHealth() { return Field<float>(this, 0x544); }
+    CVehicle*& Vehicle() { return Field<CVehicle*>(this, 0x58C); }
     int32_t& PedType() { return Field<int32_t>(this, 0x598); }
     CWeapon* Weapons() { return &Field<CWeapon>(this, 0x5A0); }
     uint8_t& ActiveWeaponSlot() { return Field<uint8_t>(this, 0x718); }

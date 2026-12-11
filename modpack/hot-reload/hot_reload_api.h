@@ -23,6 +23,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cwchar>
 
 namespace hotreload {
 

@@ -4,18 +4,21 @@
 
 ```text
 src/                         Modified SA:COOP client, server and ASI loader
-tools/build.py               Compiler driver; includes shopping compatibility and dev hot-reload targets
-tools/dev.py                 Dev watcher & hot-reload CLI (live mod/INI reload + fast coop.asi deploy)
-tools/modpack.py             Dependency verification and full release packaging
-modpack/hot-reload/          Dev-only DevHotReload.asi host & C ABI (excluded from player releases)
-modpack/shopping-compat/     Previously local compatibility source
+tools/mod_registry.py        Declarative mod catalog, dependency resolver, and auto-discovery
+tools/build.py               Compiler driver; auto-discovers C++ mod targets from mod.json
+tools/modpack.py             Mod CLI (mods, sync, new-mod, add-mod, remove-mod) & release builder
+tools/dev.py                 Dev watcher & hot-reload CLI (auto-discovers build.hotReload=true mods)
+modpack/mods/                Custom repo-tracked mods (each folder has its own mod.json)
+modpack/hot-reload/          Dev-only DevHotReload.asi host & C ABI (release=false in mod.json)
+modpack/shopping-compat/     Shopping compatibility shim (registered via mod.json)
 modpack/config/              Non-personal defaults
-modpack/installer/           Setup, uninstall and play scripts
-modpack/dependencies.json    Audited dependency selection, versions and credits
+modpack/installer/           Setup (with mod picker & in-place updates), uninstall, play scripts
+modpack/dependencies.json    Audited third-party mod metadata, dependencies, versions and credits
 modpack/dependencies.lock.json Exact file and dependency-archive SHA-256 values
-modpack/tests/               Installer and package regression tests
+modpack/tests/               Registry, sync, installer and package regression tests
 .modpack-cache/              Ignored third-party dependency cache
-dist/                       Ignored release output
+.modpack-dev.json            Ignored local dev game path & active mod selection
+dist/                        Ignored release output
 ```
 
 ## Build locally
@@ -46,31 +49,62 @@ ZIP entries have stable order, timestamps and permissions. Dependency archives
 reproduce their pinned checksum. Compiler outputs are not promised to be
 bit-for-bit identical across different toolchain/platform versions.
 
-## Dev hot-reloading (custom ASI mods & INI configs)
+## Fast dev iteration & mod management
 
-Iterate on custom ASI mods (such as `PedRobbery.asi`) and INI configs while GTA San Andreas stays open:
+Every mod is declared in a single place:
+- **Custom repo mods** live under `modpack/mods/<id>/mod.json` (or `modpack/<dir>/mod.json`). `tools/build.py`, `tools/modpack.py`, and `tools/dev.py` auto-discover them with no manual script edits.
+- **Third-party pinned mods** live in `modpack/dependencies.json` + `modpack/dependencies.lock.json`.
+
+Common commands:
 
 ```powershell
-# 1. One-time setup: installs dev-only DevHotReload.asi and saves your game path in .dev-config.json
+# List all registered mods and built-in profiles
+python tools/modpack.py mods
+
+# Fast incremental build & sync to your local GTA folder (remembers --game in .modpack-dev.json)
+python tools/modpack.py sync --game "C:\Games\GTA San Andreas"
+python tools/modpack.py sync --disable clothing            # cleanly removes disabled mod files
+python tools/modpack.py sync --enable clothing --restart   # rebuilds, syncs, and relaunches GTA SA
+python tools/modpack.py sync --profile minimal             # core SA:COOP only
+python tools/modpack.py status                             # inspect enabled/disabled mods
+
+# Scaffold a new custom C++ ASI mod (add --hot-reload for live in-game hot-reloading)
+python tools/modpack.py new-mod my-feature --name "My Feature" --with-ini --hot-reload
+
+# Import a downloaded third-party mod (.zip, folder, or single .asi) into pinned dependencies
+python tools/modpack.py add-mod path\to\CoolMod.zip --id cool-mod --dest "modloader/Cool Mod"
+
+# Remove a mod cleanly (checks no other mod depends on it)
+python tools/modpack.py remove-mod cool-mod
+```
+
+Secondary git worktrees automatically reuse the main worktree's `toolchain/llvm-mingw` and read-only `.modpack-cache` when local copies are absent.
+
+## Dev hot-reloading (custom ASI mods & INI configs)
+
+Iterate on any custom ASI mod declaring `"hotReload": true` in its `mod.json` (and its INI configs) while GTA San Andreas stays open:
+
+```powershell
+# 1. One-time setup: installs dev-only DevHotReload.asi (shares --game in .modpack-dev.json)
 python tools/dev.py setup --game "C:\Games\GTA San Andreas"
 
 # 2. Launch GTA SA once, then start the live watcher
 python tools/dev.py watch
 
 # Useful shortcuts:
-python tools/dev.py watch --target ped_robbery --debug   # watch only PedRobbery (-O0 faster builds)
-python tools/dev.py deploy --target client --restart     # rebuild coop.asi, restart GTA SA, and apply
-python tools/dev.py status                               # inspect active hot-reload mods & log tail
-python tools/dev.py teardown                             # remove DevHotReload.asi and restore static layout
+python tools/dev.py watch --target my-feature --debug   # watch one mod (-O0 faster builds)
+python tools/dev.py deploy --target client --restart    # rebuild coop.asi, restart GTA SA, and apply
+python tools/dev.py status                              # inspect registry & deployed hot-reload mods + log tail
+python tools/dev.py teardown                            # remove DevHotReload.asi and restore static layout
 ```
 
 How it works:
-- `DevHotReload.asi` installs the GTA SA frame/HUD hooks once and shadow-copies DLLs from `scripts/hotreload/` into `scripts/hotreload/.shadow/`, so the source binaries on disk are never locked.
-- Saving a C++ file triggers an incremental build + atomic deploy -> GTA SA reloads the mod live on the next frame with a top-center HUD banner (`RELOADED PedRobbery (#2)`).
-- Saving `modpack/config/scripts/PedRobbery.ini` (or editing `scripts/PedRobbery.ini` directly) reloads config live without unloading the DLL.
+- `tools/dev.py` reads hot-reloadable mods automatically from `tools/mod_registry.py` (`mod_registry.hot_reload_mods()`) and watches `mod.json` files live—no manual registration required.
+- `DevHotReload.asi` (`modpack/hot-reload/mod.json`, `"release": false`) installs the GTA SA frame/HUD hooks once and shadow-copies DLLs from `scripts/hotreload/` into `scripts/hotreload/.shadow/`, so source binaries on disk are never locked.
+- Saving a C++ file triggers an incremental build + atomic deploy -> GTA SA reloads the mod live on the next frame with a top-center HUD banner (`RELOADED MyFeature (#2)`).
+- Saving a mod's `.ini` config reloads config live without unloading the DLL.
 - Press **`Ctrl+F10`** in-game anytime to force-reload all mods and reset their state.
-- `DevHotReload.asi` is strictly dev-only and is never packaged into player release ZIPs.
-- To make a new custom ASI mod hot-reloadable, implement the C exports in `modpack/hot-reload/hot_reload_api.h` and register it in `HOT_RELOAD_MODS` in `tools/dev.py`.
+- `DevHotReload.asi` is strictly dev-only (`"release": false`, `"defaultEnabled": false`) and is never packaged into player release ZIPs.
 
 ## First push and publication
 
@@ -131,9 +165,10 @@ fresh installs receive shared defaults. Unknown duplicate plugins and old
 VirtualStore overlays are reported for explicit resolution.
 
 All backups are verified before any payload copy. A persisted receipt allows
-rollback after errors or interrupted installation. Uninstall preserves modified
-files in recovery storage; it never recursively deletes game/save directories.
-Changing versions currently requires uninstalling the previous pack first.
+rollback after errors or interrupted installation. Re-running `Setup.cmd` on an
+existing install supports **in-place mod toggling and version updates** while
+carrying forward the original pre-modpack backup baseline. Uninstall preserves
+modified files in recovery storage; it never recursively deletes game/save directories.
 
 ## Known follow-up work
 

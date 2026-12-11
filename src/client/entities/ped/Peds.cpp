@@ -953,7 +953,8 @@ int Peds::OwnershipOf(CPed* ped) {
     if (!np) return 0;
     if (np->owner == Net().MyId()) return 1;
     bool missionPed = np->pedType >= PED_TYPE_MISSION1 || (np->model >= kSpecialFirst && np->model <= kSpecialLast);
-    if (missionPed || IsPedDead(ped) || ped->InVehicle() || !CanGiveAwayType(*np)) return 3;
+    if (missionPed || IsPedDead(ped) || !CanGiveAwayType(*np)) return 3;
+    if (ped->InVehicle()) return 4;  // remote ambient driver mirror: talkable without transferring car ownership
     return 2;
 }
 
@@ -1666,7 +1667,8 @@ void Peds::OnGameShutdown() { OnGameStarted(); }
 extern "C" {
 
 // Interop for standalone ASI mods (e.g. PedRobbery.asi) loaded alongside coop.asi.
-// Ownership values: 0 = offline/local, 1 = locally owned synced ped, 2 = transferable remote mirror, 3 = non-transferable/player.
+// Ownership values: 0 = offline/local, 1 = locally owned synced ped, 2 = transferable remote mirror,
+// 3 = non-transferable/player, 4 = remote ambient driver mirror (talkable, not transferable).
 __declspec(dllexport) int __cdecl CoopGetPedOwnership(void* pedPtr) {
     return coop::Peds::Instance().OwnershipOf(static_cast<game::CPed*>(pedPtr));
 }

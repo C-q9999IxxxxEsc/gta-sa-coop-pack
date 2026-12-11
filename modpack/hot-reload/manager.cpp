@@ -1,6 +1,7 @@
 #include "manager.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +11,38 @@
 namespace hotreload {
 
 namespace {
+
+std::atomic<uint32_t> g_managerCounter{1};
+
+bool IsProcessAlive(DWORD pid) {
+    if (pid == 0) return false;
+    if (pid == GetCurrentProcessId()) return true;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) {
+        // ERROR_ACCESS_DENIED means the process exists under another privilege level; treat as alive.
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
+    DWORD exitCode = 0;
+    bool alive = GetExitCodeProcess(h, &exitCode) && exitCode == STILL_ACTIVE;
+    CloseHandle(h);
+    return alive;
+}
+
+void DeleteDirContentsAndSelf(const std::wstring& dirWithSlash) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dirWithSlash + L"*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            DeleteFileW((dirWithSlash + fd.cFileName).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    std::wstring noSlash = dirWithSlash;
+    while (!noSlash.empty() && (noSlash.back() == L'\\' || noSlash.back() == L'/')) noSlash.pop_back();
+    if (!noSlash.empty()) RemoveDirectoryW(noSlash.c_str());
+}
 
 constexpr uint32_t kColorSuccess = 0x58D68D;  // emerald green
 constexpr uint32_t kColorConfig = 0xE6C36A;   // warm gold
@@ -149,7 +182,11 @@ void Manager::Initialize(const std::wstring& gameDir, const std::wstring& config
     m_gameDir = EnsureTrailingSlash(gameDir);
     m_configDir = EnsureTrailingSlash(configDir);
     m_hotReloadDir = EnsureTrailingSlash(hotReloadDir);
-    m_shadowDir = m_hotReloadDir + L".shadow\\";
+    m_shadowRoot = m_hotReloadDir + L".shadow\\";
+    m_instanceTag = g_managerCounter.fetch_add(1);
+    wchar_t pidBuf[48] = {};
+    _snwprintf(pidBuf, 48, L"pid_%lu_%u\\", static_cast<unsigned long>(GetCurrentProcessId()), m_instanceTag);
+    m_shadowDir = m_shadowRoot + pidBuf;
     m_logPath = m_hotReloadDir + L"DevHotReload.log";
     m_cfg = cfg;
     m_toastCb = std::move(toastCb);
@@ -159,15 +196,18 @@ void Manager::Initialize(const std::wstring& gameDir, const std::wstring& config
     g_activeManager = this;
 
     CreateDirectoryW(m_hotReloadDir.c_str(), nullptr);
+    CreateDirectoryW(m_shadowRoot.c_str(), nullptr);
     CreateDirectoryW(m_shadowDir.c_str(), nullptr);
 
-    // Truncate log for fresh session.
-    if (FILE* f = _wfopen(m_logPath.c_str(), L"w")) {
-        std::fprintf(f, "=== DevHotReload session started ===\n");
+    // Append with PID header so multiple GTA SA instances (multi_instance=1) don't clobber each other's log.
+    if (FILE* f = _wfopen(m_logPath.c_str(), L"a")) {
+        std::fprintf(f, "=== DevHotReload session started (PID %lu) ===\n",
+                     static_cast<unsigned long>(GetCurrentProcessId()));
         std::fclose(f);
     }
 
     CleanupShadowDir();
+    CreateDirectoryW(m_shadowDir.c_str(), nullptr);
     DiscoverMods(GetTickCount(), true);
 
     char msg[160];
@@ -179,13 +219,30 @@ void Manager::Initialize(const std::wstring& gameDir, const std::wstring& config
 }
 
 void Manager::CleanupShadowDir() {
+    // 1. Clean our own per-instance shadow subdirectory.
+    if (!m_shadowDir.empty()) {
+        DeleteDirContentsAndSelf(m_shadowDir);
+    }
+
+    // 2. Opportunistically clean dead-process shadow subdirs & legacy loose files under .shadow\.
+    //    Never disrupts shadow DLLs currently locked by another live GTA SA instance (multi_instance=1).
+    if (m_shadowRoot.empty()) return;
     WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW((m_shadowDir + L"*").c_str(), &fd);
+    HANDLE h = FindFirstFileW((m_shadowRoot + L"*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        std::wstring file = m_shadowDir + fd.cFileName;
-        DeleteFileW(file.c_str());
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        std::wstring entry = m_shadowRoot + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (_wcsnicmp(fd.cFileName, L"pid_", 4) == 0) {
+                DWORD pid = static_cast<DWORD>(wcstoul(fd.cFileName + 4, nullptr, 10));
+                if (pid != 0 && !IsProcessAlive(pid)) {
+                    DeleteDirContentsAndSelf(entry + L"\\");
+                }
+            }
+        } else {
+            DeleteFileW(entry.c_str());
+        }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 }
@@ -227,8 +284,9 @@ void Manager::Log(const char* modName, const char* message) {
     if (!f) return;
     SYSTEMTIME st{};
     GetLocalTime(&st);
-    std::fprintf(f, "[%02u:%02u:%02u.%03u] [%s] %s\n",
+    std::fprintf(f, "[%02u:%02u:%02u.%03u] [PID %lu] [%s] %s\n",
                  st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+                 static_cast<unsigned long>(GetCurrentProcessId()),
                  modName ? modName : "Host", message);
     std::fclose(f);
 }
@@ -241,6 +299,7 @@ void Manager::Notify(const std::string& text, uint32_t rgb) {
 
 void Manager::UnloadMod(ManagedMod& mod) {
     if (mod.active && mod.fnShutdown) {
+        g_activeManager = this;
         mod.fnShutdown();
     }
     mod.active = false;
@@ -272,7 +331,8 @@ bool Manager::LoadOrReloadMod(ManagedMod& mod, bool isInitial) {
     if (!CopyFileW(mod.sourcePath.c_str(), nextShadow.c_str(), FALSE)) {
         DWORD err = GetLastError();
         if (IsTransientCopyError(err)) {
-            // Keep pendingBinReload set so next poll retries automatically.
+            // Keep pendingBinReload set so next poll retries automatically (including after initial discovery).
+            mod.pendingBinReload = true;
             return false;
         }
         char msg[192];
@@ -341,6 +401,7 @@ bool Manager::LoadOrReloadMod(ManagedMod& mod, bool isInitial) {
 
     uint32_t nextGen = mod.generation + 1;
     HotReloadContext ctx = BuildContext(mod, nextGen);
+    g_activeManager = this;
     bool ok = fnInit(&ctx);
     if (!ok) {
         FreeLibrary(loaded);
@@ -394,6 +455,7 @@ void Manager::ReloadModConfig(ManagedMod& mod) {
 
     if (mod.active && mod.fnConfigChanged) {
         HotReloadContext ctx = BuildContext(mod, mod.generation);
+        g_activeManager = this;
         mod.fnConfigChanged(&ctx);
         char msg[192];
         std::snprintf(msg, sizeof(msg), "CONFIG RELOADED %s.ini", mod.stemUtf8.c_str());

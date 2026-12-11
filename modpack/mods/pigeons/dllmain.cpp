@@ -153,6 +153,12 @@ int FindAimedNpcHandle(pigeons::sa::CPed* me, bool aiming, const pigeons::sa::CV
     return bestHandle;
 }
 
+bool IsWindowFocused() {
+    HWND gw = static_cast<HWND>(pigeons::sa::GameWindow());
+    if (gw) return GetForegroundWindow() == gw;
+    return pigeons::sa::IsForeground();
+}
+
 void TickPigeons() {
     using namespace pigeons::sa;
 
@@ -175,7 +181,8 @@ void TickPigeons() {
         return;
     }
 
-    bool audioMuted = !cfg.enableSound || !IsForeground();
+    bool focused = IsWindowFocused();
+    bool audioMuted = !cfg.enableSound || !focused;
     pigeons::UpdatePigeonAudioListener(cam::Source(), cam::Front(), cam::Up(), audioMuted,
                                        static_cast<float>(cfg.soundVolume) / 100.0f);
 
@@ -210,7 +217,7 @@ void TickPigeons() {
     in.aiming = controlsOk && (pad->NewState.RightShoulder1 > 0);
     in.firing = controlsOk && (pad->NewState.ButtonCircle > 0);
 
-    bool fg = IsForeground() && controlsOk;
+    bool fg = focused && controlsOk;
     bool feedDown = fg && ((GetAsyncKeyState(cfg.feedKey) & 0x8000) != 0);
     bool cmdDown = fg && ((GetAsyncKeyState(cfg.commandKey) & 0x8000) != 0);
     bool provDown = fg && ((GetAsyncKeyState(cfg.provokeKey) & 0x8000) != 0);

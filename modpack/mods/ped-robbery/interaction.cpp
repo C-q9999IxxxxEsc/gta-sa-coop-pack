@@ -456,8 +456,9 @@ bool IsEligiblePed(CPed* me, CPed* ped) {
     if (pt == PED_TYPE_SPECIAL || pt == PED_TYPE_MISSION1) return false;
 
     int own = GetCoopOwnership(ped);
-    if (own == 3) return false;  // remote player, mission mirror, or non-transferable mirror
-    if (own == 2) return true;   // transferable co-op street mirror (will be adopted via G_PED_OWNER)
+    if (own == 3) return false;                    // remote player, mission mirror, or non-transferable mirror
+    if (own == 2) return true;                     // transferable co-op street mirror (will be adopted via G_PED_OWNER)
+    if (own == 4) return ped->InVehicle();         // remote ambient driver mirror (talkable on connected client)
 
     // Single-player or local ped: skip script/mission-owned NPCs so story missions cannot soft-lock.
     if (ped->CreatedBy() == PED_MISSION) return false;
@@ -941,7 +942,7 @@ void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now)
         SaySafe(me, g_cfg.speechAntagonize);
         ShowSubtitle("CJ", targetInCar ? "Keep driving before things get ugly." : "Walk away before things get ugly.",
                      0x8ED498, now, 2200);
-        if (RollPct(60)) {
+        if (RollPct(60) || GetCoopOwnership(ped) == 4) {
             tp.antagonizeCount = 0;
             if (targetInCar) {
                 tp.state = PedDisposition::Idle;
@@ -1307,7 +1308,7 @@ void DoAntagonizeAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_
             ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
         }
         ShowSubtitle("CJ", "Yeah, that's what I thought. Keep running your mouth!", 0x8ED498, now, 2200);
-        if (RollPct(std::max(30, prof.resistPct))) {
+        if (RollPct(std::max(30, prof.resistPct)) && GetCoopOwnership(ped) != 4) {
             SaySafe(ped, g_cfg.speechAntagonize);
             EngageHostileFight(ped, handle, meHandle, tp);
             QueueNpcReply(tp, pt, g_cfg.speechAntagonize,
@@ -1961,7 +1962,9 @@ void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dis
         }
         pushAction(ActionKind::Antagonize, g_cfg.antagonizeKey, "Antagonize", true, false);
         CVehicle* targetVeh = targetInVehicle ? ped->Vehicle() : nullptr;
-        bool hasFreeSeat = targetVeh && IsVehicleValid(targetVeh) && targetVeh->IsRoadRideable() &&
+        int pedOwn = GetCoopOwnership(ped);
+        bool localDriver = (pedOwn == 0 || pedOwn == 1);
+        bool hasFreeSeat = localDriver && targetVeh && IsVehicleValid(targetVeh) && targetVeh->IsRoadRideable() &&
                            targetVeh->DoorLock() != 2 && targetVeh->FindFreePassengerSeat() >= 0;
         if (CanOfferRide(inVehicle, targetInVehicle, hasFreeSeat, tp.state)) {
             pushAction(ActionKind::AskRide, g_cfg.defuseKey, "Ask for Ride", true, false);

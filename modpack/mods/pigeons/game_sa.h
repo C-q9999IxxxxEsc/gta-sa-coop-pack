@@ -291,6 +291,10 @@ inline bool IsPaused() { return Ref<uint8_t>(addr::UserPause) != 0 || Ref<uint8_
 inline bool MenuActive() { return Ref<uint8_t>(addr::MenuManager + 0x5C) != 0; }
 inline bool HudEnabled() { return Ref<uint8_t>(0xBA6769) != 0; }
 inline bool IsForeground() { return Ref<uint8_t>(addr::ForegroundApp) != 0; }
+inline void* GameWindow() {
+    void* ps = Ref<void*>(0xC17040 + 0x14);  // RsGlobal.ps
+    return ps ? Ref<void*>(reinterpret_cast<uintptr_t>(ps)) : nullptr;
+}
 inline int ScreenWidth() { return Ref<int32_t>(0xC17044); }
 inline int ScreenHeight() { return Ref<int32_t>(0xC17048); }
 inline CPad* GetPad(int i = 0) { return reinterpret_cast<CPad*>(addr::Pads) + i; }

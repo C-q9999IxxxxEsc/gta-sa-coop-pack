@@ -454,25 +454,69 @@ def _resolve_game_dir(cli_game: Path | None) -> Path:
 def _is_game_running() -> bool:
     if os.name != "nt":
         return False
-    for proc in ("gta_sa.exe", "coop-server.exe"):
-        r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {proc}", "/NH"], capture_output=True, text=True)
-        if proc in (r.stdout or "").lower():
-            return True
-    return False
+    # Use Toolhelp32 directly in-process (sub-millisecond, no WMI/tasklist hang risk).
+    import ctypes
+    from ctypes import wintypes
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return False
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            return False
+        targets = {"gta_sa.exe", "coop-server.exe"}
+        while True:
+            if entry.szExeFile.lower() in targets:
+                return True
+            if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                return False
+    finally:
+        kernel32.CloseHandle(snap)
 
 
 def _stop_game(timeout_sec: float = 6.0) -> bool:
     if not _is_game_running():
         return True
     for proc in ("gta_sa.exe", "coop-server.exe"):
-        subprocess.run(["taskkill", "/IM", proc], capture_output=True, text=True)
+        try:
+            subprocess.run(["taskkill", "/IM", proc], capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if not _is_game_running():
             return True
         time.sleep(0.2)
     for proc in ("gta_sa.exe", "coop-server.exe"):
-        subprocess.run(["taskkill", "/F", "/IM", proc], capture_output=True, text=True)
+        try:
+            subprocess.run(["taskkill", "/F", "/IM", proc], capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
         if not _is_game_running():

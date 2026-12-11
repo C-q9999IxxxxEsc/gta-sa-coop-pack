@@ -481,6 +481,11 @@ bool CoopFlockMirror::IsActiveFor(const sa::CVector& clientPos, uint32_t nowMs, 
     return (clientPos - m_hostPos).Length() <= maxHostDist;
 }
 
+bool CoopFlockMirror::IsStale(uint32_t nowMs, uint32_t maxAgeMs) const {
+    if (!m_hasSnapshot) return true;
+    return nowMs >= m_lastSnapshotMs && (nowMs - m_lastSnapshotMs) > maxAgeMs;
+}
+
 uint32_t CoopFlockMirror::FindHitPigeon(const sa::CVector& rayOrigin, const sa::CVector& rayDir, float maxDist) const {
     uint32_t bestId = 0;
     float bestDist = maxDist;

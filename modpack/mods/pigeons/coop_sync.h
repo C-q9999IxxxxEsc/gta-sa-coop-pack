@@ -103,8 +103,11 @@ public:
     void Tick(float dt, uint32_t nowMs, const Config& cfg, const sa::CVector& playerPos,
               const std::function<float(float, float, float, bool*)>& findGroundZ);
 
-    // Returns true when we have a fresh host snapshot and the client is within sync range of the host.
+    // Returns true when we have a fresh snapshot and the remote peer is within visibility range.
     bool IsActiveFor(const sa::CVector& clientPos, uint32_t nowMs, float maxHostDist = 115.0f) const;
+
+    // Returns true when this peer mirror has stopped receiving snapshots and can be pruned.
+    bool IsStale(uint32_t nowMs, uint32_t maxAgeMs = 4000) const;
 
     // Ray-sphere hit test against mirrored pigeons (returns pigeon id > 0, or 0 on miss).
     uint32_t FindHitPigeon(const sa::CVector& rayOrigin, const sa::CVector& rayDir, float maxDist) const;

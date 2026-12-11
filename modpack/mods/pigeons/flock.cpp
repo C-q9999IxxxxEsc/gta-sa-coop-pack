@@ -86,6 +86,11 @@ void FlockSimulation::Init(const Config& cfg) {
     Reset();
 }
 
+void FlockSimulation::SetIdPrefix(uint16_t prefix) {
+    m_idPrefix = static_cast<uint32_t>(prefix) << 16;
+    m_nextId = 1;
+}
+
 void FlockSimulation::ReloadConfig(const Config& cfg) {
     m_cfg = cfg;
     if (static_cast<int>(m_pigeons.size()) > m_cfg.maxPigeons) {
@@ -189,7 +194,7 @@ void FlockSimulation::EmitFeathers(const CVector& pos, Plumage plumage, int coun
 
 void FlockSimulation::SpawnPigeonAt(const CVector& pos, Disposition disp, Plumage plumage, bool airborne) {
     Pigeon p;
-    p.id = m_nextId++;
+    p.id = m_idPrefix | (m_nextId++ & 0xFFFFu);
     p.plumage = plumage;
     p.disposition = disp;
     p.pos = pos;
@@ -586,7 +591,13 @@ void FlockSimulation::MaintainFlockPopulation(const FrameInput& in, const WorldB
 
     m_spawnCooldown -= in.dt;
     if (m_spawnCooldown > 0.0f) return;
-    if (static_cast<int>(m_pigeons.size()) >= m_cfg.maxPigeons) {
+    // When co-op partners with their own flocks are nearby, softly reduce neutral ambient cap
+    // so the street isn't overcrowded while still allowing full personal MaxAllies squads.
+    int ambientCap = m_cfg.maxPigeons;
+    if (in.remoteNearbyFlocks > 0) {
+        ambientCap = std::max(m_cfg.maxAllies, (m_cfg.maxPigeons + 1) / 2);
+    }
+    if (static_cast<int>(m_pigeons.size()) >= ambientCap) {
         m_spawnCooldown = 1.0f;
         return;
     }
@@ -599,7 +610,7 @@ void FlockSimulation::MaintainFlockPopulation(const FrameInput& in, const WorldB
     float gz = SafeGroundZ(world, basePos.x, basePos.y, in.playerPos.z + 18.0f, &found);
 
     bool spawnFlying = !found || (NextRand01() < 0.35f);
-    int clusterSize = spawnFlying ? 1 : std::min(3, m_cfg.maxPigeons - static_cast<int>(m_pigeons.size()));
+    int clusterSize = spawnFlying ? 1 : std::min(3, ambientCap - static_cast<int>(m_pigeons.size()));
 
     // Very low trust makes newly arriving city pigeons immediately wary/hostile!
     Disposition initialDisp = Disposition::Neutral;

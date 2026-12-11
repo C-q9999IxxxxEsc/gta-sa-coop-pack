@@ -408,6 +408,34 @@ int main() {
                                   actOut.pos, actOut.dir, 5200, wb);
         assert(hostSim.Pigeons()[1].state == PigeonState::Falling);
         assert(featherCallbacks >= 14);
+
+        // Per-player flock ID prefixes never collide, stale peer mirrors expire, and nearby remote flocks scale ambient cap.
+        FlockSimulation p1, p2;
+        p1.Init(c);
+        p1.SetIdPrefix(0x1111);
+        p2.Init(c);
+        p2.SetIdPrefix(0x2222);
+        p1.SpawnPigeonAt({0, 0, 10}, Disposition::Ally, Plumage::Rock, true);
+        p2.SpawnPigeonAt({2, 0, 10}, Disposition::Ally, Plumage::White, true);
+        assert(p1.Pigeons()[0].id != p2.Pigeons()[0].id);
+        assert(mirror.IsStale(5100) == false);
+        assert(mirror.IsStale(10000) == true);
+
+        // Nearby remote flock softly caps neutral ambient spawns while keeping personal MaxAllies headroom.
+        FlockSimulation crowded;
+        Config cc;
+        cc.maxPigeons = 18;
+        cc.maxAllies = 6;
+        crowded.Init(cc);
+        uint32_t ct = 1000;
+        for (int step = 0; step < 120; ++step) {
+            ct += 200;
+            FrameInput cin = BaseInput(ct);
+            cin.dt = 0.2f;
+            cin.remoteNearbyFlocks = 1;
+            crowded.Tick(cin, wb);
+        }
+        assert(static_cast<int>(crowded.Pigeons().size()) <= 10);
     }
 
     std::puts("Pigeons C++ unit tests: OK");

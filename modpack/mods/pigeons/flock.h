@@ -145,6 +145,7 @@ struct FrameInput {
     bool provokePressed = false;
 
     int aimedPedHandle = -1;
+    int remoteNearbyFlocks = 0;  // number of remote co-op players with active flocks nearby
     std::vector<NearbyPed> nearbyPeds;
 };
 
@@ -195,6 +196,7 @@ public:
     FlockSimulation() = default;
 
     void Init(const Config& cfg);
+    void SetIdPrefix(uint16_t prefix);
     void ReloadConfig(const Config& cfg);
     void Reset();
 
@@ -248,6 +250,7 @@ private:
 
     Config m_cfg;
     uint32_t m_rng = 0x5A17C0DEu;
+    uint32_t m_idPrefix = 0;
     uint32_t m_nextId = 1;
 
     std::vector<Pigeon> m_pigeons;

@@ -73,10 +73,37 @@ int ClassifyWeapon(int32_t weaponType) {
     return 0;
 }
 
+bool IsGangPedType(int32_t pedType) {
+    return pedType >= PED_TYPE_GANG1 && pedType <= PED_TYPE_GANG10;
+}
+
 bool IsAlliedGangType(int32_t pedType, bool lowriderCompleted) {
     if (pedType == PED_TYPE_GANG2) return true;  // Grove Street Families
     if (pedType == PED_TYPE_GANG8 && lowriderCompleted) return true;  // Varrios Los Aztecas after Lowrider
     return false;
+}
+
+const char* TalkOptionLabel(int32_t pedType, PedDisposition state, bool alreadyAsked) {
+    if (state == PedDisposition::Agitated) return "Back Off";
+    if (state == PedDisposition::Idle) return "Small Talk";
+    switch (pedType) {
+        case PED_TYPE_MEDIC:
+            return alreadyAsked ? "Thank Medic" : "Ask for Checkup";
+        case PED_TYPE_BUM:
+            return alreadyAsked ? "Wish Well" : "Give $5";
+        case PED_TYPE_COP:
+            return "Ask Officer";
+        case PED_TYPE_FIREMAN:
+            return "Thank for Service";
+        case PED_TYPE_DEALER:
+            return "Ask About Product";
+        case PED_TYPE_CRIMINAL:
+            return "Ask for Score";
+        case PED_TYPE_PROSTITUTE:
+            return "Flirt";
+        default:
+            return alreadyAsked ? "Small Talk" : "Ask Rumor";
+    }
 }
 
 int32_t FindSweetMissionCounterOffset(const uint8_t* scriptSpace, size_t size) {
@@ -124,7 +151,9 @@ namespace {
 struct TrackedPed {
     PedDisposition state = PedDisposition::Idle;
     int greetCount = 0;
+    int talkCount = 0;
     int antagonizeCount = 0;
+    bool specialTalkDone = false;
     bool cashDropped = false;
     bool shakenDown = false;
     bool handsUp = false;
@@ -605,24 +634,185 @@ void DoRobAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
     StartHoldUp(me, ped, handle, tp, now, weapClass);
 }
 
-void DoGreetAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
+void DoGreetAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now) {
     int meHandle = GetPedRef(me);
+    bool nonGang = !IsGangPedType(ped->PedType());
     SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
 
     if (tp.state == PedDisposition::Idle || tp.state == PedDisposition::Friendly) {
         ++tp.greetCount;
         tp.state = PedDisposition::Friendly;
         ScriptCmd(op::TASK_TURN_CHAR_TO_FACE_CHAR).I(handle).I(meHandle).Run();
-        ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(3500).Run();
+        ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4000).Run();
         tp.pendingReplyMs = now + 520;
         tp.pendingReplyCtx = g_cfg.speechGreet;
-        ShowFeedback(tp.greetCount == 1 ? "GREETED STRANGER" : "CHATTING...", 0xD8D4C8, now, 1800);
+
+        if (!nonGang) {
+            ShowFeedback(tp.greetCount == 1 ? "GREETED" : "CHATTING...", 0xD8D4C8, now, 1800);
+        } else if (tp.greetCount == 1) {
+            ShowFeedback("GREETED STRANGER", 0xD8D4C8, now, 1800);
+        } else if (tp.greetCount == 2) {
+            ShowFeedback("COMPLIMENTED!", 0x8ED498, now, 2000);
+        } else {
+            static constexpr const char* kBanter[] = {
+                "SHARED A LAUGH",
+                "GOOD VIBES!",
+                "FRIENDLY BANTER",
+            };
+            ShowFeedback(kBanter[RandRange(0, 2)], 0x8ED498, now, 2000);
+        }
     } else if (tp.state == PedDisposition::Agitated) {
         tp.state = PedDisposition::Friendly;
         tp.antagonizeCount = 0;
         tp.pendingReplyMs = now + 500;
         tp.pendingReplyCtx = g_cfg.speechDefuse;
-        ShowFeedback("TENSION EASED", 0x8ED498, now, 2000);
+        ShowFeedback(nonGang ? "APOLOGY ACCEPTED" : "TENSION EASED", 0x8ED498, now, 2000);
+    }
+}
+
+void DoTalkAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now) {
+    int meHandle = GetPedRef(me);
+    int32_t pt = ped->PedType();
+    PedProfile prof = ProfileForPedType(pt);
+
+    if (tp.state == PedDisposition::Agitated) {
+        // Warn an agitated non-gang ped to back off.
+        SaySafe(me, g_cfg.speechAntagonize);
+        if (RollPct(60)) {
+            tp.state = PedDisposition::Fleeing;
+            tp.antagonizeCount = 0;
+            ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
+            ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(35.0f).I(10000).Run();
+            tp.pendingReplyMs = now + 400;
+            tp.pendingReplyCtx = g_cfg.speechDefuse;
+            ShowFeedback("THEY BACKED DOWN", 0x8ED498, now, 2200);
+        } else {
+            SaySafe(ped, g_cfg.speechAntagonize);
+            EngageHostileFight(handle, meHandle, tp);
+            ShowFeedback("PROVOKED INTO FIGHT!", 0xE0544A, now, 2400);
+        }
+        return;
+    }
+
+    ++tp.talkCount;
+    ScriptCmd(op::TASK_TURN_CHAR_TO_FACE_CHAR).I(handle).I(meHandle).Run();
+    ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4500).Run();
+
+    if (tp.state == PedDisposition::Idle) {
+        tp.state = PedDisposition::Friendly;
+        SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
+        tp.pendingReplyMs = now + 520;
+        tp.pendingReplyCtx = g_cfg.speechGreet;
+        static constexpr const char* kSmallTalk[] = {
+            "CHATTING ABOUT WEATHER",
+            "STRUCK UP A CHAT",
+            "CASUAL SMALL TALK",
+        };
+        ShowFeedback(kSmallTalk[RandRange(0, 2)], 0xD8D4C8, now, 2000);
+        return;
+    }
+
+    // Friendly non-gang archetype-specific dialogue options!
+    SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
+    tp.pendingReplyMs = now + 520;
+    tp.pendingReplyCtx = g_cfg.speechGreet;
+
+    switch (pt) {
+        case PED_TYPE_MEDIC: {
+            if (!tp.specialTalkDone) {
+                tp.specialTalkDone = true;
+                float maxHp = std::max(100.0f, me->MaxHealth());
+                if (me->Health() < maxHp - 1.0f) {
+                    me->Health() = std::min(maxHp, me->Health() + 15.0f);
+                    ShowFeedback("PARAMEDIC PATCHED YOU UP +15 HP", 0x7ED97E, now, 2800);
+                } else {
+                    ShowFeedback("MEDIC: LOOKING HEALTHY!", 0x8ED498, now, 2200);
+                }
+            } else {
+                ShowFeedback("MEDIC: STAY SAFE OUT THERE", 0x8ED498, now, 2000);
+            }
+            return;
+        }
+        case PED_TYPE_BUM: {
+            if (!tp.specialTalkDone) {
+                CPlayerInfo* pinfo = PlayerInfo(0);
+                if (pinfo && pinfo->money >= 5) {
+                    pinfo->money -= 5;
+                    tp.specialTalkDone = true;
+                    ShowFeedback("GAVE $5 - DRIFTER GRATEFUL!", 0x7ED97E, now, 2600);
+                } else {
+                    ShowFeedback("NOT ENOUGH CASH ($5)", 0xE8A848, now, 2000);
+                }
+            } else {
+                ShowFeedback("DRIFTER: BLESS YOU, MAN!", 0x8ED498, now, 2000);
+            }
+            return;
+        }
+        case PED_TYPE_COP: {
+            static constexpr const char* kCopLines[] = {
+                "OFFICER: KEEP IT MOVING",
+                "OFFICER: ALL QUIET ON THIS BEAT",
+                "OFFICER: STAY OUT OF TROUBLE",
+            };
+            ShowFeedback(kCopLines[RandRange(0, 2)], 0xD8D4C8, now, 2400);
+            return;
+        }
+        case PED_TYPE_FIREMAN: {
+            static constexpr const char* kFireLines[] = {
+                "FIREFIGHTER: JUST DOING OUR JOB!",
+                "FIREFIGHTER: APPRECIATE IT!",
+            };
+            ShowFeedback(kFireLines[RandRange(0, 1)], 0x8ED498, now, 2200);
+            return;
+        }
+        case PED_TYPE_DEALER: {
+            static constexpr const char* kDealerLines[] = {
+                "DEALER: KEEP YOUR VOICE DOWN...",
+                "DEALER: ONLY DEALING REGULARS",
+                "DEALER: EYES ON THE CORNERS",
+            };
+            ShowFeedback(kDealerLines[RandRange(0, 2)], 0xE8C266, now, 2400);
+            return;
+        }
+        case PED_TYPE_CRIMINAL: {
+            static constexpr const char* kHustlerLines[] = {
+                "TIP: DEALERS CARRY HEAVY CASH",
+                "TIP: CHECK QUIET ALLEYS",
+                "TIP: WATCH OUT FOR WITNESSES",
+            };
+            ShowFeedback(kHustlerLines[RandRange(0, 2)], 0xE8C266, now, 2600);
+            return;
+        }
+        case PED_TYPE_PROSTITUTE: {
+            static constexpr const char* kFlirtLines[] = {
+                "FLIRTED - SHE SMILED BACK",
+                "SMOOTH TALKING...",
+            };
+            ShowFeedback(kFlirtLines[RandRange(0, 1)], 0xE8B4D4, now, 2200);
+            return;
+        }
+        default: {
+            if (!tp.specialTalkDone) {
+                tp.specialTalkDone = true;
+                static constexpr const char* kRumors[] = {
+                    "RUMOR: DEALERS HOLD BIG CASH",
+                    "RUMOR: LOWRIDER MEET AT UNITY",
+                    "RUMOR: HEAVY PATROLS TONIGHT",
+                    "RUMOR: CLUCKIN' BELL IS FRESH",
+                    "RUMOR: GANGS ACTIVE NEARBY",
+                };
+                ShowFeedback(kRumors[RandRange(0, 4)], 0xE8C266, now, 2800);
+            } else {
+                static constexpr const char* kMoreChat[] = {
+                    "CHATTING ABOUT LOS SANTOS",
+                    "NICE TALKING WITH YOU",
+                    "PASSING THE TIME...",
+                };
+                ShowFeedback(kMoreChat[RandRange(0, 2)], 0xD8D4C8, now, 2000);
+            }
+            (void)prof;
+            return;
+        }
     }
 }
 
@@ -675,12 +865,13 @@ void DoAntagonizeAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_
     }
 
     if (tp.antagonizeCount == 1) {
+        bool switchedUp = (tp.state == PedDisposition::Friendly && !IsGangPedType(ped->PedType()));
         tp.state = PedDisposition::Agitated;
         ScriptCmd(op::TASK_TURN_CHAR_TO_FACE_CHAR).I(handle).I(meHandle).Run();
         ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4500).Run();
         tp.pendingReplyMs = now + 520;
         tp.pendingReplyCtx = g_cfg.speechAntagonize;
-        ShowFeedback("TARGET AGITATED", 0xE8A848, now, 2000);
+        ShowFeedback(switchedUp ? "SWITCHED UP ON THEM!" : "TARGET AGITATED", 0xE8A848, now, 2000);
     } else {
         ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
         if (RollPct(std::max(30, prof.resistPct))) {
@@ -733,6 +924,24 @@ void DoDefuseAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
         } else {
             ShowFeedback("DEFUSE FAILED!", 0xE0544A, now, 2000);
         }
+        return;
+    }
+
+    if (tp.state == PedDisposition::Friendly) {
+        tp.state = PedDisposition::Idle;
+        ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
+        tp.pendingReplyMs = now + 420;
+        tp.pendingReplyCtx = g_cfg.speechDefuse;
+        ShowFeedback("SAID FAREWELL", 0xD8D4C8, now, 1800);
+        return;
+    }
+
+    if (tp.state == PedDisposition::Idle) {
+        ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
+        ScriptCmd(op::TASK_SMART_FLEE_CHAR).I(handle).I(meHandle).F(18.0f).I(6000).Run();
+        tp.pendingReplyMs = now + 380;
+        tp.pendingReplyCtx = g_cfg.speechDefuse;
+        ShowFeedback("TOLD TO MOVE ALONG", 0xD8D4C8, now, 1800);
     }
 }
 
@@ -858,7 +1067,9 @@ void ScanActiveFighters(CPed* me, uint32_t now) {
 }
 
 void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dist, uint32_t now) {
-    PedProfile prof = ProfileForPedType(ped->PedType());
+    int32_t pt = ped->PedType();
+    PedProfile prof = ProfileForPedType(pt);
+    bool nonGang = !IsGangPedType(pt);
     bool alliedGang = IsAlliedGangPed(ped);
     bool canRobWeapon = !alliedGang && ((weapClass >= 2) || (weapClass == 1 && dist <= g_cfg.meleeRange));
 
@@ -931,19 +1142,33 @@ void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dis
         } else if (tp.state != PedDisposition::Hostile) {
             pushAction(ActionKind::Rob, g_cfg.robKey, "Rob", true, true);
         }
+    } else if (nonGang && (tp.state == PedDisposition::Idle || tp.state == PedDisposition::Friendly ||
+                           tp.state == PedDisposition::Agitated)) {
+        pushAction(ActionKind::Talk, g_cfg.robKey, TalkOptionLabel(pt, tp.state, tp.specialTalkDone), true, false);
     }
 
     if (tp.handsUp) {
         pushAction(ActionKind::Defuse, g_cfg.defuseKey, "Let Go", true, false);
         pushAction(ActionKind::Antagonize, g_cfg.antagonizeKey, "Intimidate", true, false);
     } else if (tp.state == PedDisposition::Agitated) {
+        if (nonGang) {
+            pushAction(ActionKind::Greet, g_cfg.greetKey, "Apologize", true, false);
+        }
         pushAction(ActionKind::Defuse, g_cfg.defuseKey, "Defuse", true, false);
         pushAction(ActionKind::Antagonize, g_cfg.antagonizeKey, "Antagonize", true, false);
     } else if (tp.state == PedDisposition::Hostile) {
         pushAction(ActionKind::Defuse, g_cfg.defuseKey, "Defuse", true, false);
     } else if (tp.state != PedDisposition::Fleeing) {
-        pushAction(ActionKind::Greet, g_cfg.greetKey, "Greet", true, false);
+        const char* greetLabel = "Greet";
+        if (nonGang && tp.state == PedDisposition::Friendly) {
+            greetLabel = (tp.greetCount <= 1) ? "Compliment" : "Joke Around";
+        }
+        pushAction(ActionKind::Greet, g_cfg.greetKey, greetLabel, true, false);
         pushAction(ActionKind::Antagonize, g_cfg.antagonizeKey, "Antagonize", true, false);
+        if (nonGang) {
+            pushAction(ActionKind::Defuse, g_cfg.defuseKey,
+                       tp.state == PedDisposition::Friendly ? "Farewell" : "Move Along", true, false);
+        }
     }
 }
 
@@ -1049,11 +1274,14 @@ void TickInteraction() {
                     case ActionKind::Rob:
                         DoRobAction(me, pendingPed, g_pendingAction.handle, tp, now, g_pendingAction.weapClass);
                         break;
+                    case ActionKind::Talk:
+                        DoTalkAction(me, pendingPed, g_pendingAction.handle, tp, now);
+                        break;
                     case ActionKind::Defuse:
                         DoDefuseAction(me, g_pendingAction.handle, tp, now);
                         break;
                     case ActionKind::Greet:
-                        DoGreetAction(me, g_pendingAction.handle, tp, now);
+                        DoGreetAction(me, pendingPed, g_pendingAction.handle, tp, now);
                         break;
                     case ActionKind::Antagonize:
                         DoAntagonizeAction(me, pendingPed, g_pendingAction.handle, tp, now);
@@ -1099,11 +1327,14 @@ void TickInteraction() {
                     case ActionKind::Rob:
                         DoRobAction(me, target, targetHandle, tp, now, weapClass);
                         break;
+                    case ActionKind::Talk:
+                        DoTalkAction(me, target, targetHandle, tp, now);
+                        break;
                     case ActionKind::Defuse:
                         DoDefuseAction(me, targetHandle, tp, now);
                         break;
                     case ActionKind::Greet:
-                        DoGreetAction(me, targetHandle, tp, now);
+                        DoGreetAction(me, target, targetHandle, tp, now);
                         break;
                     case ActionKind::Antagonize:
                         DoAntagonizeAction(me, target, targetHandle, tp, now);
@@ -1114,6 +1345,8 @@ void TickInteraction() {
 
             if (robPressed && hasEnabled(ActionKind::Rob)) {
                 triggerOrDefer(ActionKind::Rob);
+            } else if (robPressed && hasEnabled(ActionKind::Talk)) {
+                triggerOrDefer(ActionKind::Talk);
             } else if (defusePressed && hasEnabled(ActionKind::Defuse)) {
                 triggerOrDefer(ActionKind::Defuse);
             } else if (greetPressed && hasEnabled(ActionKind::Greet)) {

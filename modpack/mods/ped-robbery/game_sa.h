@@ -207,6 +207,7 @@ struct CPed : CEntity {
     uint32_t& AcquaintanceLike() { return Field<uint32_t>(this, 0x4E4); }
     int32_t& PedState() { return Field<int32_t>(this, 0x530); }
     float& Health() { return Field<float>(this, 0x540); }
+    float& MaxHealth() { return Field<float>(this, 0x544); }
     int32_t& PedType() { return Field<int32_t>(this, 0x598); }
     CWeapon* Weapons() { return &Field<CWeapon>(this, 0x5A0); }
     uint8_t& ActiveWeaponSlot() { return Field<uint8_t>(this, 0x718); }

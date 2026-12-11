@@ -78,6 +78,10 @@ int main() {
     assert(std::string(aztecas.title) == "AZTECAS");
 
     // Own gang (Grove Street) is always allied; Aztecas become allied after the Lowrider mission.
+    assert(IsGangPedType(sa::PED_TYPE_GANG1) == true);
+    assert(IsGangPedType(sa::PED_TYPE_GANG8) == true);
+    assert(IsGangPedType(sa::PED_TYPE_CIVMALE) == false);
+    assert(IsGangPedType(sa::PED_TYPE_MEDIC) == false);
     assert(IsAlliedGangType(sa::PED_TYPE_GANG2, false) == true);
     assert(IsAlliedGangType(sa::PED_TYPE_GANG2, true) == true);
     assert(IsAlliedGangType(sa::PED_TYPE_GANG8, false) == false);
@@ -85,6 +89,17 @@ int main() {
     assert(IsAlliedGangType(sa::PED_TYPE_GANG1, true) == false);
     assert(IsAlliedGangType(sa::PED_TYPE_GANG3, true) == false);
     assert(IsAlliedGangType(sa::PED_TYPE_CIVMALE, true) == false);
+
+    // Non-gang contextual talk option labels.
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_CIVMALE, PedDisposition::Idle, false)) == "Small Talk");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_CIVMALE, PedDisposition::Friendly, false)) == "Ask Rumor");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_CIVMALE, PedDisposition::Friendly, true)) == "Small Talk");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_CIVMALE, PedDisposition::Agitated, false)) == "Back Off");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_MEDIC, PedDisposition::Friendly, false)) == "Ask for Checkup");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_MEDIC, PedDisposition::Friendly, true)) == "Thank Medic");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_BUM, PedDisposition::Friendly, false)) == "Give $5");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_COP, PedDisposition::Friendly, false)) == "Ask Officer");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_DEALER, PedDisposition::Friendly, false)) == "Ask About Product");
 
     // 5. main.scm ScriptSpace scan for $flag_sweet_mission_counter before PRINT_BIG 'SWEET_6'.
     uint8_t fakeScm[256] = {};

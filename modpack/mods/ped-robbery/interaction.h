@@ -21,6 +21,7 @@ enum class PedDisposition : uint8_t {
 
 enum class ActionKind : uint8_t {
     Rob = 0,
+    Talk,
     Greet,
     Antagonize,
     Defuse,
@@ -64,8 +65,14 @@ struct PedProfile {
 // Pure helper: maps GTA SA ePedType to its RDR2-style profile and cash/compliance tuning.
 PedProfile ProfileForPedType(int32_t pedType);
 
+// Pure helper: returns true for gang ped types (PED_TYPE_GANG1..PED_TYPE_GANG10).
+bool IsGangPedType(int32_t pedType);
+
 // Pure helper: returns true if the ped belongs to CJ's own gang (Grove Street, or Aztecas after Lowrider mission).
 bool IsAlliedGangType(int32_t pedType, bool lowriderCompleted);
+
+// Pure helper: returns the archetype-specific contextual Talk prompt label for a non-gang ped.
+const char* TalkOptionLabel(int32_t pedType, PedDisposition state, bool alreadyAsked);
 
 // Pure helper: scans main.scm ScriptSpace bytecode for $flag_sweet_mission_counter (before PRINT_BIG 'SWEET_6').
 // Returns the byte offset in ScriptSpace, or -1 if not found.

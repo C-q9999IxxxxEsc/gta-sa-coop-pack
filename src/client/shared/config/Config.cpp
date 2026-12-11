@@ -88,6 +88,11 @@ bool ClientConfig::Load(const std::wstring& coopDirectory) {
     micDevice = ini.GetInt("voice", "mic_device", micDevice);
     speakerDevice = ini.GetInt("voice", "speaker_device", speakerDevice);
 
+    radioStream = ini.GetBool("radio", "stream", radioStream);
+    radioProximity = ini.GetBool("radio", "proximity", radioProximity);
+    radioStreamVolume = std::clamp(ini.GetFloat("radio", "volume", radioStreamVolume), 0.0f, 2.0f);
+    radioProximityRange = std::clamp(ini.GetFloat("radio", "proximity_range", radioProximityRange), 5.0f, 80.0f);
+
     chatKey = ini.GetInt("keys", "chat", chatKey);
     passengerKey = ini.GetInt("keys", "enter_as_passenger", passengerKey);
     playerListKey = ini.GetInt("keys", "player_list", playerListKey);

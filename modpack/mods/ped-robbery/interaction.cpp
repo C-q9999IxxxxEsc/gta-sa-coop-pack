@@ -629,9 +629,30 @@ void DoGreetAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
 void DoAntagonizeAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now) {
     int meHandle = GetPedRef(me);
     PedProfile prof = ProfileForPedType(ped->PedType());
+    bool alliedGang = IsAlliedGangPed(ped);
     SaySafe(me, g_cfg.speechAntagonize);
 
     ++tp.antagonizeCount;
+    if (alliedGang) {
+        // Allied gang members (Grove Street / post-Lowrider Aztecas) respect CJ and won't fight him;
+        // antagonizing them annoys them and makes them brush CJ off instead of entering a stuck Hostile state.
+        if (tp.antagonizeCount == 1) {
+            tp.state = PedDisposition::Agitated;
+            ScriptCmd(op::TASK_TURN_CHAR_TO_FACE_CHAR).I(handle).I(meHandle).Run();
+            ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4000).Run();
+            tp.pendingReplyMs = now + 520;
+            tp.pendingReplyCtx = g_cfg.speechAntagonize;
+            ShowFeedback("ALLY ANNOYED", 0xE8A848, now, 2000);
+        } else {
+            tp.state = PedDisposition::Agitated;
+            ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
+            tp.pendingReplyMs = now + 450;
+            tp.pendingReplyCtx = g_cfg.speechAntagonize;
+            ShowFeedback("ALLY BRUSHED YOU OFF", 0xE8A848, now, 2000);
+        }
+        return;
+    }
+
     if (tp.state == PedDisposition::HeldUp || tp.state == PedDisposition::Robbed) {
         // Taunting a held-up ped: may make them bolt or fight!
         if (RollPct(35)) {

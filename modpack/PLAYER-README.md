@@ -24,17 +24,25 @@ included in the co-op client. New configurations default to borderless mode at
 your monitor's resolution; you can pick another resolution in GTA's Display
 Setup menu (or set `width`/`height` under `[game]` in `coop/coop.ini`).
 
-Aim at any on-foot pedestrian (**Right Mouse Button**) for RDR2-style interaction
-prompts in the bottom-right corner: **R** to Rob/Threaten/Shake Down (when armed),
-**Y** to Greet, **N** to Antagonize, and **X** to Defuse or Let Go. When stopped or
-cruising slowly in a vehicle, prompts also appear for nearby pedestrians (**Y** to
-Greet, **N** to Antagonize, **X** to Talk or Defuse — leaving **R** free for the car
-radio). Keybinds and witness settings can be customized in `scripts/PedRobbery.ini`.
+Aim at any on-foot pedestrian or stopped/slow driver (**Right Mouse Button**) for
+RDR2-style interaction prompts in the bottom-right corner: **R** to Rob/Threaten/Shake
+Down (when armed on foot) or Talk, **Y** to Greet, **N** to Antagonize, and **X** to
+Defuse, Wave On, or Let Go. When stopped or cruising slowly in a vehicle, prompts also
+appear for nearby pedestrians and drivers (**Y** to Greet, **N** to Antagonize, **X** to
+Talk or Defuse — leaving **R** free for the car radio). Keybinds and witness settings can
+be customized in `scripts/PedRobbery.ini`.
+
+Animated 3D city pigeons roam outdoors across San Andreas (`Pigeons.asi`): press
+**J** to toss bread crumbs and bond pigeons into loyal allies (they automatically
+dive-bomb attackers, obey target commands when you aim and press **K**, cycle
+`Support`/`Assault`/`Roost` modes with **K**, and scavenge small cash/health gifts),
+or press **L** (or shoot/harm a pigeon) to provoke an angry dive-bombing flock.
+Customize flock size, damage, and keybinds in `scripts/Pigeons.ini`.
 
 The setup verifies the full payload before making changes and backs up every
-file it replaces. Existing `coop/coop.ini`, `modloader/modloader.ini`, and
-`scripts/PedRobbery.ini` are preserved. Other supplied INIs are installed with
-the pack's tested values.
+file it replaces. Existing `coop/coop.ini`, `modloader/modloader.ini`,
+`scripts/PedRobbery.ini`, and `scripts/Pigeons.ini` are preserved. Other supplied
+INIs are installed with the pack's tested values.
 
 ## Check without installing & CLI mod selection
 
@@ -89,6 +97,7 @@ If installation is interrupted (for example by a power failure), run
   these to VirtualStore if the game is under Program Files.
 - Shopping loader: `%TEMP%\ShoppingDatCompatibility.log`.
 - Ped robbery mod: `%TEMP%\PedRobbery.log`.
+- Pigeon flock mod: `%TEMP%\Pigeons.log`.
 - Server progress may live in `%LOCALAPPDATA%\SA-COOP\server-data`.
 
 Back up saves before gameplay testing. Automated installer tests do not replace

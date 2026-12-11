@@ -64,6 +64,13 @@ struct PedProfile {
 // Pure helper: maps GTA SA ePedType to its RDR2-style profile and cash/compliance tuning.
 PedProfile ProfileForPedType(int32_t pedType);
 
+// Pure helper: returns true if the ped belongs to CJ's own gang (Grove Street, or Aztecas after Lowrider mission).
+bool IsAlliedGangType(int32_t pedType, bool lowriderCompleted);
+
+// Pure helper: scans main.scm ScriptSpace bytecode for $flag_sweet_mission_counter (before PRINT_BIG 'SWEET_6').
+// Returns the byte offset in ScriptSpace, or -1 if not found.
+int32_t FindSweetMissionCounterOffset(const uint8_t* scriptSpace, size_t size);
+
 // Pure helper: classifies weapon ID into 0 = unarmed/harmless, 1 = melee threat, 2 = firearm.
 int ClassifyWeapon(int32_t weaponType);
 

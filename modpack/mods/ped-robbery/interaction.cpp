@@ -27,10 +27,15 @@ PedProfile ProfileForPedType(int32_t pedType) {
         case PED_TYPE_GANG3:
             return {"VAGOS", 35, 15, 80, 45, 220, false};
         case PED_TYPE_GANG4:
+            return {"SAN FIERRO RIFA", 35, 15, 80, 45, 220, false};
         case PED_TYPE_GANG5:
+            return {"DA NANG BOYS", 35, 15, 80, 45, 220, false};
         case PED_TYPE_GANG6:
+            return {"MAFIA", 35, 15, 80, 55, 240, false};
         case PED_TYPE_GANG7:
+            return {"TRIADS", 35, 15, 80, 55, 240, false};
         case PED_TYPE_GANG8:
+            return {"AZTECAS", 35, 15, 80, 45, 220, false};
         case PED_TYPE_GANG9:
         case PED_TYPE_GANG10:
             return {"GANG MEMBER", 35, 15, 80, 45, 220, false};
@@ -68,6 +73,44 @@ int ClassifyWeapon(int32_t weaponType) {
     return 0;
 }
 
+bool IsAlliedGangType(int32_t pedType, bool lowriderCompleted) {
+    if (pedType == PED_TYPE_GANG2) return true;  // Grove Street Families
+    if (pedType == PED_TYPE_GANG8 && lowriderCompleted) return true;  // Varrios Los Aztecas after Lowrider
+    return false;
+}
+
+int32_t FindSweetMissionCounterOffset(const uint8_t* scriptSpace, size_t size) {
+    if (!scriptSpace || size < 16) return -1;
+    // Pattern in main.scm Sweet launcher:
+    //   0038: $flag_sweet_mission_counter == 6
+    //   ...
+    //   00BA: text_styled 'SWEET_6' 1000 2
+    static constexpr uint8_t kSweet6Sig[10] = {0xBA, 0x00, 0x09, 'S', 'W', 'E', 'E', 'T', '_', '6'};
+    for (size_t pos = 0; pos + sizeof(kSweet6Sig) <= size; ++pos) {
+        if (std::memcmp(scriptSpace + pos, kSweet6Sig, sizeof(kSweet6Sig)) != 0) continue;
+        size_t backStart = pos > 64 ? pos - 64 : 0;
+        for (size_t q = pos; q-- > backStart;) {
+            if (q + 7 > pos) continue;
+            if (scriptSpace[q] != 0x38 || scriptSpace[q + 1] != 0x00 || scriptSpace[q + 2] != 0x02) continue;
+            uint16_t varOff = static_cast<uint16_t>(scriptSpace[q + 3]) |
+                              static_cast<uint16_t>(static_cast<uint16_t>(scriptSpace[q + 4]) << 8);
+            bool matchesSix = false;
+            if (scriptSpace[q + 5] == 0x04 && scriptSpace[q + 6] == 6) {
+                matchesSix = true;
+            } else if (q + 8 <= pos && scriptSpace[q + 5] == 0x05 && scriptSpace[q + 6] == 6 && scriptSpace[q + 7] == 0) {
+                matchesSix = true;
+            } else if (q + 10 <= pos && scriptSpace[q + 5] == 0x01 && scriptSpace[q + 6] == 6 &&
+                       scriptSpace[q + 7] == 0 && scriptSpace[q + 8] == 0 && scriptSpace[q + 9] == 0) {
+                matchesSix = true;
+            }
+            if (matchesSix && varOff >= 4 && varOff + 4 <= size) {
+                return static_cast<int32_t>(varOff);
+            }
+        }
+    }
+    return -1;
+}
+
 float ScoreTargetCandidate(float camToPedDist, float playerToPedDist, float maxRange, float forwardDot) {
     if (playerToPedDist > maxRange || camToPedDist <= 0.25f) return -1.0f;
     // Require target to be within ~21 degrees of the camera aim ray.
@@ -85,6 +128,7 @@ struct TrackedPed {
     bool cashDropped = false;
     bool shakenDown = false;
     bool handsUp = false;
+    bool decisionOverridden = false;
     uint32_t dropCashAtMs = 0;
     uint32_t lastHandsUpRefreshMs = 0;
     uint32_t lastAimedMs = 0;
@@ -114,6 +158,10 @@ uint32_t g_feedbackUntilMs = 0;
 
 int g_witnessHandle = -1;
 uint32_t g_pendingWantedMs = 0;
+uint32_t g_lastFighterScanMs = 0;
+
+bool g_sweetCounterScanned = false;
+int32_t g_sweetCounterOffset = -1;
 
 bool g_prevRobDown = false;
 bool g_prevGreetDown = false;
@@ -210,8 +258,44 @@ void ResetAll() {
     g_feedbackUntilMs = 0;
     g_witnessHandle = -1;
     g_pendingWantedMs = 0;
+    g_lastFighterScanMs = 0;
+    g_sweetCounterScanned = false;
+    g_sweetCounterOffset = -1;
     g_pendingAction = PendingCoopAction{};
     g_hud = HudModel{};
+}
+
+bool IsLowriderCompleted() {
+    if (!g_sweetCounterScanned) {
+        g_sweetCounterScanned = true;
+        constexpr size_t kMainScmScanBytes = 200000;
+        g_sweetCounterOffset = FindSweetMissionCounterOffset(
+            reinterpret_cast<const uint8_t*>(addr::ScriptSpace), kMainScmScanBytes);
+    }
+    if (g_sweetCounterOffset < 0) return false;
+    return Ref<int32_t>(addr::ScriptSpace + static_cast<uintptr_t>(g_sweetCounterOffset)) >= 7;
+}
+
+bool IsAlliedGangPed(CPed* ped) {
+    if (!ped) return false;
+    int32_t pt = ped->PedType();
+    if (IsAlliedGangType(pt, IsLowriderCompleted())) return true;
+    // Also respect any gang ped whose live acquaintance flags mark PLAYER1 (bit 0) as respected/liked.
+    if (pt >= PED_TYPE_GANG1 && pt <= PED_TYPE_GANG10) {
+        uint32_t friendly = ped->AcquaintanceRespect() | ped->AcquaintanceLike();
+        if ((friendly & 1u) != 0) return true;
+    }
+    return false;
+}
+
+void EngageHostileFight(int handle, int meHandle, TrackedPed& tp) {
+    tp.state = PedDisposition::Hostile;
+    tp.handsUp = false;
+    tp.decisionOverridden = true;
+    ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
+    // Empty decision maker prevents GTA SA's EVENT_GUN_AIMED_AT from interrupting a fighter into raised hands.
+    ScriptCmd(op::SET_CHAR_DECISION_MAKER).I(handle).I(kEmptyDecisionMaker).Run();
+    ScriptCmd(op::TASK_KILL_CHAR_ON_FOOT).I(handle).I(meHandle).Run();
 }
 
 // Eligibility check independent of distance/LOS.
@@ -455,9 +539,8 @@ void StartHoldUp(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
     }
 
     if (RollPct(prof.resistPct)) {
-        tp.state = PedDisposition::Hostile;
         SaySafe(ped, g_cfg.speechAntagonize, g_cfg.speechRobbed);
-        ScriptCmd(op::TASK_KILL_CHAR_ON_FOOT).I(handle).I(meHandle).Run();
+        EngageHostileFight(handle, meHandle, tp);
         ShowFeedback(prof.isCop ? "OFFICER FIGHTING BACK!" : "TARGET RESISTED!", 0xE0544A, now, 2600);
     } else {
         tp.state = PedDisposition::Fleeing;
@@ -468,6 +551,11 @@ void StartHoldUp(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
 }
 
 void DoRobAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, int weapClass) {
+    if (IsAlliedGangPed(ped)) {
+        ShowFeedback("CANNOT ROB YOUR OWN GANG", 0x8ED498, now, 2000);
+        return;
+    }
+
     int meHandle = GetPedRef(me);
     PedProfile prof = ProfileForPedType(ped->PedType());
 
@@ -496,9 +584,8 @@ void DoRobAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now, 
             tp.handsUp = false;
             ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
             if (RollPct(prof.resistPct)) {
-                tp.state = PedDisposition::Hostile;
                 SaySafe(ped, g_cfg.speechAntagonize);
-                ScriptCmd(op::TASK_KILL_CHAR_ON_FOOT).I(handle).I(meHandle).Run();
+                EngageHostileFight(handle, meHandle, tp);
                 ShowFeedback("THEY SNAPPED!", 0xE0544A, now, 2400);
             } else {
                 tp.state = PedDisposition::Fleeing;
@@ -551,8 +638,7 @@ void DoAntagonizeAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_
             tp.handsUp = false;
             ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
             if (RollPct(prof.resistPct)) {
-                tp.state = PedDisposition::Hostile;
-                ScriptCmd(op::TASK_KILL_CHAR_ON_FOOT).I(handle).I(meHandle).Run();
+                EngageHostileFight(handle, meHandle, tp);
                 ShowFeedback("PROVOKED INTO FIGHT!", 0xE0544A, now, 2400);
             } else {
                 tp.state = PedDisposition::Fleeing;
@@ -577,9 +663,8 @@ void DoAntagonizeAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_
     } else {
         ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
         if (RollPct(std::max(30, prof.resistPct))) {
-            tp.state = PedDisposition::Hostile;
             SaySafe(ped, g_cfg.speechAntagonize);
-            ScriptCmd(op::TASK_KILL_CHAR_ON_FOOT).I(handle).I(meHandle).Run();
+            EngageHostileFight(handle, meHandle, tp);
             ShowFeedback("STARTED A FIGHT!", 0xE0544A, now, 2400);
         } else {
             tp.state = PedDisposition::Fleeing;
@@ -617,6 +702,10 @@ void DoDefuseAction(CPed* me, int handle, TrackedPed& tp, uint32_t now) {
             tp.state = PedDisposition::Idle;
             tp.antagonizeCount = 0;
             ScriptCmd(op::CLEAR_CHAR_TASKS).I(handle).Run();
+            if (tp.decisionOverridden) {
+                if (CPed* targetPed = GetPed(handle)) SetPedDefaultDecisionMaker(targetPed);
+                tp.decisionOverridden = false;
+            }
             tp.pendingReplyMs = now + 480;
             tp.pendingReplyCtx = g_cfg.speechDefuse;
             ShowFeedback("CALMED DOWN!", 0x8ED498, now, 2200);
@@ -669,6 +758,15 @@ void UpdateTrackedPeds(CPed* me, int currentTargetHandle, int weapClass, uint32_
             HandleWitnesses(me, ped, now);
         }
 
+        // Keep hostile fighters from freezing in GTA SA's built-in raised-hands reaction when aimed at.
+        if (tp.state == PedDisposition::Hostile && !tp.handsUp) {
+            bool interruptedByAim = FindActiveTask(ped, task::SIMPLE_HANDS_UP) != nullptr ||
+                                    FindActiveTask(ped, task::COMPLEX_REACT_TO_GUN_AIMED_AT) != nullptr;
+            if (interruptedByAim) {
+                EngageHostileFight(handle, meHandle, tp);
+            }
+        }
+
         // Maintain hands-up pose while player keeps aiming an armed weapon at the ped.
         if (tp.handsUp) {
             bool keptAtGunpoint = (handle == currentTargetHandle && weapClass >= 1);
@@ -702,9 +800,46 @@ void UpdateTrackedPeds(CPed* me, int currentTargetHandle, int weapClass, uint32_
     }
 }
 
+// Detect nearby pedestrians who already started fighting CJ (e.g. from bumping/punching/rival gang aggression)
+// BEFORE CJ aims a gun at them, so GTA SA's EVENT_GUN_AIMED_AT never freezes them in a raised-hands pose.
+void ScanActiveFighters(CPed* me, uint32_t now) {
+    if (now - g_lastFighterScanMs < 120) return;
+    g_lastFighterScanMs = now;
+
+    CPoolHeader* pool = PedPool();
+    if (!pool) return;
+    CVector mePos = me->GetPosition();
+
+    for (int i = 0; i < pool->size; ++i) {
+        if (pool->byteMap[i] < 0) continue;
+        CPed* ped = reinterpret_cast<CPed*>(pool->objects + static_cast<uintptr_t>(i) * addr::PedPoolElemSize);
+        if (!IsEligiblePed(me, ped)) continue;
+        int own = GetCoopOwnership(ped);
+        if (own == 2 || own == 3) continue;  // only modify decision maker on locally owned peds
+        if ((ped->GetPosition() - mePos).Length() > 20.0f) continue;
+
+        void* kill = FindActiveTask(ped, task::COMPLEX_KILL_PED_ON_FOOT);
+        if (!kill || Field<CPed*>(kill, 0x10) != me) continue;
+
+        int handle = GetPedRef(ped);
+        if (handle < 0) continue;
+        TrackedPed& tp = g_peds[handle];
+        if (tp.handsUp || tp.state == PedDisposition::HeldUp || tp.state == PedDisposition::Robbed ||
+            tp.state == PedDisposition::Empty) {
+            continue;
+        }
+        tp.state = PedDisposition::Hostile;
+        if (!tp.decisionOverridden) {
+            tp.decisionOverridden = true;
+            ScriptCmd(op::SET_CHAR_DECISION_MAKER).I(handle).I(kEmptyDecisionMaker).Run();
+        }
+    }
+}
+
 void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dist, uint32_t now) {
     PedProfile prof = ProfileForPedType(ped->PedType());
-    bool canRobWeapon = (weapClass >= 2) || (weapClass == 1 && dist <= g_cfg.meleeRange);
+    bool alliedGang = IsAlliedGangPed(ped);
+    bool canRobWeapon = !alliedGang && ((weapClass >= 2) || (weapClass == 1 && dist <= g_cfg.meleeRange));
 
     g_hud.visible = true;
     g_hud.armedMode = canRobWeapon || tp.handsUp;
@@ -744,6 +879,10 @@ void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dis
             break;
         case PedDisposition::Idle:
         default:
+            if (alliedGang) {
+                g_hud.statusBadge = "ALLY";
+                g_hud.statusColor = 0x8ED498;
+            }
             break;
     }
 
@@ -871,6 +1010,7 @@ void TickInteraction() {
         }
     }
 
+    ScanActiveFighters(me, now);
     UpdateTrackedPeds(me, targetHandle, weapClass, now);
 
     // Execute a deferred action once a co-op mirror finishes transferring ownership to this client.

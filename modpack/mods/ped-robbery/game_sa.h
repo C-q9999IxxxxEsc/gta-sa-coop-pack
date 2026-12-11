@@ -200,8 +200,11 @@ struct CEntity {
 
 struct CPed : CEntity {
     uint32_t& PedFlags() { return Field<uint32_t>(this, 0x46C); }
+    void*& Intelligence() { return Field<void*>(this, 0x47C); }
     void*& PlayerData() { return Field<void*>(this, 0x480); }
     uint8_t& CreatedBy() { return Field<uint8_t>(this, 0x484); }
+    uint32_t& AcquaintanceRespect() { return Field<uint32_t>(this, 0x4E0); }
+    uint32_t& AcquaintanceLike() { return Field<uint32_t>(this, 0x4E4); }
     int32_t& PedState() { return Field<int32_t>(this, 0x530); }
     float& Health() { return Field<float>(this, 0x540); }
     int32_t& PedType() { return Field<int32_t>(this, 0x598); }
@@ -325,6 +328,27 @@ inline int SpawnMoneyPickup(const CVector& pos, int amount) {
                                static_cast<uint32_t>(amount), static_cast<uint32_t>(0), 0, static_cast<char*>(nullptr));
 }
 
+// CTaskManager::FindActiveTaskByType: searches active primary chain and secondary tasks.
+inline void* FindActiveTask(CPed* ped, int taskType) {
+    if (!ped) return nullptr;
+    void* intel = ped->Intelligence();
+    return intel ? CallMethod<0x681740, void*>(reinterpret_cast<uint8_t*>(intel) + 4, taskType) : nullptr;
+}
+
+inline void SetPedDefaultDecisionMaker(CPed* ped) {
+    if (ped) CallMethod<0x5E06E0>(ped);  // CPed::SetPedDefaultDecisionMaker
+}
+
+namespace task {
+constexpr int SIMPLE_HANDS_UP = 413;
+constexpr int COMPLEX_REACT_TO_GUN_AIMED_AT = 601;
+constexpr int COMPLEX_KILL_PED_ON_FOOT = 1000;
+constexpr int SIMPLE_FIGHT = 1016;
+constexpr int SIMPLE_USE_GUN = 1017;
+}  // namespace task
+
+constexpr int kEmptyDecisionMaker = 65542;  // SET_CHAR_DECISION_MAKER template "Empty"
+
 // Minimal, self-contained SCM opcode executor (CRunningScript::ProcessOneCommand).
 class ScriptCmd {
 public:
@@ -391,6 +415,7 @@ constexpr uint16_t TASK_LOOK_AT_CHAR = 0x05BF;
 constexpr uint16_t TASK_HANDS_UP = 0x05C4;
 constexpr uint16_t TASK_SMART_FLEE_CHAR = 0x05DD;
 constexpr uint16_t TASK_KILL_CHAR_ON_FOOT = 0x05E2;
+constexpr uint16_t SET_CHAR_DECISION_MAKER = 0x060B;
 constexpr uint16_t TASK_TURN_CHAR_TO_FACE_CHAR = 0x0639;
 constexpr uint16_t CLEAR_CHAR_TASKS = 0x0687;
 }  // namespace op

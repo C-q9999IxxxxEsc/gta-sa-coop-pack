@@ -64,18 +64,42 @@ int main() {
     assert(ClassifyWeapon(25) == 2);  // shotgun
     assert(ClassifyWeapon(31) == 2);  // M4
 
-    // 4. Ped archetype profiles.
+    // 4. Ped archetype profiles & gang alliance rules.
     PedProfile civ = ProfileForPedType(sa::PED_TYPE_CIVMALE);
     PedProfile dealer = ProfileForPedType(sa::PED_TYPE_DEALER);
     PedProfile cop = ProfileForPedType(sa::PED_TYPE_COP);
     PedProfile ballas = ProfileForPedType(sa::PED_TYPE_GANG1);
+    PedProfile aztecas = ProfileForPedType(sa::PED_TYPE_GANG8);
     assert(std::string(civ.title) == "STRANGER");
     assert(dealer.maxCash > civ.maxCash);
     assert(cop.isCop == true);
     assert(cop.complyGunPct < civ.complyGunPct);
     assert(std::string(ballas.title) == "BALLAS");
+    assert(std::string(aztecas.title) == "AZTECAS");
 
-    // 5. Aim-cone candidate scoring.
+    // Own gang (Grove Street) is always allied; Aztecas become allied after the Lowrider mission.
+    assert(IsAlliedGangType(sa::PED_TYPE_GANG2, false) == true);
+    assert(IsAlliedGangType(sa::PED_TYPE_GANG2, true) == true);
+    assert(IsAlliedGangType(sa::PED_TYPE_GANG8, false) == false);
+    assert(IsAlliedGangType(sa::PED_TYPE_GANG8, true) == true);
+    assert(IsAlliedGangType(sa::PED_TYPE_GANG1, true) == false);
+    assert(IsAlliedGangType(sa::PED_TYPE_GANG3, true) == false);
+    assert(IsAlliedGangType(sa::PED_TYPE_CIVMALE, true) == false);
+
+    // 5. main.scm ScriptSpace scan for $flag_sweet_mission_counter before PRINT_BIG 'SWEET_6'.
+    uint8_t fakeScm[256] = {};
+    // Offset 0x0040 = 64 holds the variable; bytecode at index 100 checks == 6 then prints 'SWEET_6'.
+    fakeScm[100] = 0x38; fakeScm[101] = 0x00; fakeScm[102] = 0x02;
+    fakeScm[103] = 0x40; fakeScm[104] = 0x00;  // global var byte offset 0x0040
+    fakeScm[105] = 0x04; fakeScm[106] = 6;     // int8 literal 6
+    fakeScm[120] = 0xBA; fakeScm[121] = 0x00; fakeScm[122] = 0x09;
+    fakeScm[123] = 'S'; fakeScm[124] = 'W'; fakeScm[125] = 'E'; fakeScm[126] = 'E';
+    fakeScm[127] = 'T'; fakeScm[128] = '_'; fakeScm[129] = '6'; fakeScm[130] = 0;
+    assert(FindSweetMissionCounterOffset(fakeScm, sizeof(fakeScm)) == 0x0040);
+    uint8_t emptyScm[64] = {};
+    assert(FindSweetMissionCounterOffset(emptyScm, sizeof(emptyScm)) == -1);
+
+    // 6. Aim-cone candidate scoring.
     assert(ScoreTargetCandidate(5.0f, 15.0f, 12.0f, 0.99f) < 0.0f);  // out of range
     assert(ScoreTargetCandidate(5.0f, 5.0f, 12.0f, 0.80f) < 0.0f);   // outside aim cone
     float deadCenter = ScoreTargetCandidate(5.0f, 5.0f, 12.0f, 0.999f);

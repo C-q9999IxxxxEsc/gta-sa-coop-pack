@@ -11,21 +11,20 @@ A multiplayer modpack for **classic GTA San Andreas (Windows)**, built on [SA:CO
 ## Install & Play
 
 1. Download `GTA-SA-Coop-Pack-<version>.zip` from **Releases** (not GitHub's "Source code" ZIP) and extract it.
-2. Close GTA San Andreas if it is running, double-click **`Setup.cmd`**, and select your GTA San Andreas folder.
-   - Setup verifies your `gta_sa.exe` and the pack payload, backs up any replaced files, and installs the modpack.
+2. Close GTA San Andreas if it is running, double-click **`Setup.cmd`**, select your GTA San Andreas folder, and pick which optional mods to install.
+   - Setup verifies your `gta_sa.exe` and the pack payload, backs up any replaced files, and installs the chosen mods.
 3. Run **`Play-Modpack.cmd`** in your game folder to start the game.
 4. Press **F9** in-game to host or join a co-op session.
 
 See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and extra options (such as `-CheckOnly` dry-run verification).
 
-## Uninstall & Update
+## Configure Mods, Update & Uninstall
 
-1. Close GTA San Andreas and double-click **`Uninstall.cmd`** from the extracted release folder.
-2. Select the same GTA San Andreas folder.
+1. **Toggle optional mods or update in place:** Close GTA San Andreas and re-run **`Setup.cmd`** against the same game folder. Unchecked optional mods are removed cleanly and newer releases update in place while preserving your configs and original backups.
+2. **Full uninstall:** Close GTA San Andreas and double-click **`Uninstall.cmd`** from the extracted release folder, then select the same GTA San Andreas folder.
    - Removes files added by the pack and restores the original backed-up files.
    - Any pack files you modified after installation are preserved under `<game>\.gta-sa-coop-pack\transactions\<id>\modified\`.
    - Saves, server progress, and player profiles are not touched.
-3. To update to a newer release, run **`Uninstall.cmd`** first, then run **`Setup.cmd`** from the new release.
 
 ## Included
 
@@ -44,11 +43,13 @@ python -m unittest discover -s modpack/tests -v
 python tools/modpack.py build --dependencies path\to\modpack-dependencies.zip
 ```
 
-For fast local mod iteration (live hot-reloading of `PedRobbery.asi`, future custom ASI mods and INI configs without restarting GTA SA):
+For fast local iteration directly from git (incremental compile + sync of chosen mods without building ZIPs):
 
 ```powershell
-python tools/dev.py setup --game "C:\Games\GTA San Andreas"
-python tools/dev.py watch
+python tools/modpack.py mods
+python tools/modpack.py sync --game "C:\Games\GTA San Andreas" --disable clothing
+python tools/modpack.py new-mod my-mod --with-ini
+python tools/modpack.py add-mod path\to\DownloadedMod.zip --id my-third-party-mod
 ```
 
 See [modpack/README.md](modpack/README.md) for maintainer and release instructions.

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "shopping-compat",
+  "name": "ShoppingDat Compatibility Loader",
+  "description": "Safely loads ShoppingDatLimitAdjusterSA.dll on GTA SA 1.0 US for Authentic Clothing Pack V2.",
+  "category": "compat",
+  "required": false,
+  "defaultEnabled": true,
+  "dependsOn": ["shopping"],
+  "release": true,
+  "build": {
+    "target": "shopping",
+    "kind": "dll",
+    "out": "ShoppingDatCompatibility.asi",
+    "sources": ["shopping-compat.cpp"],
+    "includes": [],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32"],
+    "hotReload": false
+  },
+  "install": [
+    {
+      "from": "build:ShoppingDatCompatibility.asi",
+      "to": "scripts/ShoppingDatCompatibility.asi"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "dev-hot-reload",
+  "name": "Dev Hot-Reload Host",
+  "description": "Dev-only ASI host (DevHotReload.asi) that shadow-copies and live-reloads custom ASI mods and INI configs inside GTA SA.",
+  "category": "dev",
+  "required": false,
+  "defaultEnabled": false,
+  "dependsOn": [],
+  "release": false,
+  "build": {
+    "target": "hot_reload",
+    "kind": "dll",
+    "out": "DevHotReload.asi",
+    "sources": ["*.cpp"],
+    "includes": ["."],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32"],
+    "hotReload": false
+  },
+  "install": [
+    {
+      "from": "build:DevHotReload.asi",
+      "to": "scripts/DevHotReload.asi"
+    }
+  ]
+}

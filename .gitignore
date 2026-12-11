@@ -14,3 +14,4 @@ __pycache__/
 /.modpack-cache/
 /.modpack-test/
 /.modpack-dev.json
+/.dev-config.json

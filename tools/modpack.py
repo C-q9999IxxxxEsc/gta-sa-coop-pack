@@ -793,6 +793,87 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {{
 }}
 """
 
+STARTER_HOT_RELOAD_CPP = """// {name} ({mod_id})
+// Auto-discovered by tools/build.py, tools/modpack.py, and tools/dev.py via mod.json.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <cstdint>
+
+#include "hot_reload_api.h"
+
+namespace {{
+
+bool g_hosted = false;
+
+void OnInit() {{
+    // TODO: initialize {name}
+}}
+
+void OnTick() {{
+    // TODO: per-frame logic (Idle -> CGame::Process)
+}}
+
+void OnRenderHud() {{
+    // TODO: 2D HUD rendering (Idle -> DebugDisplayTextBuffer)
+}}
+
+void OnShutdown() {{
+    // TODO: clean up before hot-reload unload
+}}
+
+}}  // namespace
+
+extern "C" {{
+
+__declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() {{
+    return hotreload::kApiVersion;
+}}
+
+__declspec(dllexport) bool __cdecl HotReloadInit(const hotreload::HotReloadContext* ctx) {{
+    if (!ctx || ctx->apiVersion != hotreload::kApiVersion) return false;
+    g_hosted = true;
+    OnInit();
+    if (ctx->logFn) ctx->logFn("{pascal}", "Initialized via DevHotReload");
+    return true;
+}}
+
+__declspec(dllexport) void __cdecl HotReloadOnConfigChanged(const hotreload::HotReloadContext* ctx) {{
+    if (ctx && ctx->logFn) ctx->logFn("{pascal}", "Config changed");
+}}
+
+__declspec(dllexport) void __cdecl HotReloadTick() {{
+    if (g_hosted) OnTick();
+}}
+
+__declspec(dllexport) void __cdecl HotReloadRenderHud() {{
+    if (g_hosted) OnRenderHud();
+}}
+
+__declspec(dllexport) void __cdecl HotReloadShutdown() {{
+    if (g_hosted) {{
+        OnShutdown();
+        g_hosted = false;
+    }}
+}}
+
+}}  // extern "C"
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) {{
+        DisableThreadLibraryCalls(module);
+        if (!hotreload::IsBeingLoadedByHost() && !hotreload::IsDeferredToHost(module)) {{
+            // Standalone release mode (loaded directly by vorbisFile.dll).
+            OnInit();
+        }}
+    }}
+    return TRUE;
+}}
+"""
+
 STARTER_INI = """; {name} configuration
 [General]
 Enabled=1
@@ -845,20 +926,24 @@ def scaffold_new_mod(
         asi_name = f"{pascal}.asi"
         install_dir = (dest or "scripts").strip("/")
         install_to = mod_registry.safe_rel_posix(f"{install_dir}/{asi_name}" if install_dir != "." else asi_name)
+        includes = ["."]
+        if hot_reload:
+            includes.append("repo:modpack/hot-reload")
         manifest["build"] = {
             "target": target_name,
             "kind": "dll",
             "out": asi_name,
             "sources": ["*.cpp"],
-            "includes": ["."],
+            "includes": includes,
             "defines": [],
             "cflags": ["-Werror"],
             "libs": ["-lkernel32", "-luser32"],
             "hotReload": bool(hot_reload),
         }
         manifest["install"] = [{"from": f"build:{asi_name}", "to": install_to}]
+        template = STARTER_HOT_RELOAD_CPP if hot_reload else STARTER_CPP
         (mod_dir / f"{target_name}.cpp").write_text(
-            STARTER_CPP.format(name=display_name, mod_id=mod_id), encoding="utf-8"
+            template.format(name=display_name, mod_id=mod_id, pascal=pascal), encoding="utf-8"
         )
         if with_ini:
             ini_name = f"{pascal}.ini"
@@ -885,6 +970,8 @@ def scaffold_new_mod(
     print("Next steps:")
     print(f"  1. Edit files under {mod_dir.relative_to(ROOT).as_posix()}/")
     print(f"  2. Sync to your game: python tools/modpack.py sync --enable {mod_id}")
+    if kind == "source" and hot_reload:
+        print(f"  3. Live hot-reload:   python tools/dev.py watch --target {target_name}")
     return mod_dir
 
 

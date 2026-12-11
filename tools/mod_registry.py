@@ -368,11 +368,17 @@ def hot_reload_mods(root: Path = ROOT) -> list[dict]:
                 ini_src = str(_resolve_source_ref(cfg["from"], mod_dir, root).relative_to(root)).replace("\\", "/")
                 ini_dst = cfg["to"]
                 break
+        install_to = f"scripts/{b['out']}"
+        for entry in mod.get("install", []):
+            if entry["from"] == f"build:{b['out']}":
+                install_to = entry["to"]
+                break
         result.append({
             "id": mod["id"],
             "target": b["target"],
             "bin": b["out"],
             "pdb": Path(b["out"]).with_suffix(".pdb").name,
+            "install_to": install_to,
             "watch_dirs": [rel_dir],
             "watch_exts": {".cpp", ".h", ".hpp", ".c"},
             "ini_src": ini_src,

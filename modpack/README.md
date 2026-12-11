@@ -7,7 +7,9 @@ src/                         Modified SA:COOP client, server and ASI loader
 tools/mod_registry.py        Declarative mod catalog, dependency resolver, and auto-discovery
 tools/build.py               Compiler driver; auto-discovers C++ mod targets from mod.json
 tools/modpack.py             Mod CLI (mods, sync, new-mod, add-mod, remove-mod) & release builder
+tools/dev.py                 Dev watcher & hot-reload CLI (auto-discovers build.hotReload=true mods)
 modpack/mods/                Custom repo-tracked mods (each folder has its own mod.json)
+modpack/hot-reload/          Dev-only DevHotReload.asi host & C ABI (release=false in mod.json)
 modpack/shopping-compat/     Shopping compatibility shim (registered via mod.json)
 modpack/config/              Non-personal defaults
 modpack/installer/           Setup (with mod picker & in-place updates), uninstall, play scripts
@@ -50,7 +52,7 @@ bit-for-bit identical across different toolchain/platform versions.
 ## Fast dev iteration & mod management
 
 Every mod is declared in a single place:
-- **Custom repo mods** live under `modpack/mods/<id>/mod.json` (or `modpack/<dir>/mod.json`). `tools/build.py` and `tools/modpack.py` auto-discover them with no manual script edits.
+- **Custom repo mods** live under `modpack/mods/<id>/mod.json` (or `modpack/<dir>/mod.json`). `tools/build.py`, `tools/modpack.py`, and `tools/dev.py` auto-discover them with no manual script edits.
 - **Third-party pinned mods** live in `modpack/dependencies.json` + `modpack/dependencies.lock.json`.
 
 Common commands:
@@ -66,8 +68,8 @@ python tools/modpack.py sync --enable clothing --restart   # rebuilds, syncs, an
 python tools/modpack.py sync --profile minimal             # core SA:COOP only
 python tools/modpack.py status                             # inspect enabled/disabled mods
 
-# Scaffold a new custom C++ ASI mod (or --kind files for Mod Loader/config packs)
-python tools/modpack.py new-mod my-feature --name "My Feature" --with-ini
+# Scaffold a new custom C++ ASI mod (add --hot-reload for live in-game hot-reloading)
+python tools/modpack.py new-mod my-feature --name "My Feature" --with-ini --hot-reload
 
 # Import a downloaded third-party mod (.zip, folder, or single .asi) into pinned dependencies
 python tools/modpack.py add-mod path\to\CoolMod.zip --id cool-mod --dest "modloader/Cool Mod"
@@ -77,6 +79,32 @@ python tools/modpack.py remove-mod cool-mod
 ```
 
 Secondary git worktrees automatically reuse the main worktree's `toolchain/llvm-mingw` and read-only `.modpack-cache` when local copies are absent.
+
+## Dev hot-reloading (custom ASI mods & INI configs)
+
+Iterate on any custom ASI mod declaring `"hotReload": true` in its `mod.json` (and its INI configs) while GTA San Andreas stays open:
+
+```powershell
+# 1. One-time setup: installs dev-only DevHotReload.asi (shares --game in .modpack-dev.json)
+python tools/dev.py setup --game "C:\Games\GTA San Andreas"
+
+# 2. Launch GTA SA once, then start the live watcher
+python tools/dev.py watch
+
+# Useful shortcuts:
+python tools/dev.py watch --target my-feature --debug   # watch one mod (-O0 faster builds)
+python tools/dev.py deploy --target client --restart    # rebuild coop.asi, restart GTA SA, and apply
+python tools/dev.py status                              # inspect registry & deployed hot-reload mods + log tail
+python tools/dev.py teardown                            # remove DevHotReload.asi and restore static layout
+```
+
+How it works:
+- `tools/dev.py` reads hot-reloadable mods automatically from `tools/mod_registry.py` (`mod_registry.hot_reload_mods()`) and watches `mod.json` files live—no manual registration required.
+- `DevHotReload.asi` (`modpack/hot-reload/mod.json`, `"release": false`) installs the GTA SA frame/HUD hooks once and shadow-copies DLLs from `scripts/hotreload/` into `scripts/hotreload/.shadow/`, so source binaries on disk are never locked.
+- Saving a C++ file triggers an incremental build + atomic deploy -> GTA SA reloads the mod live on the next frame with a top-center HUD banner (`RELOADED MyFeature (#2)`).
+- Saving a mod's `.ini` config reloads config live without unloading the DLL.
+- Press **`Ctrl+F10`** in-game anytime to force-reload all mods and reset their state.
+- `DevHotReload.asi` is strictly dev-only (`"release": false`, `"defaultEnabled": false`) and is never packaged into player release ZIPs.
 
 ## First push and publication
 

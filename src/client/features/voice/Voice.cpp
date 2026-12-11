@@ -30,6 +30,7 @@
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
+#include "shared/lib/audio/AudioProbe.h"
 #include "shared/lib/core/Core.h"
 #include "shared/ui/chat/Chat.h"
 #include "shared/ui/renderer/Renderer.h"
@@ -180,37 +181,13 @@ private:
         if (m_threadStarted) return;
         m_threadStarted = true;
         std::thread([this] {
-            m_audioOk = ProbeAudio() ? 1 : -1;
+            m_audioOk = audio::ProbeWinMM() ? 1 : -1;
             while (m_audioOk > 0) {
                 Sleep(5);
                 CaptureWork();
                 PlaybackWork();
             }
         }).detach();
-    }
-
-    // The first WinMM call loads Windows' audio drivers into the game (winmmbase.dll, wdmaud.drv): on some machines they
-    // crash there, and the game went down the moment its player joined (#80, 0.2.7 the same). coop-server.exe makes the
-    // same calls first in a process of its own: its crash keeps the voice off here. A check that cannot run or hangs
-    // changes nothing (a hang would stall this thread only).
-    static bool ProbeAudio() {
-        std::wstring exe = Cfg().coopDir + L"coop-server.exe";
-        std::wstring cmd = L"\"" + exe + L"\" --probe-audio";
-        STARTUPINFOW si{};
-        si.cb = sizeof si;
-        PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-            LOGW("Voice: the sound check did not start (error %lu)", GetLastError());
-            return true;
-        }
-        DWORD wait = WaitForSingleObject(pi.hProcess, 8000), code = 0;
-        if (wait == WAIT_TIMEOUT) TerminateProcess(pi.hProcess, 0);
-        else GetExitCodeProcess(pi.hProcess, &code);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        if (code < 0xC0000000) return true;
-        LOGW("Voice: Windows' sound drivers crashed in the sound check (%08lX): the voice chat stays off", code);
-        return false;
     }
 
     // ---- the audio thread

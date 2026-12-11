@@ -284,6 +284,9 @@ enum MsgId : uint8_t {
                               // 28.11) gets off the bike as before: no new protocol version
 
     G_VOICE = 200,            // unreliable: voice frame
+    G_RADIO_AUDIO = 201,      // unreliable (CH_VOICE): live car radio audio (RadioStream.cpp): u8 recipientMask,
+                              // u16 vehicle netId, i8 station, u16 seq, u8 fmt (0: 16 kHz mono, 1: 24 kHz stereo),
+                              // bytes QOA frame
     G_LAST = 255,
 };
 

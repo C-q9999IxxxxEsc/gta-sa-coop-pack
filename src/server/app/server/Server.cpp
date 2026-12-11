@@ -804,9 +804,11 @@ void Server::Relay(Player& from, uint8_t channel, const uint8_t* data, size_t si
     pkt->data[0] = data[0];
     pkt->data[1] = from.id;
     memcpy(pkt->data + 2, data + 1, size - 1);
+    uint8_t radioMask = (data[0] == G_RADIO_AUDIO && size >= 2) ? data[1] : 0xFF;
     bool sent = false;
     for (auto& o : m_players) {
         if (!o.joined || &o == &from) continue;
+        if (data[0] == G_RADIO_AUDIO && (o.status != STATUS_INGAME || !(radioMask & (1u << o.id)))) continue;
         // states for a player still loading or in the menu piled up there and came stale all at once (voice goes on:
         // players talk while one of them loads)
         if (channel == CH_STATE && o.status != STATUS_INGAME) continue;

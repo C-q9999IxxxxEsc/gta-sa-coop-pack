@@ -4,9 +4,9 @@
 // random point of a random track, and could retune it. The driver's game sends its radio while players ride with it:
 // the station, the tracks queued on it and where the playing one is. The passenger's game tunes in to the same station,
 // puts the same tracks in the queue and starts the playing one at the driver's point. Only the driver retunes (the
-// user's choice): a passenger's radio buttons do nothing while the driver is a remote player. The User Track Player
-// plays files of the player's own computer: a passenger's plays its own tracks (no files go over the network), and the
-// chat says so.
+// user's choice): a passenger's radio buttons do nothing while the driver is a remote player. User Track Player audio
+// (and exterior proximity radio for any station) streams live compressed PCM from the driver's CAEStreamingChannel
+// (RadioStream.cpp), falling back to each player's own User Tracks when streaming is disabled or unsupported.
 #include <algorithm>
 #include <cstdlib>
 #include <map>
@@ -17,6 +17,7 @@
 #include "common/lib/util/Util.h"
 #include "entities/player/Players.h"
 #include "entities/vehicle/Vehicles.h"
+#include "features/radio/RadioStream.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
@@ -127,9 +128,45 @@ void DriverUpdate() {
     CVehicle* v = me ? me->VehicleIfIn() : nullptr;
     NetVehicle* nv = v && v->Driver() == me && CarRadio() ? Vehicles::Instance().Find(v) : nullptr;
     std::vector<uint8_t> riders;
-    if (nv)
-        for (auto& [id, rp] : Players::Instance().All())
-            if (rp.ped && rp.ped->VehicleIfIn() == v) riders.push_back(id);
+    uint8_t nearbyMask = 0;
+    if (nv) {
+        CVector myPos = v->GetPosition();
+        int myArea = me->AreaCode();
+        float proxCutoff = Cfg().radioProximityRange + 5.0f;  // hysteresis so the stream warms up before entering range
+        for (auto& [id, rp] : Players::Instance().All()) {
+            if (rp.ped && rp.ped->VehicleIfIn() == v) {
+                riders.push_back(id);
+            } else if (Cfg().radioProximity && rp.hasState && rp.state.area == myArea &&
+                       (rp.state.pos - myPos).Length() <= proxCutoff) {
+                if (id < 8) nearbyMask |= (uint8_t)(1u << id);
+            }
+        }
+    }
+
+    // Live audio streaming: 24 kHz stereo for passengers on User Track Player; 16 kHz mono for exterior proximity listeners.
+    radio_stream::CaptureMode capMode = radio_stream::CAPTURE_OFF;
+    uint8_t streamMask = 0;
+    int8_t activeStation = Active<int8_t>(kStation);
+    bool audioPlaying = nv && Cfg().radioStream && activeStation > 0 && activeStation < RADIO_OFF &&
+                        Field<int32_t>(Radio(), kMode) == MODE_PLAYING && Ref<uint8_t>(0xB5F851) == 0;
+    if (audioPlaying) {
+        if (activeStation == RADIO_USER_TRACKS) {
+            for (uint8_t id : riders)
+                if (id < 8) streamMask |= (uint8_t)(1u << id);
+            bool hasRider = streamMask != 0;
+            streamMask |= nearbyMask;
+            if (hasRider)
+                capMode = radio_stream::CAPTURE_STEREO_24K;
+            else if (streamMask)
+                capMode = radio_stream::CAPTURE_MONO_16K;
+        } else if (nearbyMask) {
+            // Standard stations sync to passengers natively via G_RADIO; stream mono only to exterior listeners.
+            streamMask = nearbyMask;
+            capMode = radio_stream::CAPTURE_MONO_16K;
+        }
+    }
+    radio_stream::SetCaptureTarget(capMode, streamMask, nv ? nv->netId : 0, activeStation);
+
     if (riders.empty()) {
         g_sentTo.clear();
         return;
@@ -226,8 +263,11 @@ void Tune(int8_t station, const RadioState* s) {
     g_unproven = true;
 }
 
-bool g_toldUserTracks = false;  // the chat said the driver's User Track Player is not heard here
-bool g_toldButtons = false;     // the chat said only the driver retunes
+bool g_toldUserTracks = false;     // the chat said the driver's User Track Player is not heard here
+bool g_toldButtons = false;        // the chat said only the driver retunes
+bool g_streamingUserTracks = false;  // passenger is hearing the driver's streamed User Track Player
+bool g_shownStreamHud = false;
+uint64_t g_userTracksStartMs = 0;  // grace window before falling back to local User Tracks (older driver / streaming off)
 
 // The game remembers the station of the car its player gets out of (CAERadioTrackManager::StopRadio: the station, the time
 // and the game's clock) and tunes the next car it gets into within a minute to it (StartRadio, the menu's radio auto-tune).
@@ -285,18 +325,44 @@ void PassengerUpdate() {
     NetVehicle* nv = rp ? Vehicles::Instance().Find(rp->ped->VehicleIfIn()) : nullptr;
     if (it == g_drivers.end() || !nv || it->second.veh != nv->netId || NowMs() - it->second.recvMs > kStaleMs) {
         g_toldUserTracks = false;
+        g_streamingUserTracks = false;
+        g_shownStreamHud = false;
+        g_userTracksStartMs = 0;
         return;
     }
     RadioState& s = it->second;
     if (s.station != RADIO_USER_TRACKS) {
         g_toldUserTracks = false;
-    } else if (!g_toldUserTracks) {
-        g_toldUserTracks = true;
-        ui::TheChat().AddSystem(Ref<uint16_t>(kUserTracksCount)
-                                    ? TR("Водитель слушает свою музыку, а у вас играет ваша.",
-                                         "The driver listens to their own music, and yours plays for you.")
-                                    : TR("Водитель слушает свою музыку. Своей музыки у вас нет, и радио выключено.",
-                                         "The driver listens to their own music. You have none of your own, so the radio is off."));
+        g_streamingUserTracks = false;
+        g_shownStreamHud = false;
+        g_userTracksStartMs = 0;
+    } else {
+        if (!g_userTracksStartMs) g_userTracksStartMs = NowMs();
+        bool liveStream = Cfg().radioStream && radio_stream::IsReceivingFrom(rp->id, nv->netId, RADIO_USER_TRACKS);
+        bool grace = Cfg().radioStream && (NowMs() - g_userTracksStartMs < 700);
+        if (liveStream || grace) {
+            g_streamingUserTracks = true;
+            int8_t mine = Requested<int8_t>(kStation);
+            if (!g_shownStreamHud) {
+                g_shownStreamHud = true;
+                if (mine != RADIO_OFF) FrontendSound(AE_FRONTEND_RADIO_RETUNE_START);
+                Field<uint32_t>(Radio(), 0x54) = TimeMs() + 2500;  // show "USER TRACK PLAYER" on HUD
+            }
+            if (mine != RADIO_OFF && !(g_pending && mine == RADIO_OFF)) {
+                LOGI("Radio: player %d's User Track Player streamed here (local radio muted)", rp->id);
+                Tune(RADIO_OFF, nullptr);
+            }
+            return;
+        }
+        g_streamingUserTracks = false;
+        if (!g_toldUserTracks) {
+            g_toldUserTracks = true;
+            ui::TheChat().AddSystem(Ref<uint16_t>(kUserTracksCount)
+                                        ? TR("Водитель слушает свою музыку, а у вас играет ваша.",
+                                             "The driver listens to their own music, and yours plays for you.")
+                                        : TR("Водитель слушает свою музыку. Своей музыки у вас нет, и радио выключено.",
+                                             "The driver listens to their own music. You have none of your own, so the radio is off."));
+        }
     }
     int8_t want = s.station;
     if (want == RADIO_USER_TRACKS && !Ref<uint16_t>(kUserTracksCount)) want = RADIO_OFF;  // no tracks of our own
@@ -418,11 +484,22 @@ void __fastcall HookPlayTrack(void* hw, void* edx, uint32_t track, int32_t next,
 // had it. If that was 1, UpdatePlayTime reads one half ahead (3072 ms at 32 kHz) until the buffer's first half is played.
 // Compared in those 3 s a track in step looked 3 s off and was restarted for nothing, and a driver who had just got in sent a
 // point 3 s ahead (05.11: 7 of 12 rides ended "kept missing" by 2.9-3.1 s).
+// CAERadioTrackManager::DisplayRadioStationName -> GetRadioStationName (0x4E9EF3): while the passenger hears the
+// driver's streamed User Track Player, the local radio stays RADIO_OFF so it does not overlap, yet the HUD still names
+// User Track Player.
+using StationNameFn = const char*(__fastcall*)(void*, void*, int8_t);
+StationNameFn g_origStationName = nullptr;
+const char* __fastcall HookDisplayStationName(void* radio, void* edx, int8_t id) {
+    if (g_streamingUserTracks && id == RADIO_OFF) id = RADIO_USER_TRACKS;
+    return g_origStationName(radio, edx, id);
+}
+
 using PrepareStreamFn = int(__fastcall*)(void*, void*, void*, int32_t, int32_t);
 PrepareStreamFn g_origPrepareStream = nullptr;
 int __fastcall HookPrepareStream(void* channel, void* edx, void* decoder, int32_t flags, int32_t bytes) {
     int r = g_origPrepareStream(channel, edx, decoder, flags, bytes);
     Field<uint8_t>(channel, 0x67) = Field<uint8_t>(channel, 0x66);  // m_lastWrittenSlot, the half the cursor is in
+    radio_stream::OnPrepareStreamAfter(channel, r);
     return r;
 }
 
@@ -435,17 +512,26 @@ public:
         mem::RedirectCallFn(0x4EB9F4, &HookCheckForStationRetune, &g_origRetune);  // CAERadioTrackManager::Service
         mem::RedirectCallFn(0x4EB9FD, &HookCheckForStationRetuneDuringPause, &g_origRetunePaused);
         mem::RedirectCallFn(0x4EBB11, &HookPlayTrack, &g_origPlayTrack);
+        mem::RedirectCallFn(0x4E9EF3, &HookDisplayStationName, &g_origStationName);  // DisplayRadioStationName
         Net().SetHandler(proto::G_RADIO, [](uint8_t from, Reader& r) { Handle(from, r); });
+        radio_stream::InstallHooks();
     }
     void OnSessionStart() override { Reset(); }
     void OnSessionEnd() override { Reset(); }
     void OnGameShutdown() override { Reset(); }
-    void OnPeerLeave(uint8_t id) override { g_drivers.erase(id); }
+    void OnPeerLeave(uint8_t id) override {
+        g_drivers.erase(id);
+        radio_stream::OnPeerLeave(id);
+    }
 
     void OnPostProcess() override {
-        if (!Net().Online() || !core::IsPlayerReady()) return;
+        if (!Net().Online() || !core::IsPlayerReady()) {
+            radio_stream::SetCaptureTarget(radio_stream::CAPTURE_OFF, 0, 0, RADIO_OFF);
+            return;
+        }
         DriverUpdate();
         PassengerUpdate();
+        radio_stream::Update();
     }
 
 private:
@@ -457,7 +543,10 @@ private:
         g_playTrackMs = 0;
         g_fixedTrack = -1;
         g_toldUserTracks = g_toldButtons = false;
+        g_streamingUserTracks = g_shownStreamHud = false;
+        g_userTracksStartMs = 0;
         g_rideCar = nullptr;
+        radio_stream::Reset();
     }
 };
 

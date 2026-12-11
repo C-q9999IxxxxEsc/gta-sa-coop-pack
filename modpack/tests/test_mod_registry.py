@@ -42,6 +42,14 @@ class ModRegistryTests(unittest.TestCase):
         self.assertEqual(targets["shopping"]["out"], "ShoppingDatCompatibility.asi")
         self.assertEqual(targets["shopping"]["sources"], ["modpack/shopping-compat/shopping-compat.cpp"])
 
+        self.assertIn("ped-robbery", reg)
+        self.assertEqual(reg["ped-robbery"]["kind"], "source")
+        self.assertTrue(reg["ped-robbery"]["defaultEnabled"])
+        self.assertIn("ped_robbery", targets)
+        self.assertEqual(targets["ped_robbery"]["out"], "PedRobbery.asi")
+        hr_ids = {m["id"] for m in registry_mod.hot_reload_mods(ROOT)}
+        self.assertIn("ped-robbery", hr_ids)
+
     def test_resolve_selection_dependencies_and_profiles(self):
         reg = registry_mod.load_registry(ROOT)
 

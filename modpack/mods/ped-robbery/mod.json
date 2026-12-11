@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "ped-robbery",
+  "name": "Pedestrian Robbery & Talk",
+  "description": "RDR2-style aim-at-pedestrian hold-ups, greet/antagonize/defuse prompts, witness reactions, and customizable bottom-right HUD.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": true,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "ped_robbery",
+    "kind": "dll",
+    "out": "PedRobbery.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:modpack/hot-reload"],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32"],
+    "hotReload": true
+  },
+  "install": [
+    {
+      "from": "build:PedRobbery.asi",
+      "to": "scripts/PedRobbery.asi"
+    }
+  ],
+  "configs": [
+    {
+      "from": "PedRobbery.ini",
+      "to": "scripts/PedRobbery.ini",
+      "preserveExisting": true
+    }
+  ]
+}

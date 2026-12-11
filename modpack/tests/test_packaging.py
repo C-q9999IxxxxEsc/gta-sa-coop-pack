@@ -42,6 +42,15 @@ class PackagingTests(unittest.TestCase):
         self.assertFalse(cfg.has_option("game", "width"))
         self.assertFalse(cfg.has_option("game", "height"))
 
+    def test_default_ped_robbery_ini_is_valid(self):
+        cfg = configparser.ConfigParser()
+        cfg.read(ROOT / "modpack/mods/ped-robbery/PedRobbery.ini", encoding="utf-8")
+        self.assertEqual(cfg.get("General", "Enabled"), "1")
+        self.assertEqual(cfg.get("Keys", "RobKey"), "R")
+        self.assertEqual(cfg.get("Keys", "GreetKey"), "Y")
+        self.assertEqual(cfg.get("Keys", "AntagonizeKey"), "N")
+        self.assertEqual(cfg.get("Keys", "DefuseKey"), "X")
+
 
 if __name__ == "__main__":
     unittest.main()

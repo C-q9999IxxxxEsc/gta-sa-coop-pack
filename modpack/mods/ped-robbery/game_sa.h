@@ -202,7 +202,11 @@ struct CPhysical : CEntity {
     CVector& MoveSpeed() { return Field<CVector>(this, 0x44); }
 };
 
-struct CVehicle : CPhysical {};
+struct CPed;
+
+struct CVehicle : CPhysical {
+    CPed*& Driver() { return Field<CPed*>(this, 0x460); }
+};
 
 struct CPed : CPhysical {
     uint32_t& PedFlags() { return Field<uint32_t>(this, 0x46C); }

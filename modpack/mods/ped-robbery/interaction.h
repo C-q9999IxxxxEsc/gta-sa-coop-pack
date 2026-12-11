@@ -78,7 +78,7 @@ bool IsGangPedType(int32_t pedType);
 bool IsAlliedGangType(int32_t pedType, bool lowriderCompleted);
 
 // Pure helper: returns the archetype-specific contextual Talk prompt label for a non-gang ped.
-const char* TalkOptionLabel(int32_t pedType, PedDisposition state, bool alreadyAsked);
+const char* TalkOptionLabel(int32_t pedType, PedDisposition state, bool alreadyAsked, bool targetInVehicle = false);
 
 // Pure helper: scans main.scm ScriptSpace bytecode for $flag_sweet_mission_counter (before PRINT_BIG 'SWEET_6').
 // Returns the byte offset in ScriptSpace, or -1 if not found.
@@ -93,7 +93,10 @@ float ScoreTargetCandidate(float camToPedDist, float playerToPedDist, float maxR
 // Pure helper: returns true if vehicle speed allows talking to nearby pedestrians.
 bool CanTalkFromVehicle(float speedMetersPerSec, float maxSpeedMps);
 
-// Pure helper: scores a nearby on-foot ped for in-car talking (lower is better; <0 means out of range).
+// Pure helper: returns true if a seated ped is a driver moving slowly enough to talk to.
+bool CanTalkToDriver(bool targetInVehicle, bool isDriver, float targetVehSpeedMps, float maxSpeedMps);
+
+// Pure helper: scores a nearby ped/driver for in-car talking (lower is better; <0 means out of range).
 float ScoreInCarCandidate(float playerToPedDist, float maxRange, float forwardDot);
 
 // Initializes the interaction subsystem with the loaded configuration.

@@ -107,6 +107,13 @@ int main() {
     assert(std::string(TalkOptionLabel(sa::PED_TYPE_COP, PedDisposition::Friendly, false)) == "Ask Officer");
     assert(std::string(TalkOptionLabel(sa::PED_TYPE_DEALER, PedDisposition::Friendly, false)) == "Ask About Product");
 
+    // Driver-specific talk labels.
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_CIVMALE, PedDisposition::Idle, false, true)) == "Ask Traffic");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_CIVMALE, PedDisposition::Friendly, false, true)) == "Ask About Ride");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_CIVMALE, PedDisposition::Friendly, true, true)) == "Small Talk");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_CIVMALE, PedDisposition::Agitated, false, true)) == "Keep Driving");
+    assert(std::string(TalkOptionLabel(sa::PED_TYPE_COP, PedDisposition::Friendly, false, true)) == "Ask Officer");
+
     // 5. main.scm ScriptSpace scan for $flag_sweet_mission_counter before PRINT_BIG 'SWEET_6'.
     uint8_t fakeScm[256] = {};
     // Offset 0x0040 = 64 holds the variable; bytecode at index 100 checks == 6 then prints 'SWEET_6'.
@@ -133,6 +140,12 @@ int main() {
     assert(CanTalkFromVehicle(5.6f, 5.5f) == false);
     assert(CanTalkFromVehicle(0.0f, 0.0f) == false);   // disabled when maxSpeed <= 0
     assert(CanTalkFromVehicle(-1.0f, 5.5f) == false);
+
+    assert(CanTalkToDriver(true, true, 0.0f, 5.5f) == true);
+    assert(CanTalkToDriver(true, true, 4.0f, 5.5f) == true);
+    assert(CanTalkToDriver(true, true, 6.0f, 5.5f) == false);   // driving too fast
+    assert(CanTalkToDriver(true, false, 0.0f, 5.5f) == false);  // passenger, not driver
+    assert(CanTalkToDriver(false, true, 0.0f, 5.5f) == false);  // not in vehicle
 
     assert(ScoreInCarCandidate(0.3f, 8.5f, 1.0f) < 0.0f);   // too close / inside car
     assert(ScoreInCarCandidate(9.0f, 8.5f, 1.0f) < 0.0f);   // out of range

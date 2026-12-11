@@ -54,6 +54,12 @@ struct ClientConfig {
     int micDevice = -1;               // WAVE_MAPPER
     int speakerDevice = -1;
 
+    // [radio]
+    bool radioStream = true;          // stream driver's custom music and receive remote radio audio
+    bool radioProximity = true;       // hear nearby players' car radios from outside their vehicles
+    float radioStreamVolume = 1.0f;   // extra volume scale on top of the game's radio slider
+    float radioProximityRange = 28.0f;  // exterior hearing distance in meters
+
     // [keys]
     int chatKey = 0x54;               // T
     int passengerKey = 0x47;          // G

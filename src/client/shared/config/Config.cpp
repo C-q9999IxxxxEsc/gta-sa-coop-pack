@@ -92,6 +92,10 @@ bool ClientConfig::Load(const std::wstring& coopDirectory) {
     radioProximity = ini.GetBool("radio", "proximity", radioProximity);
     radioStreamVolume = std::clamp(ini.GetFloat("radio", "volume", radioStreamVolume), 0.0f, 2.0f);
     radioProximityRange = std::clamp(ini.GetFloat("radio", "proximity_range", radioProximityRange), 5.0f, 80.0f);
+    radioNpc = ini.GetBool("radio", "npc_radio", radioNpc);
+    radioNpcChance = std::clamp(ini.GetFloat("radio", "npc_chance", radioNpcChance), 0.0f, 1.0f);
+    radioParkedSeconds = std::clamp(ini.GetInt("radio", "parked_seconds", radioParkedSeconds), 0, 300);
+    radioPopup = ini.GetBool("radio", "popup", radioPopup);
 
     chatKey = ini.GetInt("keys", "chat", chatKey);
     passengerKey = ini.GetInt("keys", "enter_as_passenger", passengerKey);

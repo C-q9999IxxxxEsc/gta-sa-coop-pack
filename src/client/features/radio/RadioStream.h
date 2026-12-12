@@ -1,7 +1,9 @@
 #pragma once
 #include <cstdint>
+#include <string>
 
 #include "common/lib/buffer/Buffer.h"
+#include "shared/game/Game.h"
 
 namespace coop::radio_stream {
 
@@ -17,11 +19,31 @@ void OnPrepareStreamAfter(void* channel, int result);
 
 void SetCaptureTarget(CaptureMode mode, uint8_t recipientMask, uint16_t vehNetId, int8_t station);
 void Update();
-void Handle(uint8_t from, Reader& r);
+void HandleAudio(uint8_t from, Reader& r);
+void HandleWorld(uint8_t from, Reader& r);
 void OnPeerLeave(uint8_t id);
 void Reset();
 
+// Called by Radio.cpp when the local driver starts or finishes exiting a car whose radio was playing, so the
+// parked car's radio keeps playing in 3D proximity for Cfg().radioParkedSeconds without a gap during exit.
+void StartParkedCar(game::CVehicle* veh, uint16_t vehNetId, int8_t station, int32_t trackId, int32_t playTimeMs,
+                    const std::wstring& userTrackFile, bool exiting = false);
+// Stops any active lingering/NPC emitter on a vehicle immediately.
+void StopVehicleRadio(game::CVehicle* veh, uint16_t vehNetId, bool broadcastStop);
+// Smoothly hands off a vehicle's exterior NPC/parked emitter to GTA's in-car radio: broadcasts stop to peers right
+// away, keeps local exterior playback alive at open-door level while GTA loads the track, then fades out once
+// FinishHandoffVehicleRadio() is called.
+void BeginHandoffVehicleRadio(game::CVehicle* veh, uint16_t vehNetId, bool broadcastStop);
+void FinishHandoffVehicleRadio(game::CVehicle* veh, uint16_t vehNetId);
+// Queries whether a vehicle currently has an NPC or parked radio playing (used to preserve its station on entry).
+bool QueryVehicleRadio(game::CVehicle* veh, uint16_t vehNetId, int8_t& outStation, int32_t& outTrackId,
+                       int32_t& outOffsetMs, int32_t* outDurationMs = nullptr);
+
 // True if we recently received live audio from this driver for this vehicle and station.
 bool IsReceivingFrom(uint8_t driverId, uint16_t vehNetId, int8_t station);
+
+// Driver User Track title synced over G_RADIO_WORLD op=4 for passenger HUD display.
+void BroadcastUserTrackTitle(uint16_t vehNetId, const std::string& title);
+std::string RemoteUserTrackTitle(uint8_t driverId, uint16_t vehNetId);
 
 }  // namespace coop::radio_stream

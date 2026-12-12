@@ -1,18 +1,17 @@
-// Live car radio audio streaming and 3D proximity playback (G_RADIO_AUDIO).
+// Live car radio audio streaming, 3D proximity playback, NPC car radios, and lingering parked car radios.
 //
-// Capture (driver):
-//   CAEStreamingChannel holds a 0xC0000-byte circular DirectSound buffer (two 0x60000 halves, 16-bit stereo PCM,
-//   sample rate at +0x40). PrepareStream (0x4F23D0) fills the entire buffer via FillBuffer (0x4F1E20); Service
-//   (0x4F2550, called every ~5 ms on CAEStreamThread) refills the half behind the play cursor. Mirroring FillBuffer
-//   into a 0xC0000 shadow ring buffer and reading IDirectSoundBuffer::GetCurrentPosition on CAEStreamThread lets us
-//   capture the exact PCM being heard right now—with zero engine/SFX bleed, no 3-second prefill bursts, and support
-//   for every format GTA plays (MP3, OGG, WAV, WMA, .lnk User Tracks, plus standard stations for proximity).
+// 1. Live driver capture (G_RADIO_AUDIO):
+//    Mirrors CAEStreamingChannel's 0xC0000 DirectSound circular buffer (FillBuffer 0x4F1E20 / Service 0x4F2550)
+//    and reads GetCurrentPosition on CAEStreamThread to capture clean stereo PCM at the exact playback cursor.
+//    Encoded with QOA: 24 kHz stereo (~21 KB/s) for passengers on User Track Player, 16 kHz mono (~8 KB/s)
+//    for exterior proximity listeners.
 //
-// Playback (passengers & nearby players):
-//   Frames are compressed with QOA (Qoa.h): 24 kHz stereo (~21 KB/s) when a passenger listens to the driver's
-//   User Track Player, or 16 kHz mono (~8 KB/s) when only exterior proximity listeners are in range. A single
-//   24 kHz stereo WinMM waveOut mixer thread decodes, mixes, low-pass filters, pans, and volume-ramps up to 3
-//   remote car streams while honoring GTA's Radio Volume slider and dialogue/cutscene fader.
+// 2. Local world vehicle emitters (NPC cars & lingering parked cars, synced via G_RADIO_WORLD):
+//    Decodes GTA SA's audio\STREAMS\* Ogg Vorbis archives directly via LocalRadioDecoder (vorbisFile.dll)
+//    for up to 3 nearest vehicles simultaneously—zero audio network bandwidth for standard stations!
+//    NPC cars are deterministically chosen from their shared netId (and synced by owner via G_RADIO_WORLD)
+//    so all co-op players hear the same NPC cars playing the same songs. Exiting a car keeps its radio
+//    playing for radioParkedSeconds (including local .ogg/.wav or shadow-tail fallback for User Track Player).
 #include "features/radio/RadioStream.h"
 
 #include <windows.h>
@@ -25,7 +24,9 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -34,7 +35,9 @@
 #include "common/lib/util/Util.h"
 #include "entities/player/Players.h"
 #include "entities/vehicle/Vehicles.h"
+#include "features/radio/LocalRadioDecoder.h"
 #include "features/radio/Qoa.h"
+#include "features/radio/RadioCatalog.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
@@ -52,26 +55,30 @@ constexpr uint32_t kDsSlotBytes = 0x60000;
 constexpr int8_t kStationUserTracks = 12;
 
 constexpr uintptr_t kAudioHardware = 0xB5F8B8;  // AEAudioHardware
+constexpr uintptr_t kRadioCarSettings = 0xB6B99C;  // non-null while GTA's car radio is active
 constexpr int kMusicMasterScale = 0x410;        // float 0..1 (Audio menu Radio slider)
 constexpr int kMusicFaderScale = 0x418;         // float 0..1 (dialogue/mission/cutscene fader)
 constexpr uintptr_t kCutsceneRunning = 0xB5F851;
 
-constexpr int kOutRate = 24000;
-constexpr int kOutFrameSamples = 480;   // 20 ms at 24 kHz
+constexpr int kOutRate = radio_decoder::kOutRate;                 // 24000 Hz
+constexpr int kOutFrameSamples = radio_decoder::kOutFrameSamples; // 480 (20 ms)
 constexpr int kMonoRate = 16000;
-constexpr int kMonoFrameSamples = 320;  // 20 ms at 16 kHz
+constexpr int kMonoFrameSamples = 320;                            // 20 ms
 constexpr int kOutBuffers = 8;
-constexpr int kTargetInFlight = 4;      // 80 ms hardware buffer depth
-constexpr size_t kStartQueue = 4;       // 80 ms jitter prebuffer per stream
-constexpr size_t kMaxQueue = 14;        // 280 ms cap per stream
+constexpr int kTargetInFlight = 4;                                // 80 ms hardware buffer depth
+constexpr size_t kStartQueue = 4;                                 // 80 ms jitter prebuffer
+constexpr size_t kMaxQueue = 14;                                  // 280 ms cap
+constexpr int kMaxWorldDecoders = 3;                              // max simultaneous NPC/parked cars decoded
 constexpr uint64_t kStreamAliveMs = 1500;
 constexpr uint64_t kIdleCloseMs = 2500;
 
-using StereoFrame = std::array<int16_t, kOutFrameSamples * 2>;
+using StereoFrame = radio_decoder::StereoFrame;
 
-// ---- Driver capture state (touched on CAEStreamThread; queue shared with game thread)
+// ---- Driver capture state (CAEStreamThread -> game thread)
 
+std::mutex g_shadowMx;
 std::array<uint8_t, kDsBufBytes> g_shadow{};
+uint32_t g_shadowRate = 32000;
 bool g_shadowValid = false;
 bool g_filledPrepare = false;
 int g_filledServiceSlot = -1;
@@ -84,6 +91,9 @@ std::vector<int16_t> g_capAccum;
 
 struct CapFrame {
     int mode = CAPTURE_OFF;
+    uint16_t vehNetId = 0;
+    int8_t station = 13;
+    uint8_t mask = 0;
     std::vector<int16_t> pcm;
 };
 
@@ -91,21 +101,20 @@ std::mutex g_capMx;
 std::deque<CapFrame> g_capQueue;
 
 std::atomic<int> g_capMode{CAPTURE_OFF};
-uint8_t g_txMask = 0;
-uint16_t g_txVeh = 0;
-int8_t g_txStation = 13;
+std::atomic<uint8_t> g_txMask{0};
+std::atomic<uint16_t> g_txVeh{0};
+std::atomic<int8_t> g_txStation{13};
 uint16_t g_txSeq = 0;
 int g_txEncMode = CAPTURE_OFF;
 qoa::EncoderState g_txEnc;
 
-// Read stereo int16 sample at sample-frame index (wrapped around kDsBufBytes / 4) from g_shadow.
-void ReadShadowSample(uint32_t frameIdx, int16_t& l, int16_t& r) {
+void ReadShadowSampleLocked(uint32_t frameIdx, int16_t& l, int16_t& r) {
     uint32_t off = (frameIdx % (kDsBufBytes / 4)) * 4;
     memcpy(&l, g_shadow.data() + off, 2);
     memcpy(&r, g_shadow.data() + off + 2, 2);
 }
 
-void CaptureSlice(uint32_t startByte, uint32_t deltaBytes, uint32_t srcRate, int mode) {
+void CaptureSliceLocked(uint32_t startByte, uint32_t deltaBytes, uint32_t srcRate, int mode) {
     uint32_t startFrame = startByte / 4;
     uint32_t inFrames = deltaBytes / 4;
     if (inFrames == 0) return;
@@ -115,8 +124,6 @@ void CaptureSlice(uint32_t startByte, uint32_t deltaBytes, uint32_t srcRate, int
     int frameNeed = (mode == CAPTURE_STEREO_24K) ? (kOutFrameSamples * 2) : kMonoFrameSamples;
     double step = (double)srcRate / (double)dstRate;
 
-    // Resample from [g_prevIn, in[0..inFrames-1]] using linear interpolation.
-    // Phase 0.0 corresponds to in[0]; negative phase in (-1, 0) interpolates between g_prevIn and in[0].
     double pos = std::max(g_resamplePhase, -1.0);
     while (pos < (double)inFrames - 1.0) {
         int idx0 = (int)std::floor(pos);
@@ -126,9 +133,9 @@ void CaptureSlice(uint32_t startByte, uint32_t deltaBytes, uint32_t srcRate, int
             l0 = g_prevInL;
             r0 = g_prevInR;
         } else {
-            ReadShadowSample(startFrame + (uint32_t)idx0, l0, r0);
+            ReadShadowSampleLocked(startFrame + (uint32_t)idx0, l0, r0);
         }
-        ReadShadowSample(startFrame + (uint32_t)(idx0 + 1), l1, r1);
+        ReadShadowSampleLocked(startFrame + (uint32_t)(idx0 + 1), l1, r1);
         double lf = l0 + (l1 - l0) * frac;
         double rf = r0 + (r1 - r0) * frac;
         if (dstCh == 2) {
@@ -141,6 +148,9 @@ void CaptureSlice(uint32_t startByte, uint32_t deltaBytes, uint32_t srcRate, int
         if ((int)g_capAccum.size() >= frameNeed) {
             CapFrame cf;
             cf.mode = mode;
+            cf.vehNetId = g_txVeh.load(std::memory_order_relaxed);
+            cf.station = g_txStation.load(std::memory_order_relaxed);
+            cf.mask = g_txMask.load(std::memory_order_relaxed);
             cf.pcm.assign(g_capAccum.begin(), g_capAccum.begin() + frameNeed);
             g_capAccum.erase(g_capAccum.begin(), g_capAccum.begin() + frameNeed);
             std::lock_guard<std::mutex> lock(g_capMx);
@@ -149,8 +159,43 @@ void CaptureSlice(uint32_t startByte, uint32_t deltaBytes, uint32_t srcRate, int
         }
         pos += step;
     }
-    ReadShadowSample(startFrame + inFrames - 1, g_prevInL, g_prevInR);
+    ReadShadowSampleLocked(startFrame + inFrames - 1, g_prevInL, g_prevInR);
     g_resamplePhase = pos - (double)inFrames;
+}
+
+// Extracts the already-decoded future PCM ahead of the play cursor in g_shadow (typically ~3-4 s)
+// resampled to 24 kHz stereo with a smooth fade-out—fallback for parked MP3/WMA User Tracks.
+std::vector<int16_t> SnapshotShadowTail24k() {
+    std::lock_guard<std::mutex> lock(g_shadowMx);
+    if (!g_shadowValid || g_shadowRate < 8000 || g_shadowRate > 96000) return {};
+
+    // Available valid unread data ahead of play cursor: up to one full half-buffer (0x60000 bytes).
+    uint32_t startByte = g_playCursor % kDsBufBytes;
+    uint32_t inFrames = kDsSlotBytes / 4;
+    double step = (double)g_shadowRate / (double)kOutRate;
+    uint32_t outFrames = (uint32_t)((double)(inFrames - 1) / step);
+    if (outFrames < (uint32_t)kOutFrameSamples) return {};
+
+    std::vector<int16_t> out((size_t)outFrames * 2);
+    uint32_t startFrame = startByte / 4;
+    for (uint32_t i = 0; i < outFrames; ++i) {
+        double pos = (double)i * step;
+        uint32_t idx = (uint32_t)pos;
+        double frac = pos - (double)idx;
+        int16_t l0, r0, l1, r1;
+        ReadShadowSampleLocked(startFrame + idx, l0, r0);
+        ReadShadowSampleLocked(startFrame + idx + 1, l1, r1);
+        double fade = 1.0;
+        uint32_t remain = outFrames - 1 - i;
+        if (remain < (uint32_t)(kOutRate * 4 / 5)) {  // smooth 0.8 s fade-out at end of buffer
+            fade = (double)remain / (double)(kOutRate * 4 / 5);
+        }
+        int l = (int)std::lrint((l0 + (l1 - l0) * frac) * fade);
+        int r = (int)std::lrint((r0 + (r1 - r0) * frac) * fade);
+        out[(size_t)i * 2] = (int16_t)std::clamp(l, -32768, 32767);
+        out[(size_t)i * 2 + 1] = (int16_t)std::clamp(r, -32768, 32767);
+    }
+    return out;
 }
 
 // ---- CAEStreamingChannel hooks (all invoked on CAEStreamThread)
@@ -160,6 +205,7 @@ FillBufferFn g_origFillBuffer = nullptr;
 uint32_t __fastcall HookFillBuffer(void* channel, void* edx, void* buffer, uint32_t size) {
     uint32_t got = g_origFillBuffer(channel, edx, buffer, size);
     if (!buffer || size == 0) return got;
+    std::lock_guard<std::mutex> lock(g_shadowMx);
     if (size == kDsBufBytes) {
         uint32_t n = std::min(got, kDsBufBytes);
         if (n) memcpy(g_shadow.data(), buffer, n);
@@ -185,31 +231,33 @@ void __fastcall HookStreamService(void* channel, void* edx) {
 
     uint8_t newSlot = Field<uint8_t>(channel, 0x66);
     if (newSlot != oldSlot && g_filledServiceSlot != (int)(oldSlot & 1)) {
+        std::lock_guard<std::mutex> lock(g_shadowMx);
         memset(g_shadow.data() + (uint32_t)(oldSlot & 1) * kDsSlotBytes, 0, kDsSlotBytes);
-    }
-
-    int mode = g_capMode.load(std::memory_order_acquire);
-    if (mode == CAPTURE_OFF || !g_shadowValid) {
-        g_capHaveCursor = false;
-        return;
     }
 
     void* dsBuf = Field<void*>(channel, 0x08);
     uint32_t playStatus = Field<uint32_t>(channel, 0x5C);
     int32_t state = Field<int32_t>(channel, 0x60074);
     uint32_t rate = Field<uint32_t>(channel, 0x40);
-    // DSBSTATUS_PLAYING (bit 0); CAEStreamingChannel states: -1 started, -3 playing, -4 finishing
     if (!dsBuf || !(playStatus & 1u) || (state != -3 && state != -4 && state != -1) || rate < 8000 || rate > 96000) {
         g_capHaveCursor = false;
         return;
     }
 
-    // IDirectSoundBuffer::GetCurrentPosition (vtable offset 0x10)
     using GetCurPosFn = long(__stdcall*)(void*, uint32_t*, uint32_t*);
     void** vt = *(void***)dsBuf;
     uint32_t playPos = 0;
     if (!vt || reinterpret_cast<GetCurPosFn>(vt[4])(dsBuf, &playPos, nullptr) < 0) return;
     playPos = (playPos & ~3u) % kDsBufBytes;
+
+    std::lock_guard<std::mutex> lock(g_shadowMx);
+    g_shadowRate = rate;
+    int mode = g_capMode.load(std::memory_order_acquire);
+    if (mode == CAPTURE_OFF || !g_shadowValid) {
+        g_playCursor = playPos;  // keep playCursor fresh for SnapshotShadowTail24k()
+        g_capHaveCursor = false;
+        return;
+    }
 
     if (!g_capHaveCursor || mode != g_prevCapMode) {
         g_playCursor = playPos;
@@ -217,66 +265,76 @@ void __fastcall HookStreamService(void* channel, void* edx) {
         g_prevCapMode = mode;
         g_resamplePhase = 0.0;
         g_capAccum.clear();
-        ReadShadowSample(playPos / 4, g_prevInL, g_prevInR);
+        ReadShadowSampleLocked(playPos / 4, g_prevInL, g_prevInR);
         return;
     }
 
     uint32_t delta = (playPos + kDsBufBytes - g_playCursor) % kDsBufBytes;
     if (delta == 0) return;
     if (delta > kDsSlotBytes / 2) {
-        // Large jump (seek or pause resume): snap cursor without bursting stale audio.
         g_playCursor = playPos;
         g_resamplePhase = 0.0;
         g_capAccum.clear();
-        ReadShadowSample(playPos / 4, g_prevInL, g_prevInR);
+        ReadShadowSampleLocked(playPos / 4, g_prevInL, g_prevInR);
         return;
     }
 
-    CaptureSlice(g_playCursor, delta, rate, mode);
+    CaptureSliceLocked(g_playCursor, delta, rate, mode);
     g_playCursor = playPos;
 }
 
 using StreamDtorFn = void(__fastcall*)(void*, void*);
 StreamDtorFn g_origStreamDtor = nullptr;
 void __fastcall HookStreamDtor(void* channel, void* edx) {
-    g_shadowValid = false;
+    {
+        std::lock_guard<std::mutex> lock(g_shadowMx);
+        g_shadowValid = false;
+    }
     g_capHaveCursor = false;
     g_origStreamDtor(channel, edx);
 }
 
-// ---- Playback & 3D proximity mixer (shared between game thread and audio thread)
+// ---- Spatial & audio helpers
 
 struct SpatialParams {
     float gainL = 0.0f;
     float gainR = 0.0f;
-    float lpAlpha = 1.0f;  // 1.0 = bypass low-pass filter (inside car)
-    bool monoMix = false;  // true when exterior (collapse to mono before 3D panning + muffling)
+    float lpAlphaL = 1.0f;   // per-ear low-pass (distance rolloff + rear pinna + head-shadowing)
+    float lpAlphaR = 1.0f;
+    float stereoMix = 0.0f;  // 0 = mono exterior, 1 = full stereo cabin
+    float itdSamples = 0.0f; // interaural time difference (-13..+13 samples at 24 kHz; >0 = right leads)
+    float pitchScale = 1.0f; // subtle Doppler shift for moving vehicles
 };
 
-struct RxStream {
-    // Written on game thread:
-    uint16_t vehNetId = 0;
-    int8_t station = 13;
-    uint16_t lastSeq = 0;
-    bool hasSeq = false;
-    uint64_t lastRecvMs = 0;
-    int16_t upPrev = 0;  // last sample for 16 kHz -> 24 kHz upsampler continuity
-
-    // Shared under g_rxMx:
-    std::deque<StereoFrame> queue;
-    SpatialParams target;
-    bool gone = false;
-
-    // Audio thread private DSP state:
-    bool playing = false;
-    float curGainL = 0.0f, curGainR = 0.0f;
-    float lpStateL = 0.0f, lpStateR = 0.0f;
+struct DspState {
+    float gainL = 0.0f;
+    float gainR = 0.0f;
+    float lpAlphaL = 1.0f;
+    float lpAlphaR = 1.0f;
+    float stereoMix = 0.0f;
+    float itdSamples = 0.0f;
+    float pitch = 1.0f;
+    float lpL = 0.0f;
+    float lpR = 0.0f;
+    float delayBuf[16] = {};
+    int delayPos = 0;
+    bool init = false;
+    bool fastAttack = false;   // quick 20 ms ramp on car-exit handoff so there is no dip
+    bool fastFadeOut = false;  // crisp 35 ms fade-out on cabin handoff so two copies of the same track don't echo
 };
 
-std::mutex g_rxMx;
-std::map<uint8_t, RxStream> g_rx;
-std::atomic<bool> g_threadStarted{false};
-std::atomic<int> g_audioOk{0};  // 0 unchecked, 1 ok, -1 driver crash
+// Matches GTA SA's native car radio baseline (-4.0 dB in CAERadioTrackManager::UpdateRadioVolumes @ 0x4EA01D).
+constexpr float kCabinGain = 0.631f;
+
+CVehicle* EnteringVehicle(CPlayerPed* me) {
+    if (!me || me->InVehicle()) return nullptr;
+    void* task = nullptr;
+    int tt = ActivePrimaryTaskType(me, &task);
+    if ((tt == 700 || tt == 701) && task) {  // TASK_COMPLEX_ENTER_CAR_AS_PASSENGER / DRIVER
+        return Field<CVehicle*>(task, 0x0C);
+    }
+    return nullptr;
+}
 
 WAVEFORMATEX Format24kStereo() {
     WAVEFORMATEX f{};
@@ -289,15 +347,13 @@ WAVEFORMATEX Format24kStereo() {
     return f;
 }
 
-// Linearly upsample 320 samples (16 kHz mono) to 480 frames (24 kHz stereo, exact 2:3 ratio) seamlessly across frames.
 StereoFrame Upsample16kMonoTo24kStereo(const int16_t* in, int16_t& prevSample) {
     StereoFrame out{};
     for (int i = 0; i < kOutFrameSamples; ++i) {
-        // Sample positions t = (i + 1) * 2 / 3 - 1 in [-1/3 .. 319], where -1 is prevSample and 0..319 is in[].
-        int num = (i + 1) * 2;  // 2 .. 960
-        int q = num / 3;        // 0 .. 320
-        int r = num % 3;        // 0, 1, 2
-        int idx0 = q - 1;       // -1 .. 319
+        int num = (i + 1) * 2;
+        int q = num / 3;
+        int r = num % 3;
+        int idx0 = q - 1;
         int16_t s0 = idx0 < 0 ? prevSample : in[idx0];
         int val;
         if (r == 0) {
@@ -314,6 +370,25 @@ StereoFrame Upsample16kMonoTo24kStereo(const int16_t* in, int16_t& prevSample) {
     return out;
 }
 
+// Downsample 480 frames (24 kHz stereo) -> 320 samples (16 kHz mono) for streaming parked User Tracks.
+std::vector<int16_t> Downsample24kStereoTo16kMono(const StereoFrame& fr) {
+    std::vector<int16_t> out(kMonoFrameSamples);
+    for (int i = 0; i < kMonoFrameSamples; ++i) {
+        // 3/2 ratio: i * 1.5
+        int idx = (i * 3) / 2;
+        if ((i & 1) == 0) {
+            int m = ((int)fr[(size_t)idx * 2] + (int)fr[(size_t)idx * 2 + 1]) / 2;
+            out[(size_t)i] = (int16_t)m;
+        } else {
+            int idx1 = std::min(idx + 1, kOutFrameSamples - 1);
+            int m0 = ((int)fr[(size_t)idx * 2] + (int)fr[(size_t)idx * 2 + 1]) / 2;
+            int m1 = ((int)fr[(size_t)idx1 * 2] + (int)fr[(size_t)idx1 * 2 + 1]) / 2;
+            out[(size_t)i] = (int16_t)((m0 + m1) / 2);
+        }
+    }
+    return out;
+}
+
 float LowPassAlpha(float cutoffHz) {
     if (cutoffHz <= 0.0f || cutoffHz >= kOutRate * 0.45f) return 1.0f;
     return 1.0f - std::exp(-6.2831853f * cutoffHz / (float)kOutRate);
@@ -326,20 +401,139 @@ bool IsOpenVehicle(CVehicle* v) {
            sc == VEHICLE_TYPE_HELI;
 }
 
+bool IsEmergencyModel(int model) {
+    switch (model) {
+        case 407: case 416: case 427: case 432: case 433: case 490:
+        case 523: case 528: case 544: case 596: case 597: case 598:
+        case 599: case 601:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool IsCivilianRadioVehicle(CVehicle* v) {
+    if (!v) return false;
+    int sc = v->VehicleSubClass();
+    if (sc != VEHICLE_TYPE_AUTOMOBILE && sc != VEHICLE_TYPE_MTRUCK && sc != VEHICLE_TYPE_BIKE && sc != VEHICLE_TYPE_QUAD)
+        return false;
+    if (IsEmergencyModel(v->ModelIndex()) || v->SirenOn()) return false;
+    return true;
+}
+
 float BaseMusicVolume() {
-    if (!Cfg().radioStream || !core::IsPlayerReady()) return 0.0f;
+    if (!core::IsPlayerReady()) return 0.0f;
     if (Ref<uint8_t>(kCutsceneRunning) != 0) return 0.0f;
     if (Ref<uint8_t>(addr::UserPause) || Ref<uint8_t>(addr::CodePause)) return 0.0f;
     if (!IsForeground() && !Cfg().runInBackground) return 0.0f;
     float master = std::clamp(Ref<float>(kAudioHardware + kMusicMasterScale), 0.0f, 1.0f);
     float fader = std::clamp(Ref<float>(kAudioHardware + kMusicFaderScale), 0.0f, 1.0f);
-    return master * fader * Cfg().radioStreamVolume;
+    return master * fader * Cfg().radioStreamVolume * kCabinGain;
 }
 
-SpatialParams ComputeSpatial(uint8_t senderId, uint16_t vehNetId, int8_t station, float baseVol) {
+SpatialParams ComputeExteriorSpatial(const CVector& srcPos, int srcArea, CVehicle* srcVeh, float baseVol,
+                                     float volumeMult = 1.0f, bool doorOpen = false) {
     SpatialParams sp{};
     if (baseVol <= 0.001f) return sp;
+    CPlayerPed* me = FindPlayerPed(0);
+    if (!me || srcArea != me->AreaCode()) return sp;
 
+    CVector camPos = cam::Source();
+    CVector delta = srcPos - camPos;
+    float distCam = delta.Length();
+    float distPed = (srcPos - me->GetPosition()).Length();
+    // Blend near-field distance toward CJ so standing right at the car door reaches full near-field level
+    // instead of staying artificially quiet because the 3rd-person camera hangs 4-6 m behind CJ.
+    float effDist = std::min(distCam, distPed + 1.0f);
+    float maxRange = Cfg().radioProximityRange;
+    if (effDist >= maxRange) return sp;
+
+    // Realistic steep inverse-square near-field rolloff with smooth zero-taper at maxRange:
+    // the nearest car stands out sharply from background traffic across the street.
+    float d = std::max(effDist - 2.5f, 0.0f);
+    float norm = std::clamp(d / std::max(maxRange - 2.5f, 1.0f), 0.0f, 1.0f);
+    float atten = (1.0f / (1.0f + 0.045f * d * d)) * (1.0f - norm) * (1.0f - norm);
+
+    // As CJ opens the door and climbs into this car, smoothly open up exterior acoustics toward cabin level.
+    bool entering = !doorOpen && srcVeh && srcVeh == EnteringVehicle(me) && distPed < 3.8f;
+    bool openNow = doorOpen || entering;
+    bool srcOpen = openNow || IsOpenVehicle(srcVeh);
+
+    float extScale = (srcOpen ? 0.96f : 0.76f) * volumeMult;
+    // Distance-dependent air/cabin low-pass: warm & clear right next to the car, darker bass thump further away.
+    float cutoff = openNow   ? 10000.0f
+                   : srcOpen ? std::max(5500.0f / (1.0f + 0.14f * d), 900.0f)
+                             : std::max(1800.0f / (1.0f + 0.16f * d), 320.0f);
+    float stereo = openNow ? 0.85f : (srcOpen ? 0.25f : 0.0f);
+
+    CVehicle* myVeh = me->VehicleIfIn();
+    if (!openNow && myVeh && myVeh != srcVeh && !IsOpenVehicle(myVeh)) {
+        extScale *= 0.45f;
+        cutoff = std::min(cutoff, 700.0f);
+        stereo = 0.0f;
+    }
+
+    CVector front = cam::Front();
+    CVector up = cam::Up();
+    CVector right{front.y * up.z - front.z * up.y, front.z * up.x - front.x * up.z, front.x * up.y - front.y * up.x};
+    float rightLen = right.Length();
+    float frontLen = front.Length();
+
+    float panRight = 0.0f;
+    float dotFront = 1.0f;
+    if (distCam > 0.5f) {
+        if (rightLen > 1e-4f) {
+            panRight = std::clamp((delta.x * right.x + delta.y * right.y + delta.z * right.z) / (distCam * rightLen),
+                                  -1.0f, 1.0f);
+        }
+        if (frontLen > 1e-4f) {
+            dotFront = std::clamp((delta.x * front.x + delta.y * front.y + delta.z * front.z) / (distCam * frontLen),
+                                  -1.0f, 1.0f);
+        }
+    }
+
+    // Front-vs-back pinna shading: turning the camera toward the car brightens and focuses it;
+    // cars behind you sound naturally darker and slightly softer so you can pinpoint direction immediately.
+    if (!openNow) {
+        float front01 = 0.5f * (dotFront + 1.0f);  // 0 = directly behind, 1 = directly ahead
+        cutoff *= (0.58f + 0.42f * front01);
+        atten *= (0.76f + 0.24f * front01);
+    }
+
+    // Strong constant-power stereo panning (unity at center) + far-ear head-shadowing + ITD (up to 0.54 ms).
+    float pan = panRight * (openNow ? 0.20f : 0.94f);
+    float angle = (pan + 1.0f) * 0.78539816f;
+    float panL = std::cos(angle) * 1.41421356f;
+    float panR = std::sin(angle) * 1.41421356f;
+
+    float cutoffL = cutoff;
+    float cutoffR = cutoff;
+    if (!openNow) {
+        if (panRight > 0.0f) cutoffL *= (1.0f - 0.45f * panRight);
+        if (panRight < 0.0f) cutoffR *= (1.0f + 0.45f * panRight);
+        sp.itdSamples = panRight * 13.0f;  // ~0.54 ms max interaural delay at 24 kHz
+    }
+
+    // Subtle Doppler pitch shift on moving vehicles so passing cars sound unmistakable.
+    sp.pitchScale = 1.0f;
+    if (srcVeh && !openNow && distCam > 0.5f) {
+        CVector relVel = (srcVeh->MoveSpeed() - me->MoveSpeed()) * 50.0f;  // GTA units/frame -> m/s
+        float radialMps = (relVel.x * delta.x + relVel.y * delta.y + relVel.z * delta.z) / distCam;
+        sp.pitchScale = std::clamp(343.0f / (343.0f + radialMps * 0.75f), 0.90f, 1.12f);
+    }
+
+    float g = baseVol * atten * extScale;
+    sp.gainL = g * panL;
+    sp.gainR = g * panR;
+    sp.lpAlphaL = LowPassAlpha(cutoffL);
+    sp.lpAlphaR = LowPassAlpha(cutoffR);
+    sp.stereoMix = stereo;
+    return sp;
+}
+
+SpatialParams ComputeRemoteSpatial(uint8_t senderId, uint16_t vehNetId, int8_t station, float baseVol) {
+    SpatialParams sp{};
+    if (!Cfg().radioStream || baseVol <= 0.001f) return sp;
     CPlayerPed* me = FindPlayerPed(0);
     if (!me) return sp;
 
@@ -348,17 +542,16 @@ SpatialParams ComputeSpatial(uint8_t senderId, uint16_t vehNetId, int8_t station
     bool sameCar = myNv && myNv->netId == vehNetId;
 
     if (sameCar) {
-        // Inside the driver's car: standard stations play natively via G_RADIO sync; User Track Player plays streamed.
         if (station != kStationUserTracks) return sp;
-        if (myVeh->Driver() == me) return sp;  // we took the wheel
+        if (myVeh->Driver() == me) return sp;
         sp.gainL = baseVol;
         sp.gainR = baseVol;
-        sp.lpAlpha = 1.0f;
-        sp.monoMix = false;
+        sp.lpAlphaL = 1.0f;
+        sp.lpAlphaR = 1.0f;
+        sp.stereoMix = 1.0f;
         return sp;
     }
 
-    // Outside the driver's car: 3D proximity radio.
     if (!Cfg().radioProximity) return sp;
 
     NetVehicle* nv = Vehicles::Instance().Find(vehNetId);
@@ -374,48 +567,195 @@ SpatialParams ComputeSpatial(uint8_t senderId, uint16_t vehNetId, int8_t station
     } else {
         return sp;
     }
+    return ComputeExteriorSpatial(srcPos, srcArea, srcVeh, baseVol);
+}
 
-    if (srcArea != me->AreaCode()) return sp;
+// ---- Remote player streams (G_RADIO_AUDIO)
 
-    CVector camPos = cam::Source();
-    CVector delta = srcPos - camPos;
-    float dist = delta.Length();
-    float maxRange = Cfg().radioProximityRange;
-    if (dist >= maxRange) return sp;
+struct RxStream {
+    uint16_t vehNetId = 0;
+    int8_t station = 13;
+    uint16_t lastSeq = 0;
+    bool hasSeq = false;
+    uint64_t lastRecvMs = 0;
+    int16_t upPrev = 0;
 
-    float t = std::clamp((dist - 3.0f) / std::max(maxRange - 3.0f, 1.0f), 0.0f, 1.0f);
-    float atten = (1.0f - t) * (1.0f - t);
+    std::deque<StereoFrame> queue;
+    SpatialParams target;
+    bool gone = false;
 
-    bool srcOpen = IsOpenVehicle(srcVeh);
-    float extScale = srcOpen ? 0.85f : 0.65f;
-    float cutoff = srcOpen ? 4800.0f : 1150.0f;
+    bool playing = false;
+    DspState dsp;
+};
 
-    // Further muffled if the listener is sitting inside another closed car.
-    if (myVeh && !IsOpenVehicle(myVeh)) {
-        extScale *= 0.42f;
-        cutoff = std::min(cutoff, 750.0f);
+// ---- Local world vehicle emitters (NPC cars + lingering parked cars)
+
+struct WorldEmitter {
+    uint32_t key = 0;         // netId if networked, else 0x80000000 | vehHandle
+    uint16_t vehNetId = 0;
+    int vehHandle = -1;
+    bool parked = false;
+    bool exiting = false;         // local driver is mid-exit animation (GTA already stopped car radio)
+    bool handingOff = false;      // local driver just entered; keep exterior playing until GTA radio starts
+    bool fadingOut = false;       // smoothly fading out to 0 before retirement (crossfade into cabin radio)
+    bool localUserTrack = false;  // parked User Track Player car we also stream to nearby partners
+    int8_t station = 13;
+    int32_t trackId = -1;
+    int32_t startOffsetMs = 0;
+    uint64_t startedMs = 0;
+    int32_t lastDecodedMs = -1;
+    uint64_t lastDecodedAtMs = 0;
+    int32_t durationMs = 0;
+    uint64_t expiresMs = 0;       // 0 = indefinite (NPC car until out of range)
+    uint8_t streamMask = 0;       // nearby peers to forward parked User Track mono frames to
+
+    SpatialParams target;
+    bool active = false;          // currently selected among top kMaxWorldDecoders
+    bool gone = false;
+    uint32_t nextTrackSeed = 1;
+
+    // Audio thread private decoder & DSP state:
+    std::unique_ptr<radio_decoder::StreamPlayer> player;
+    bool pendingOpen = false;
+    std::wstring pendingLocalFile;
+    std::vector<int16_t> pendingPcmBuf;
+    DspState dsp;
+};
+
+// Synced remote metadata for NPC / parked vehicles received via G_RADIO_WORLD.
+struct SyncedWorldRadio {
+    bool parked = false;
+    int8_t station = 13;
+    int32_t trackId = -1;
+    int32_t offsetMs = 0;
+    uint64_t recvMs = 0;
+    uint64_t expiresMs = 0;
+};
+
+struct RemoteTitle {
+    uint16_t vehNetId = 0;
+    std::string title;
+    uint64_t recvMs = 0;
+};
+
+std::mutex g_mixMx;
+std::map<uint8_t, RxStream> g_rx;
+std::map<uint32_t, WorldEmitter> g_world;
+
+// Game-thread only world tracking:
+std::map<uint16_t, SyncedWorldRadio> g_syncedWorld;
+std::set<uint16_t> g_announcedNpc;
+std::map<uint8_t, RemoteTitle> g_remoteTitles;
+
+std::atomic<bool> g_threadStarted{false};
+std::atomic<int> g_audioOk{0};
+
+uint32_t HashU32(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return x;
+}
+
+uint32_t VehicleKey(CVehicle* v, uint16_t netId) {
+    if (netId != 0) return (uint32_t)netId;
+    return 0x80000000u | (uint32_t)GetVehicleRef(v);
+}
+
+void SendWorldRadio(uint8_t op, uint16_t vehNetId, int8_t station = 13, int32_t trackId = -1, int32_t offsetMs = 0,
+                    uint16_t ttlSec = 0) {
+    if (!Net().Online() || vehNetId == 0) return;
+    Writer w(proto::G_RADIO_WORLD);
+    w.U8(op);
+    w.U16(vehNetId);
+    if (op == 1 || op == 2) {
+        w.I8(station);
+        w.I32(trackId);
+        w.I32(offsetMs);
+        w.U16(ttlSec);
+    }
+    Net().Send(proto::CH_RELIABLE, w);
+}
+
+void ApplyDspAndMix(const StereoFrame& fr, const SpatialParams& target, DspState& dsp, float* mixL, float* mixR) {
+    if (!dsp.init) {
+        dsp.lpAlphaL = target.lpAlphaL;
+        dsp.lpAlphaR = target.lpAlphaR;
+        dsp.stereoMix = target.stereoMix;
+        dsp.itdSamples = target.itdSamples;
+        dsp.init = true;
     }
 
-    // Stereo panning from camera's right vector (Front x Up in GTA SA's Z-up space).
-    CVector front = cam::Front();
-    CVector up = cam::Up();
-    CVector right{front.y * up.z - front.z * up.y, front.z * up.x - front.x * up.z, front.x * up.y - front.y * up.x};
-    float rightLen = right.Length();
-    float pan = 0.0f;
-    if (dist > 0.5f && rightLen > 1e-4f) {
-        float dot = (delta.x * right.x + delta.y * right.y + delta.z * right.z) / (dist * rightLen);
-        pan = std::clamp(dot, -1.0f, 1.0f) * 0.80f;
-    }
-    float angle = (pan + 1.0f) * 0.78539816f;
-    float panL = std::cos(angle) * 1.25f;
-    float panR = std::sin(angle) * 1.25f;
+    // Per-sample exponential smoothing at 24 kHz:
+    //   gain up:   tau ~ 120 ms (smooth door opening / entry bloom; fast 20 ms ramp on car-exit handoff)
+    //   gain down: tau ~ 150 ms (butter-smooth fade; crisp 35 ms fade-out on cabin handoff)
+    //   LP / stereo / ITD: tau ~ 110 ms (responsive 3D localization as you turn the camera)
+    constexpr float kGainUp = 0.000347f;
+    constexpr float kGainFast = 0.0045f;      // ~10 ms tau -> reaches 90% in 20 ms, zero click on exit handoff
+    constexpr float kGainDown = 0.000278f;
+    constexpr float kGainFastOut = 0.0035f;   // ~12 ms tau -> fades below 5% in 35 ms (no double-track echo)
+    constexpr float kParamSlew = 0.000380f;
 
-    float g = baseVol * atten * extScale;
-    sp.gainL = g * panL;
-    sp.gainR = g * panR;
-    sp.lpAlpha = LowPassAlpha(cutoff);
-    sp.monoMix = true;
-    return sp;
+    float gL = dsp.gainL, gR = dsp.gainR;
+    float aL = dsp.lpAlphaL, aR = dsp.lpAlphaR, sm = dsp.stereoMix, itd = dsp.itdSamples;
+    float lpL = dsp.lpL, lpR = dsp.lpR;
+    float tgL = target.gainL, tgR = target.gainR;
+    float taL = target.lpAlphaL, taR = target.lpAlphaR, tsm = target.stereoMix, titd = target.itdSamples;
+    float cL = (tgL > gL) ? (dsp.fastAttack ? kGainFast : kGainUp) : (dsp.fastFadeOut ? kGainFastOut : kGainDown);
+    float cR = (tgR > gR) ? (dsp.fastAttack ? kGainFast : kGainUp) : (dsp.fastFadeOut ? kGainFastOut : kGainDown);
+    int dPos = dsp.delayPos;
+
+    auto readDelay = [&](float lag) -> float {
+        lag = std::clamp(lag, 0.0f, 14.0f);
+        int i0 = (int)lag;
+        float frac = lag - (float)i0;
+        float s0 = dsp.delayBuf[(dPos - i0) & 15];
+        float s1 = dsp.delayBuf[(dPos - i0 - 1) & 15];
+        return s0 + (s1 - s0) * frac;
+    };
+
+    for (int i = 0; i < kOutFrameSamples; ++i) {
+        gL += (tgL - gL) * cL;
+        gR += (tgR - gR) * cR;
+        aL += (taL - aL) * kParamSlew;
+        aR += (taR - aR) * kParamSlew;
+        sm += (tsm - sm) * kParamSlew;
+        itd += (titd - itd) * kParamSlew;
+
+        float sL = (float)fr[(size_t)i * 2];
+        float sR = (float)fr[(size_t)i * 2 + 1];
+        float m = 0.5f * (sL + sR);
+        dPos = (dPos + 1) & 15;
+        dsp.delayBuf[dPos] = m;
+
+        // Interaural time difference on the exterior mono component (vanishes smoothly as stereoMix -> 1).
+        float effItd = itd * (1.0f - sm);
+        float mL = (effItd > 0.01f) ? readDelay(effItd) : m;
+        float mR = (effItd < -0.01f) ? readDelay(-effItd) : m;
+
+        float inL = mL + (sL - mL) * sm;
+        float inR = mR + (sR - mR) * sm;
+
+        lpL += aL * (inL - lpL);
+        lpR += aR * (inR - lpR);
+        mixL[i] += lpL * gL;
+        mixR[i] += lpR * gR;
+    }
+
+    dsp.gainL = gL;
+    dsp.gainR = gR;
+    dsp.lpAlphaL = aL;
+    dsp.lpAlphaR = aR;
+    dsp.stereoMix = sm;
+    dsp.itdSamples = itd;
+    dsp.lpL = lpL;
+    dsp.lpR = lpR;
+    dsp.delayPos = dPos;
+    if (dsp.fastAttack && gL >= tgL * 0.90f && gR >= tgR * 0.90f) {
+        dsp.fastAttack = false;
+    }
 }
 
 void MixerLoop() {
@@ -445,76 +785,133 @@ void MixerLoop() {
                 if (!(h.dwFlags & WHDR_DONE)) ++inFlight;
         }
 
-        // Pull at most (kTargetInFlight - inFlight) mixed frames per wakeup.
         int toWrite = out ? std::max(0, kTargetInFlight - inFlight) : kTargetInFlight;
-        bool anyReady = false;
         std::vector<StereoFrame> mixed;
 
         {
-            std::lock_guard<std::mutex> lock(g_rxMx);
+            std::lock_guard<std::mutex> lock(g_mixMx);
+
+            // Cleanup finished streams & emitters.
             for (auto it = g_rx.begin(); it != g_rx.end();) {
                 if (it->second.gone && it->second.queue.empty())
                     it = g_rx.erase(it);
                 else
                     ++it;
             }
+            for (auto it = g_world.begin(); it != g_world.end();) {
+                if (it->second.gone) {
+                    if (it->second.player) it->second.player->Close();
+                    it = g_world.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+
+            // Open or close local decoders for world emitters as they enter/leave active set.
+            bool anyReady = false;
             for (auto& [id, st] : g_rx) {
                 if (!st.playing && st.queue.size() >= kStartQueue) st.playing = true;
                 if (st.playing && !st.queue.empty()) anyReady = true;
             }
+            for (auto& [key, we] : g_world) {
+                if (!we.active) {
+                    if (we.player && we.player->IsOpen()) {
+                        we.player->Close();
+                        we.dsp = {};
+                    }
+                    continue;
+                }
+                if (we.pendingOpen) {
+                    we.pendingOpen = false;
+                    if (!we.player) we.player = std::make_unique<radio_decoder::StreamPlayer>();
+                    bool ok = false;
+                    if (!we.pendingPcmBuf.empty()) {
+                        ok = we.player->OpenPcmBuffer(std::move(we.pendingPcmBuf));
+                        we.pendingPcmBuf.clear();
+                    } else if (!we.pendingLocalFile.empty()) {
+                        ok = we.player->OpenLocalFile(we.pendingLocalFile, we.startOffsetMs);
+                        we.pendingLocalFile.clear();
+                    } else if (we.trackId >= 0) {
+                        int32_t curOff = we.startOffsetMs + (int32_t)(NowMs() - we.startedMs);
+                        ok = we.player->OpenGameTrack(we.trackId, curOff);
+                    }
+                    if (!ok) {
+                        we.gone = true;
+                        continue;
+                    }
+                }
+                if (we.player && we.player->IsOpen()) anyReady = true;
+            }
+
             if (anyReady && toWrite > 0) {
                 for (int w = 0; w < toWrite; ++w) {
                     bool wroteAny = false;
                     float mixL[kOutFrameSamples] = {};
                     float mixR[kOutFrameSamples] = {};
 
+                    // 1. Remote player streams (G_RADIO_AUDIO)
                     for (auto& [id, st] : g_rx) {
                         if (!st.playing) continue;
                         if (st.queue.empty()) {
                             st.playing = false;
-                            st.curGainL = st.curGainR = 0.0f;
+                            st.dsp = {};
                             continue;
                         }
                         StereoFrame fr = st.queue.front();
                         st.queue.pop_front();
                         wroteAny = true;
+                        ApplyDspAndMix(fr, st.target, st.dsp, mixL, mixR);
+                    }
 
-                        float gL0 = st.curGainL, gR0 = st.curGainR;
-                        float gL1 = st.target.gainL, gR1 = st.target.gainR;
-                        float alpha = st.target.lpAlpha;
-                        bool mono = st.target.monoMix;
-                        float lpL = st.lpStateL, lpR = st.lpStateR;
-                        const float invN = 1.0f / (float)kOutFrameSamples;
-
-                        for (int i = 0; i < kOutFrameSamples; ++i) {
-                            float t = (float)i * invN;
-                            float gL = gL0 + (gL1 - gL0) * t;
-                            float gR = gR0 + (gR1 - gR0) * t;
-                            float sL = (float)fr[(size_t)i * 2];
-                            float sR = (float)fr[(size_t)i * 2 + 1];
-                            if (mono) {
-                                float m = 0.5f * (sL + sR);
-                                lpL += alpha * (m - lpL);
-                                mixL[i] += lpL * gL;
-                                mixR[i] += lpL * gR;
-                            } else {
-                                if (alpha < 0.999f) {
-                                    lpL += alpha * (sL - lpL);
-                                    lpR += alpha * (sR - lpR);
-                                    mixL[i] += lpL * gL;
-                                    mixR[i] += lpR * gR;
+                    // 2. Local world vehicle emitters (NPC cars + lingering parked cars)
+                    for (auto& [key, we] : g_world) {
+                        if (!we.active || !we.player || !we.player->IsOpen()) continue;
+                        we.dsp.pitch += (we.target.pitchScale - we.dsp.pitch) * 0.18f;
+                        StereoFrame fr{};
+                        if (!we.player->ReadFrame(fr, we.dsp.pitch)) {
+                            // If a standard station track ended, seamlessly advance to another song on that station.
+                            if (!we.localUserTrack && !we.fadingOut && we.station >= 1 && we.station <= 10) {
+                                int32_t nextTrack =
+                                    radio_catalog::PickStationSongTrackId(we.station, HashU32(we.key + we.nextTrackSeed++));
+                                if (nextTrack >= 0 && we.player->OpenGameTrack(nextTrack, 0) &&
+                                    we.player->ReadFrame(fr, we.dsp.pitch)) {
+                                    we.trackId = nextTrack;
+                                    we.startOffsetMs = 0;
+                                    we.startedMs = NowMs();
                                 } else {
-                                    lpL = sL;
-                                    lpR = sR;
-                                    mixL[i] += sL * gL;
-                                    mixR[i] += sR * gR;
+                                    we.player->Close();
+                                    if (we.parked) we.gone = true;
+                                    continue;
                                 }
+                            } else {
+                                we.player->Close();
+                                if (we.parked) we.gone = true;
+                                continue;
                             }
                         }
-                        st.curGainL = gL1;
-                        st.curGainR = gR1;
-                        st.lpStateL = lpL;
-                        st.lpStateR = lpR;
+                        wroteAny = true;
+                        we.lastDecodedMs = we.player->PositionMs();
+                        we.lastDecodedAtMs = NowMs();
+                        we.durationMs = we.player->DurationMs();
+                        ApplyDspAndMix(fr, we.target, we.dsp, mixL, mixR);
+                        if (we.fadingOut && we.dsp.gainL < 0.002f && we.dsp.gainR < 0.002f) {
+                            we.active = false;
+                            we.gone = true;
+                        }
+
+                        // If this is our parked User Track Player car and nearby co-op players are in range,
+                        // queue a 16 kHz mono frame for G_RADIO_AUDIO transmission so they hear it too.
+                        if (we.localUserTrack && we.streamMask && we.vehNetId) {
+                            CapFrame cf;
+                            cf.mode = CAPTURE_MONO_16K;
+                            cf.vehNetId = we.vehNetId;
+                            cf.station = kStationUserTracks;
+                            cf.mask = we.streamMask;
+                            cf.pcm = Downsample24kStereoTo16kMono(fr);
+                            std::lock_guard<std::mutex> cLock(g_capMx);
+                            g_capQueue.push_back(std::move(cf));
+                            while (g_capQueue.size() > 12) g_capQueue.pop_front();
+                        }
                     }
 
                     if (!wroteAny) break;
@@ -531,7 +928,8 @@ void MixerLoop() {
         if (mixed.empty()) {
             if (out && inFlight == 0) {
                 uint64_t now = NowMs();
-                if (!idleSinceMs) idleSinceMs = now;
+                if (!idleSinceMs)
+                    idleSinceMs = now;
                 else if (now - idleSinceMs > kIdleCloseMs) {
                     closeOut();
                     idleSinceMs = 0;
@@ -578,18 +976,361 @@ void EnsureMixerThread() {
     }
 }
 
+// Updates NPC and parked car emitters each frame on the game thread.
+void UpdateWorldEmitters(float baseVol) {
+    CPlayerPed* me = FindPlayerPed(0);
+    if (!me || !core::IsPlayerReady()) return;
+
+    if (!radio_decoder::Ready()) {
+        radio_decoder::Init(Cfg().gameDir);
+    }
+
+    uint64_t now = NowMs();
+    CVector camPos = cam::Source();
+    int myArea = me->AreaCode();
+    CVehicle* myVeh = me->VehicleIfIn();
+    float maxRange = Cfg().radioProximityRange;
+
+    // Expire stale synced records.
+    for (auto it = g_syncedWorld.begin(); it != g_syncedWorld.end();) {
+        if (it->second.expiresMs && now >= it->second.expiresMs)
+            it = g_syncedWorld.erase(it);
+        else
+            ++it;
+    }
+
+    struct Candidate {
+        uint32_t key;
+        float dist;
+        bool isNpc;
+        SpatialParams spatial;
+    };
+    std::vector<Candidate> candidates;
+    std::set<uint32_t> seenNpcKeys;
+
+    CVehicle* enteringVeh = EnteringVehicle(me);
+
+    // 1. Scan nearby vehicles for NPC cars playing radio (when enabled & decoder ready).
+    if (Cfg().radioNpc && Cfg().radioProximity && radio_decoder::Ready()) {
+        CPoolHeader* pool = VehiclePool();
+        if (pool && pool->objects && pool->byteMap) {
+            for (int i = 0; i < pool->size; ++i) {
+                if (pool->byteMap[i] & 0x80) continue;
+                CVehicle* v = reinterpret_cast<CVehicle*>(pool->objects + (size_t)i * kVehiclePoolElemSize);
+                if (!v || v == myVeh || v->Health() <= 250.0f) continue;
+                if (v->AreaCode() != myArea || !IsCivilianRadioVehicle(v)) continue;
+
+                CPed* drv = v->Driver();
+                if (!drv || drv == me || drv->IsPlayer() || drv->Health() <= 0.0f) continue;
+                if (Players::Instance().FindByPed(drv) != nullptr) continue;
+
+                CVector pos = v->GetPosition();
+                float dist = (pos - camPos).Length();
+                if (dist > maxRange + 4.0f) continue;
+
+                NetVehicle* nv = Vehicles::Instance().Find(v);
+                uint16_t netId = nv ? nv->netId : 0;
+                int vehHandle = GetVehicleRef(v);
+                uint32_t netKey = netId ? (uint32_t)netId : 0;
+                uint32_t localKey = 0x80000000u | (uint32_t)vehHandle;
+
+                // Preserve any existing live emitter for this vehicle (even if it just got a new netId or its engine
+                // shut off as a carjack animation started!), so we never re-roll or drop an active NPC car radio.
+                uint32_t existingKey = 0;
+                bool existingParked = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_mixMx);
+                    for (auto& [k, we] : g_world) {
+                        if (we.gone || we.fadingOut) continue;
+                        if (k == netKey || k == localKey || (vehHandle >= 0 && we.vehHandle == vehHandle)) {
+                            existingKey = k;
+                            existingParked = we.parked;
+                            we.vehHandle = vehHandle;
+                            if (netId) we.vehNetId = netId;
+                            break;
+                        }
+                    }
+                }
+                if (existingKey != 0) {
+                    if (!existingParked) {
+                        seenNpcKeys.insert(existingKey);
+                        SpatialParams sp = ComputeExteriorSpatial(pos, myArea, v, baseVol, 0.92f);
+                        candidates.push_back({existingKey, dist, true, sp});
+                    }
+                    continue;
+                }
+
+                // Only start a brand-new NPC car radio while the car's engine is running.
+                if (!v->EngineOn()) continue;
+
+                uint32_t key = VehicleKey(v, netId);
+
+                // Check if owner already synced a radio state for this vehicle, else pick deterministically.
+                int8_t station = 13;
+                int32_t trackId = -1;
+                int32_t offsetMs = 0;
+                bool chosen = false;
+
+                if (netId) {
+                    if (auto sit = g_syncedWorld.find(netId); sit != g_syncedWorld.end() && !sit->second.parked) {
+                        station = sit->second.station;
+                        trackId = sit->second.trackId;
+                        offsetMs = sit->second.offsetMs + (int32_t)(now - sit->second.recvMs);
+                        chosen = (station >= 1 && station <= 10 && trackId >= 0);
+                    }
+                }
+                if (!chosen) {
+                    uint32_t h = HashU32(key ^ 0x5A17C0DEu);
+                    if ((h % 1000u) >= (uint32_t)(Cfg().radioNpcChance * 1000.0f)) continue;
+                    station = (int8_t)(1 + ((h >> 10) % 10));
+                    trackId = radio_catalog::PickStationSongTrackId(station, h >> 16);
+                    if (trackId < 0) continue;
+                    offsetMs = (int32_t)((((h >> 20) * 173u) + (now / 1000u) * 1000u) % 150000u);
+                    chosen = true;
+
+                    // If we own this networked NPC vehicle, announce its station/track/offset so other players match.
+                    if (nv && nv->owner == Net().MyId() && Net().Online() && g_announcedNpc.insert(netId).second) {
+                        SendWorldRadio(1, netId, station, trackId, offsetMs, 0);
+                    }
+                }
+
+                seenNpcKeys.insert(key);
+                SpatialParams sp = ComputeExteriorSpatial(pos, myArea, v, baseVol, 0.92f);
+                candidates.push_back({key, dist, true, sp});
+
+                std::lock_guard<std::mutex> lock(g_mixMx);
+                WorldEmitter& we = g_world[key];
+                we.key = key;
+                we.vehNetId = netId;
+                we.vehHandle = vehHandle;
+                we.parked = false;
+                we.exiting = false;
+                we.handingOff = false;
+                we.fadingOut = false;
+                we.localUserTrack = false;
+                we.station = station;
+                we.trackId = trackId;
+                we.startOffsetMs = offsetMs;
+                we.startedMs = now;
+                we.lastDecodedMs = -1;
+                we.lastDecodedAtMs = 0;
+                we.durationMs = 0;
+                we.expiresMs = 0;
+                we.gone = false;
+                we.pendingOpen = true;
+                we.dsp = {};
+            }
+        }
+    }
+
+    // 2. Also ensure remote synced parked cars spawn local emitters when in range.
+    if (Cfg().radioProximity && radio_decoder::Ready()) {
+        for (const auto& [netId, sw] : g_syncedWorld) {
+            if (!sw.parked || sw.station < 1 || sw.station > 11 || sw.trackId < 0) continue;
+            NetVehicle* nv = Vehicles::Instance().Find(netId);
+            if (!nv || !Vehicles::Alive(*nv)) continue;
+            CVehicle* v = nv->veh;
+            if (v == myVeh || (v->Driver() && v->Driver()->Health() > 0.0f) || v->Health() <= 250.0f) continue;
+
+            std::lock_guard<std::mutex> lock(g_mixMx);
+            uint32_t key = (uint32_t)netId;
+            if (g_world.find(key) == g_world.end()) {
+                WorldEmitter& we = g_world[key];
+                we.key = key;
+                we.vehNetId = netId;
+                we.vehHandle = nv->handle;
+                we.parked = true;
+                we.localUserTrack = false;
+                we.station = sw.station;
+                we.trackId = sw.trackId;
+                we.startOffsetMs = sw.offsetMs + (int32_t)(now - sw.recvMs);
+                we.startedMs = now;
+                we.expiresMs = sw.expiresMs;
+                we.gone = false;
+                we.pendingOpen = true;
+            }
+        }
+    }
+
+    // 3. Validate existing parked & NPC emitters and add parked cars to candidate list.
+    {
+        std::lock_guard<std::mutex> lock(g_mixMx);
+        for (auto& [key, we] : g_world) {
+            if (we.gone) continue;
+            if (!we.parked) {
+                if (!seenNpcKeys.count(key)) {
+                    // Keep the radio running when the NPC driver leaves, dies, or is mid-carjack (including the
+                    // frames where CJ's InVehicle() is already true before v->Driver() switches to CJ!).
+                    CVehicle* v = GetVehicle(we.vehHandle);
+                    if (!v && we.vehNetId) {
+                        if (NetVehicle* nv = Vehicles::Instance().Find(we.vehNetId); nv && Vehicles::Alive(*nv)) {
+                            v = nv->veh;
+                            we.vehHandle = nv->handle;
+                        }
+                    }
+                    CPed* curDrv = v ? v->Driver() : nullptr;
+                    bool noAliveDriver = !curDrv || curDrv->Health() <= 0.0f;
+                    bool jackingNow = v && (v == myVeh || v == enteringVeh);
+                    bool otherPlayerDriving =
+                        curDrv && curDrv != me && (curDrv->IsPlayer() || Players::Instance().FindByPed(curDrv) != nullptr);
+                    if (v && !otherPlayerDriving && (noAliveDriver || jackingNow) && v->Health() > 250.0f &&
+                        (v->GetPosition() - camPos).Length() <= maxRange + 4.0f) {
+                        int keepSec = Cfg().radioParkedSeconds > 0 ? Cfg().radioParkedSeconds : 15;
+                        we.parked = true;
+                        we.expiresMs = now + (uint64_t)keepSec * 1000u;
+                    } else {
+                        we.active = false;
+                        we.gone = true;
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            }
+
+            // Parked / handing-off car checks: fade-out completion, expiry, destroyed/deleted, or someone took the wheel.
+            if (we.fadingOut) {
+                SpatialParams zero{};
+                zero.lpAlphaL = we.target.lpAlphaL;
+                zero.lpAlphaR = we.target.lpAlphaR;
+                zero.stereoMix = we.target.stereoMix;
+                zero.itdSamples = we.target.itdSamples;
+                candidates.push_back({key, 0.0f, false, zero});
+                continue;
+            }
+
+            CVehicle* v = GetVehicle(we.vehHandle);
+            if (!v && we.vehNetId) {
+                if (NetVehicle* nv = Vehicles::Instance().Find(we.vehNetId); nv && Vehicles::Alive(*nv)) {
+                    v = nv->veh;
+                    we.vehHandle = nv->handle;
+                }
+            }
+            bool driverBlocks = false;
+            if (v) {
+                CPed* drv = v->Driver();
+                bool aliveDrv = drv && drv->Health() > 0.0f;
+                if (we.handingOff) {
+                    driverBlocks = (aliveDrv && drv != me);
+                } else if (we.exiting) {
+                    if (!aliveDrv) {
+                        we.exiting = false;  // exited or died in seat -> normal parked car now
+                    } else if (drv == me) {
+                        // Still mid-exit: stop only if GTA's own car radio turned back on (cancelled exit).
+                        driverBlocks = Ref<uint8_t*>(kRadioCarSettings) != nullptr;
+                    } else {
+                        driverBlocks = true;
+                    }
+                } else {
+                    // During a carjack animation, the NPC may briefly still be Driver() while CJ is pulling them
+                    // out or climbing in (v == myVeh || v == enteringVeh): don't kill the radio mid-jack!
+                    bool midCarjack =
+                        aliveDrv && drv != me && !drv->IsPlayer() && Players::Instance().FindByPed(drv) == nullptr &&
+                        (v == myVeh || v == enteringVeh || !v->EngineOn());
+                    driverBlocks = aliveDrv && !midCarjack;
+                }
+            }
+            bool stop = !v || v->Health() <= 250.0f || driverBlocks || (we.expiresMs && now >= we.expiresMs);
+            if (stop) {
+                if (we.handingOff && v && v->Health() > 250.0f && !driverBlocks) {
+                    // Handoff safety timeout: fade out smoothly instead of cutting abruptly.
+                    we.fadingOut = true;
+                    SpatialParams zero{};
+                    zero.lpAlphaL = we.target.lpAlphaL;
+                    zero.lpAlphaR = we.target.lpAlphaR;
+                    zero.stereoMix = we.target.stereoMix;
+                    zero.itdSamples = we.target.itdSamples;
+                    candidates.push_back({key, 0.0f, false, zero});
+                    continue;
+                }
+                if (we.vehNetId && Net().Online() && !g_syncedWorld.count(we.vehNetId)) {
+                    SendWorldRadio(3, we.vehNetId);
+                }
+                g_syncedWorld.erase(we.vehNetId);
+                we.active = false;
+                we.gone = true;
+                continue;
+            }
+
+            // Update nearby peer bitmask for parked User Track Player cars so friends hear them too.
+            we.streamMask = 0;
+            if (we.localUserTrack && !we.handingOff && Cfg().radioStream && Cfg().radioProximity && we.vehNetId) {
+                CVector vPos = v->GetPosition();
+                int vArea = v->AreaCode();
+                float proxCutoff = maxRange + 5.0f;
+                for (auto& [id, rp] : Players::Instance().All()) {
+                    if (id < 8 && rp.hasState && rp.state.area == vArea && (rp.state.pos - vPos).Length() <= proxCutoff)
+                        we.streamMask |= (uint8_t)(1u << id);
+                }
+            }
+
+            float dist = (v->GetPosition() - camPos).Length();
+            bool openNow = we.exiting || we.handingOff || (v == myVeh);
+            if (we.handingOff || v == myVeh || dist <= maxRange + 4.0f) {
+                SpatialParams sp = ComputeExteriorSpatial(v->GetPosition(), v->AreaCode(), v, baseVol, 1.0f, openNow);
+                candidates.push_back({key, (we.handingOff || v == myVeh) ? 0.0f : dist, false, sp});
+            } else {
+                we.target = {};
+                we.active = false;
+            }
+        }
+    }
+
+    // 4. Keep at most 2 simultaneous NPC cars (avoiding muddy 3-song street clutter) and kMaxWorldDecoders total,
+    // prioritizing closest vehicles and parked/handoff cars.
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        return a.dist < b.dist;
+    });
+    std::vector<Candidate> selected;
+    selected.reserve(kMaxWorldDecoders);
+    int npcCount = 0;
+    for (const Candidate& c : candidates) {
+        if ((int)selected.size() >= kMaxWorldDecoders) break;
+        if (c.isNpc && npcCount >= 2) continue;
+        if (c.isNpc) ++npcCount;
+        selected.push_back(c);
+    }
+    candidates.swap(selected);
+
+    bool anyActive = !candidates.empty();
+    if (anyActive) EnsureMixerThread();
+
+    std::lock_guard<std::mutex> lock(g_mixMx);
+    for (auto& [key, we] : g_world) {
+        if (we.gone) continue;
+        bool matched = false;
+        for (const Candidate& c : candidates) {
+            if (c.key == key) {
+                we.target = c.spatial;
+                if (!we.active) {
+                    we.active = true;
+                    if (!we.player || !we.player->IsOpen()) we.pendingOpen = true;
+                }
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            we.target = {};
+            we.active = false;
+        }
+    }
+}
+
 }  // namespace
 
 void InstallHooks() {
     mem::HookFn(0x4F1E20, &HookFillBuffer, &g_origFillBuffer, "CAEStreamingChannel::FillBuffer");
     mem::HookFn(0x4F2550, &HookStreamService, &g_origStreamService, "CAEStreamingChannel::Service");
     mem::HookFn(0x4F2200, &HookStreamDtor, &g_origStreamDtor, "CAEStreamingChannel::~CAEStreamingChannel");
-    Net().SetHandler(proto::G_RADIO_AUDIO, [](uint8_t from, Reader& r) { Handle(from, r); });
+    Net().SetHandler(proto::G_RADIO_AUDIO, [](uint8_t from, Reader& r) { HandleAudio(from, r); });
+    Net().SetHandler(proto::G_RADIO_WORLD, [](uint8_t from, Reader& r) { HandleWorld(from, r); });
 }
 
 void OnPrepareStreamAfter(void* channel, int result) {
-    (void)channel;
+    std::lock_guard<std::mutex> lock(g_shadowMx);
     g_shadowValid = (result == 0 && g_filledPrepare);
+    if (channel) g_shadowRate = Field<uint32_t>(channel, 0x40);
     g_filledPrepare = false;
     g_capHaveCursor = false;
     g_playCursor = 0;
@@ -599,21 +1340,22 @@ void OnPrepareStreamAfter(void* channel, int result) {
 
 void SetCaptureTarget(CaptureMode mode, uint8_t recipientMask, uint16_t vehNetId, int8_t station) {
     if (!Cfg().radioStream || recipientMask == 0 || vehNetId == 0) mode = CAPTURE_OFF;
-    g_txMask = recipientMask;
-    g_txVeh = vehNetId;
-    g_txStation = station;
+    g_txMask.store(recipientMask, std::memory_order_relaxed);
+    g_txVeh.store(vehNetId, std::memory_order_relaxed);
+    g_txStation.store(station, std::memory_order_relaxed);
     g_capMode.store((int)mode, std::memory_order_release);
 }
 
 void Update() {
-    // 1. Encode and transmit any captured 20 ms driver radio frames.
+    // 1. Encode and transmit any captured 20 ms driver (or parked User Track) radio frames.
     std::deque<CapFrame> frames;
     {
         std::lock_guard<std::mutex> lock(g_capMx);
         frames.swap(g_capQueue);
     }
-    if (g_capMode.load(std::memory_order_acquire) != CAPTURE_OFF && g_txMask && g_txVeh && Net().Online()) {
+    if (Net().Online()) {
         for (const CapFrame& cf : frames) {
+            if (!cf.mask || !cf.vehNetId || cf.mode == CAPTURE_OFF) continue;
             if (cf.mode != g_txEncMode) {
                 g_txEncMode = cf.mode;
                 g_txEnc.Reset();
@@ -623,9 +1365,9 @@ void Update() {
             std::vector<uint8_t> encoded = qoa::Encode(cf.pcm.data(), nSamples, ch, g_txEnc);
             if (encoded.empty()) continue;
             Writer w(proto::G_RADIO_AUDIO);
-            w.U8(g_txMask);
-            w.U16(g_txVeh);
-            w.I8(g_txStation);
+            w.U8(cf.mask);
+            w.U16(cf.vehNetId);
+            w.I8(cf.station);
             w.U16(g_txSeq++);
             w.U8(cf.mode == CAPTURE_STEREO_24K ? 1 : 0);
             w.Bytes(encoded.data(), encoded.size());
@@ -633,21 +1375,26 @@ void Update() {
         }
     }
 
-    // 2. Refresh 3D spatial & volume parameters for every active incoming car radio stream.
+    // 2. Refresh spatial parameters for incoming remote player radio streams.
     float baseVol = BaseMusicVolume();
     uint64_t now = NowMs();
-    std::lock_guard<std::mutex> lock(g_rxMx);
-    for (auto& [id, st] : g_rx) {
-        if (now - st.lastRecvMs > kStreamAliveMs) {
-            st.target = {};
-            if (st.queue.empty()) st.gone = true;
-            continue;
+    {
+        std::lock_guard<std::mutex> lock(g_mixMx);
+        for (auto& [id, st] : g_rx) {
+            if (now - st.lastRecvMs > kStreamAliveMs) {
+                st.target = {};
+                if (st.queue.empty()) st.gone = true;
+                continue;
+            }
+            st.target = ComputeRemoteSpatial(id, st.vehNetId, st.station, baseVol);
         }
-        st.target = ComputeSpatial(id, st.vehNetId, st.station, baseVol);
     }
+
+    // 3. Update local 3D world emitters (NPC cars + lingering parked cars).
+    UpdateWorldEmitters(baseVol);
 }
 
-void Handle(uint8_t from, Reader& r) {
+void HandleAudio(uint8_t from, Reader& r) {
     uint8_t mask = r.U8();
     uint16_t vehNetId = r.U16();
     int8_t station = r.I8();
@@ -667,9 +1414,9 @@ void Handle(uint8_t from, Reader& r) {
     EnsureMixerThread();
 
     float baseVol = BaseMusicVolume();
-    SpatialParams sp = ComputeSpatial(from, vehNetId, station, baseVol);
+    SpatialParams sp = ComputeRemoteSpatial(from, vehNetId, station, baseVol);
 
-    std::lock_guard<std::mutex> lock(g_rxMx);
+    std::lock_guard<std::mutex> lock(g_mixMx);
     RxStream& st = g_rx[from];
     if (st.hasSeq && (int16_t)(seq - st.lastSeq) <= 0) return;
     st.lastSeq = seq;
@@ -680,7 +1427,6 @@ void Handle(uint8_t from, Reader& r) {
     st.gone = false;
     st.target = sp;
 
-    // Skip queuing audio samples while completely silent (still record lastRecvMs for IsReceivingFrom).
     if (sp.gainL <= 0.0005f && sp.gainR <= 0.0005f && !st.playing) return;
 
     StereoFrame fr{};
@@ -693,8 +1439,260 @@ void Handle(uint8_t from, Reader& r) {
     while (st.queue.size() > kMaxQueue) st.queue.pop_front();
 }
 
+void HandleWorld(uint8_t from, Reader& r) {
+    uint8_t op = r.U8();
+    uint16_t vehNetId = r.U16();
+    if (!r.Ok() || from == Net().MyId() || vehNetId == 0) return;
+
+    if (op == 1 || op == 2) {
+        int8_t station = r.I8();
+        int32_t trackId = r.I32();
+        int32_t offsetMs = r.I32();
+        uint16_t ttlSec = r.U16();
+        if (!r.Ok() || station <= 0 || station >= 13 || trackId < 0 || offsetMs < 0) return;
+        SyncedWorldRadio sw;
+        sw.parked = (op == 2);
+        sw.station = station;
+        sw.trackId = trackId;
+        sw.offsetMs = offsetMs;
+        sw.recvMs = NowMs();
+        sw.expiresMs = ttlSec ? (sw.recvMs + (uint64_t)std::min<uint16_t>(ttlSec, 300) * 1000u) : 0;
+        g_syncedWorld[vehNetId] = sw;
+
+        // If an emitter already existed for this vehicle, refresh it with the synced state.
+        std::lock_guard<std::mutex> lock(g_mixMx);
+        if (auto it = g_world.find((uint32_t)vehNetId); it != g_world.end()) {
+            it->second.parked = sw.parked;
+            it->second.exiting = false;
+            it->second.handingOff = false;
+            it->second.fadingOut = false;
+            it->second.station = sw.station;
+            it->second.trackId = sw.trackId;
+            it->second.startOffsetMs = sw.offsetMs;
+            it->second.startedMs = sw.recvMs;
+            it->second.expiresMs = sw.expiresMs;
+            it->second.pendingOpen = true;
+            it->second.gone = false;
+        }
+    } else if (op == 3) {
+        g_syncedWorld.erase(vehNetId);
+        std::lock_guard<std::mutex> lock(g_mixMx);
+        if (auto it = g_world.find((uint32_t)vehNetId); it != g_world.end()) {
+            it->second.active = false;
+            it->second.gone = true;
+        }
+    } else if (op == 4) {
+        std::string title = r.Str(64);
+        if (!r.Ok()) return;
+        g_remoteTitles[from] = {vehNetId, std::move(title), NowMs()};
+    }
+}
+
+void StartParkedCar(CVehicle* veh, uint16_t vehNetId, int8_t station, int32_t trackId, int32_t playTimeMs,
+                    const std::wstring& userTrackFile, bool exiting) {
+    if (!veh || Cfg().radioParkedSeconds <= 0 || !Cfg().radioProximity) return;
+    if (station <= 0 || station >= 13) return;
+    if (veh->Health() <= 250.0f) return;
+
+    if (!radio_decoder::Ready()) radio_decoder::Init(Cfg().gameDir);
+
+    uint32_t key = VehicleKey(veh, vehNetId);
+    uint64_t now = NowMs();
+    uint64_t expires = now + (uint64_t)Cfg().radioParkedSeconds * 1000u;
+
+    if (station == kStationUserTracks) {
+        // Prefer direct local file decode (.ogg / .wav); fall back to remaining shadow ring tail (~3-4 s).
+        std::vector<int16_t> tail;
+        bool useFile = !userTrackFile.empty() &&
+                       ((userTrackFile.size() >= 4 && _wcsicmp(userTrackFile.c_str() + userTrackFile.size() - 4, L".ogg") == 0) ||
+                        (userTrackFile.size() >= 4 && _wcsicmp(userTrackFile.c_str() + userTrackFile.size() - 4, L".wav") == 0));
+        if (!useFile) {
+            tail = SnapshotShadowTail24k();
+            if (tail.empty()) return;
+        }
+
+        EnsureMixerThread();
+        std::lock_guard<std::mutex> lock(g_mixMx);
+        WorldEmitter& we = g_world[key];
+        we.key = key;
+        we.vehNetId = vehNetId;
+        we.vehHandle = GetVehicleRef(veh);
+        we.parked = true;
+        we.exiting = exiting;
+        we.handingOff = false;
+        we.fadingOut = false;
+        we.localUserTrack = true;
+        we.station = kStationUserTracks;
+        we.trackId = trackId;
+        we.startOffsetMs = std::max(playTimeMs, 0);
+        we.startedMs = now;
+        we.lastDecodedMs = -1;
+        we.lastDecodedAtMs = 0;
+        we.durationMs = 0;
+        we.expiresMs = expires;
+        we.gone = false;
+        we.pendingOpen = true;
+        we.pendingLocalFile = useFile ? userTrackFile : std::wstring();
+        we.pendingPcmBuf = std::move(tail);
+        we.dsp = {};
+        we.dsp.fastAttack = exiting;
+        LOGI("Radio: parked car %04X keeps User Track Player on (%ds)", vehNetId, Cfg().radioParkedSeconds);
+        return;
+    }
+
+    if (!radio_decoder::Ready() || trackId < 0) return;
+
+    EnsureMixerThread();
+    {
+        std::lock_guard<std::mutex> lock(g_mixMx);
+        WorldEmitter& we = g_world[key];
+        we.key = key;
+        we.vehNetId = vehNetId;
+        we.vehHandle = GetVehicleRef(veh);
+        we.parked = true;
+        we.exiting = exiting;
+        we.handingOff = false;
+        we.fadingOut = false;
+        we.localUserTrack = false;
+        we.station = station;
+        we.trackId = trackId;
+        we.startOffsetMs = std::max(playTimeMs, 0);
+        we.startedMs = now;
+        we.lastDecodedMs = -1;
+        we.lastDecodedAtMs = 0;
+        we.durationMs = 0;
+        we.expiresMs = expires;
+        we.gone = false;
+        we.pendingOpen = true;
+        we.pendingLocalFile.clear();
+        we.pendingPcmBuf.clear();
+        we.dsp = {};
+        we.dsp.fastAttack = exiting;
+    }
+
+    if (vehNetId && Net().Online()) {
+        SendWorldRadio(2, vehNetId, station, trackId, std::max(playTimeMs, 0), (uint16_t)Cfg().radioParkedSeconds);
+    }
+    LOGI("Radio: parked car %04X keeps station %d (track %d) on for %ds", vehNetId, station, trackId,
+         Cfg().radioParkedSeconds);
+}
+
+void StopVehicleRadio(CVehicle* veh, uint16_t vehNetId, bool broadcastStop) {
+    if (!veh && vehNetId == 0) return;
+    int vehHandle = veh ? GetVehicleRef(veh) : -1;
+    uint32_t netKey = vehNetId ? (uint32_t)vehNetId : 0;
+    uint32_t localKey = vehHandle >= 0 ? (0x80000000u | (uint32_t)vehHandle) : 0;
+    bool had = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mixMx);
+        for (auto& [k, we] : g_world) {
+            if (k == netKey || k == localKey || (vehHandle >= 0 && we.vehHandle == vehHandle)) {
+                had = had || !we.gone;
+                we.active = false;
+                we.gone = true;
+            }
+        }
+    }
+    if (vehNetId) g_syncedWorld.erase(vehNetId);
+    if (broadcastStop && had && vehNetId && Net().Online()) {
+        SendWorldRadio(3, vehNetId);
+    }
+}
+
+void BeginHandoffVehicleRadio(CVehicle* veh, uint16_t vehNetId, bool broadcastStop) {
+    if (!veh && vehNetId == 0) return;
+    int vehHandle = veh ? GetVehicleRef(veh) : -1;
+    uint32_t netKey = vehNetId ? (uint32_t)vehNetId : 0;
+    uint32_t localKey = vehHandle >= 0 ? (0x80000000u | (uint32_t)vehHandle) : 0;
+    uint64_t now = NowMs();
+    bool had = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mixMx);
+        for (auto& [k, we] : g_world) {
+            if (we.gone) continue;
+            if (k == netKey || k == localKey || (vehHandle >= 0 && we.vehHandle == vehHandle)) {
+                had = true;
+                we.parked = true;
+                we.exiting = false;
+                we.handingOff = true;
+                we.fadingOut = false;
+                we.dsp.fastFadeOut = false;
+                we.expiresMs = now + 1800;
+            }
+        }
+    }
+    if (vehNetId) g_syncedWorld.erase(vehNetId);
+    if (broadcastStop && had && vehNetId && Net().Online()) {
+        SendWorldRadio(3, vehNetId);
+    }
+}
+
+void FinishHandoffVehicleRadio(CVehicle* veh, uint16_t vehNetId) {
+    if (!veh && vehNetId == 0) return;
+    int vehHandle = veh ? GetVehicleRef(veh) : -1;
+    uint32_t netKey = vehNetId ? (uint32_t)vehNetId : 0;
+    uint32_t localKey = vehHandle >= 0 ? (0x80000000u | (uint32_t)vehHandle) : 0;
+    std::lock_guard<std::mutex> lock(g_mixMx);
+    for (auto& [k, we] : g_world) {
+        if (we.gone || !we.handingOff) continue;
+        if (k == netKey || k == localKey || (vehHandle >= 0 && we.vehHandle == vehHandle)) {
+            we.fadingOut = true;
+            we.dsp.fastFadeOut = true;
+            we.target.gainL = 0.0f;
+            we.target.gainR = 0.0f;
+        }
+    }
+}
+
+bool QueryVehicleRadio(CVehicle* veh, uint16_t vehNetId, int8_t& outStation, int32_t& outTrackId, int32_t& outOffsetMs,
+                       int32_t* outDurationMs) {
+    if (!veh && vehNetId == 0) return false;
+    int vehHandle = veh ? GetVehicleRef(veh) : -1;
+    uint32_t netKey = vehNetId ? (uint32_t)vehNetId : 0;
+    uint32_t localKey = vehHandle >= 0 ? (0x80000000u | (uint32_t)vehHandle) : 0;
+    uint64_t now = NowMs();
+    std::lock_guard<std::mutex> lock(g_mixMx);
+    for (auto& [k, we] : g_world) {
+        if (we.gone || we.fadingOut) continue;
+        if (k == netKey || k == localKey || (vehHandle >= 0 && we.vehHandle == vehHandle)) {
+            if (we.station <= 0 || we.station >= 13) return false;
+            outStation = we.station;
+            outTrackId = we.trackId;
+            if (we.lastDecodedMs >= 0 && we.lastDecodedAtMs > 0) {
+                // Subtract WinMM in-flight output latency (~80 ms) so GTA's native stream matches what is hitting
+                // the speakers right now rather than what was decoded 4 frames ahead.
+                constexpr int32_t kWinmmLatencyMs = kTargetInFlight * 20;
+                int32_t heard = we.lastDecodedMs - kWinmmLatencyMs + (int32_t)(now - we.lastDecodedAtMs);
+                outOffsetMs = std::max(heard, 0);
+            } else {
+                outOffsetMs = std::max(we.startOffsetMs + (int32_t)(now - we.startedMs), 0);
+            }
+            if (outDurationMs) *outDurationMs = we.durationMs;
+            return true;
+        }
+    }
+    return false;
+}
+
+void BroadcastUserTrackTitle(uint16_t vehNetId, const std::string& title) {
+    if (!Net().Online() || vehNetId == 0) return;
+    Writer w(proto::G_RADIO_WORLD);
+    w.U8(4);
+    w.U16(vehNetId);
+    w.Str(title, 64);
+    Net().Send(proto::CH_RELIABLE, w);
+}
+
+std::string RemoteUserTrackTitle(uint8_t driverId, uint16_t vehNetId) {
+    auto it = g_remoteTitles.find(driverId);
+    if (it == g_remoteTitles.end() || it->second.vehNetId != vehNetId) return {};
+    if (NowMs() - it->second.recvMs > 15000) return {};
+    return it->second.title;
+}
+
 void OnPeerLeave(uint8_t id) {
-    std::lock_guard<std::mutex> lock(g_rxMx);
+    g_remoteTitles.erase(id);
+    std::lock_guard<std::mutex> lock(g_mixMx);
     if (auto it = g_rx.find(id); it != g_rx.end()) {
         it->second.queue.clear();
         it->second.gone = true;
@@ -703,27 +1701,34 @@ void OnPeerLeave(uint8_t id) {
 
 void Reset() {
     g_capMode.store(CAPTURE_OFF, std::memory_order_release);
-    g_txMask = 0;
-    g_txVeh = 0;
-    g_txStation = 13;
+    g_txMask.store(0, std::memory_order_relaxed);
+    g_txVeh.store(0, std::memory_order_relaxed);
+    g_txStation.store(13, std::memory_order_relaxed);
     g_txEncMode = CAPTURE_OFF;
     g_txEnc.Reset();
+    g_syncedWorld.clear();
+    g_announcedNpc.clear();
+    g_remoteTitles.clear();
     {
         std::lock_guard<std::mutex> lock(g_capMx);
         g_capQueue.clear();
     }
     {
-        std::lock_guard<std::mutex> lock(g_rxMx);
+        std::lock_guard<std::mutex> lock(g_mixMx);
         for (auto& [id, st] : g_rx) {
             st.queue.clear();
             st.target = {};
             st.gone = true;
         }
+        for (auto& [key, we] : g_world) {
+            we.active = false;
+            we.gone = true;
+        }
     }
 }
 
 bool IsReceivingFrom(uint8_t driverId, uint16_t vehNetId, int8_t station) {
-    std::lock_guard<std::mutex> lock(g_rxMx);
+    std::lock_guard<std::mutex> lock(g_mixMx);
     auto it = g_rx.find(driverId);
     if (it == g_rx.end()) return false;
     const RxStream& st = it->second;

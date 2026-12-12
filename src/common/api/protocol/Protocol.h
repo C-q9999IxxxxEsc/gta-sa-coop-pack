@@ -282,6 +282,10 @@ enum MsgId : uint8_t {
                               // u8 type, u8 direction: the CEventKnockOffBike that threw that player's copy off here; its
                               // own game knocks its player off with the same one. A game with no handler for it (before
                               // 28.11) gets off the bike as before: no new protocol version
+    G_RADIO_WORLD = 191,      // reliable: world car radio sync (Radio.cpp / RadioStream.cpp): u8 op;
+                              // 1=NPC car radio, 2=parked car radio: u16 vehNetId, i8 station, i32 trackId, i32 offsetMs, u16 ttlSec;
+                              // 3=stop world radio: u16 vehNetId;
+                              // 4=driver User Track title for passenger HUD: u16 vehNetId, str title (max 64)
 
     G_VOICE = 200,            // unreliable: voice frame
     G_RADIO_AUDIO = 201,      // unreliable (CH_VOICE): live car radio audio (RadioStream.cpp): u8 recipientMask,

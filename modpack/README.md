@@ -13,7 +13,7 @@ modpack/hot-reload/          Dev-only DevHotReload.asi host & C ABI (release=fal
 modpack/directory-limits/    Lightweight GTA SA 1.0 US Clothes & Cutscene directory limit adjuster
 modpack/shopping-compat/     Shopping compatibility shim (registered via mod.json)
 modpack/config/              Non-personal defaults
-modpack/installer/           Setup (with mod picker & in-place updates), uninstall, play scripts
+modpack/launcher/            Portable GUI launcher, linked game-instance engine, reset & play scripts
 modpack/dependencies.json    Audited third-party mod metadata, dependencies, versions and credits
 modpack/dependencies.lock.json Exact file and dependency-archive SHA-256 values
 modpack/tests/               Registry, sync, installer and package regression tests
@@ -159,19 +159,20 @@ Clothing and cutscene directory limits are handled by our repo-built
 fastman92 Limit Adjuster, avoiding third-party startup popups while keeping
 `dependencies.lock.json` compatible with the `modpack-dependencies-v1` archive.
 
-## Installer behavior
+## Launcher & linked instance behavior
 
-Preflight verifies the exact executable, every payload checksum, duplicate
-plugins, ASI loader compatibility and conflicting VirtualStore files. It does
-not run the game. Existing personal co-op and Mod Loader INIs are preserved;
-fresh installs receive shared defaults. Unknown duplicate plugins and old
-VirtualStore overlays are reported for explicit resolution.
+The player release ships the portable GUI Launcher (`Play-Coop.cmd` -> `Launcher.ps1` -> `Instance.ps1`).
+Instead of modifying the user's GTA San Andreas folder, `Instance.ps1` verifies the audited 1.0 US
+`gta_sa.exe` and stock `vorbisFile.dll`/`vorbisHooked.dll`, links base asset folders (`anim`, `audio`,
+`data`, `models`, `movies`, `text`) into `instance/` via NTFS junctions (0 extra GB, no elevation
+needed), hardlinks/copies vanilla root binaries, copies only the selected verified payload files, and
+optionally overlays private third-party mods from `local-mods/`.
 
-All backups are verified before any payload copy. A persisted receipt allows
-rollback after errors or interrupted installation. Re-running `Setup.cmd` on an
-existing install supports **in-place mod toggling and version updates** while
-carrying forward the original pre-modpack backup baseline. Uninstall preserves
-modified files in recovery storage; it never recursively deletes game/save directories.
+Rebuilding or resetting (`Reset-Instance.cmd`) unlinks all directory junctions first via
+`[IO.Directory]::Delete($path, $false)` so neither the base GTA folder nor `local-mods/` can ever be
+modified or deleted. Personal configs (`coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
+`scripts/PedRobbery.ini`, `scripts/Pigeons.ini`) are preserved across rebuilds, and an input fingerprint
+cache skips rebuilding when nothing changed.
 
 ## Known follow-up work
 

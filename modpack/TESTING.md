@@ -12,21 +12,17 @@ python tools/modpack.py verify
 python tools/modpack.py build
 ```
 
-Tests create disposable fixture directories, never install into the live game.
-The real release can also be preflighted with `Install.ps1 -CheckOnly`.
+Tests create disposable fixture directories and never touch the live game.
 
 ## Interactive, two PCs
 
-- Install on a separate clean supported GTA copy, including a path containing spaces.
-- Start through Play-Modpack.cmd; confirm the modpack version/commit in coop.log.
+- Extract the release ZIP outside the GTA folder (including a path with spaces) and double-click `Play-Coop.cmd`.
+- Point **Base GTA Folder** at a supported GTA SA 1.0 US copy (clean or unclean) and click **Play GTA SA**; confirm the original GTA folder is untouched and the modpack version/commit appear in `instance\coop\coop.log`.
 - Verify F9 hosting, invitation and joining with matching pack versions.
 - Check menu mouse input (Esc/F9/Alt-Tab) and occupied-seat car entry (passenger redirect instead of carjacking).
 - Visit clothing stores; buy and equip new items, leave the store, save and reload.
-- Check the shopping diagnostic says loaded and protections restored.
+- Check `%TEMP%\ShoppingDatCompatibility.log` says loaded and protections restored, and `%TEMP%\DirectoryLimits.log` says APPLIED.
 - Confirm borderless display at monitor resolution, Display Setup resolution switching, widescreen HUD and Framerate Vigilante with limiter on.
 - Run a story mission together and save/load both players' progress.
-- Uninstall; verify prior files return and saves/server profiles remain.
-
-Test Program Files/elevation and VirtualStore migration separately from the
-normal writable-folder installation. Automatic tests cannot exercise Windows
-UAC consent or the actual game's plugin initialization.
+- Toggle a mod off in `Play-Coop.cmd` and relaunch; confirm its `.asi` is removed and `coop.ini` is preserved.
+- Click **Reset Instance** (or run `Reset-Instance.cmd`); verify `instance/` is removed while the original GTA folder, `local-mods/`, and saves remain untouched.

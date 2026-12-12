@@ -167,7 +167,7 @@ class ModpackSyncAndCliTests(unittest.TestCase):
         self._put(self.repo, "modpack/version.json", json.dumps({"version": "0.1.0", "dependencyRelease": "v1"}).encode())
         self._put(self.repo, "modpack/CREDITS.md", b"Credits")
         self._put(self.repo, "modpack/config/coop/coop.ini", b"[game]\nwindowed=1\n")
-        self._put(self.repo, "modpack/installer/Play-Modpack.cmd", b"@echo off\n")
+        self._put(self.repo, "modpack/launcher/Play-Modpack.cmd", b"@echo off\n")
         self._put(self.repo, "package/coop/packs/default.txt", b"pack")
 
         # Built binaries

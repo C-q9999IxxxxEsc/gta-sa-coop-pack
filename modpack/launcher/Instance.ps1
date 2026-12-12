@@ -98,8 +98,35 @@ function Split-IdList([string[]]$Values) {
 }
 
 function Assert-GameClosed {
-    if (Get-Process -Name gta_sa,coop-server -ErrorAction SilentlyContinue) {
-        throw 'Close GTA San Andreas and coop-server before modifying the game instance.'
+    $running = @(Get-Process -Name gta_sa,coop-server -ErrorAction SilentlyContinue)
+    if ($running.Count -gt 0) {
+        $desc = ($running | ForEach-Object { "$($_.ProcessName) (PID $($_.Id))" }) -join ', '
+        throw "Close GTA San Andreas and coop-server before modifying the game instance. Running: $desc"
+    }
+}
+
+function Focus-RunningGameWindow {
+    $procs = @(Get-Process -Name gta_sa -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
+    if ($procs.Count -eq 0) { return }
+    try {
+        Add-Type -Namespace 'CoopLauncherWin32' -Name 'Native' -MemberDefinition @'
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            public static extern bool SetForegroundWindow(System.IntPtr hWnd);
+'@ -ErrorAction SilentlyContinue
+        $hwnd = $procs[0].MainWindowHandle
+        [void][CoopLauncherWin32.Native]::ShowWindowAsync($hwnd, 9)
+        [void][CoopLauncherWin32.Native]::SetForegroundWindow($hwnd)
+    } catch {}
+}
+
+function Assert-NotAlreadyRunningForLaunch {
+    $running = @(Get-Process -Name gta_sa -ErrorAction SilentlyContinue)
+    if ($running.Count -gt 0) {
+        Focus-RunningGameWindow
+        $pids = ($running | ForEach-Object { $_.Id }) -join ', '
+        throw "GTA San Andreas is already running (PID $pids). Close it first or switch to the existing window (Mod Loader crashes if two GTA processes run at once)."
     }
 }
 
@@ -501,9 +528,12 @@ try {
     }
 
     if ($cacheHit) {
-        Write-Host "Game instance up to date (fast launch): $InstanceDir"
         if ($Launch) {
-            Start-Process -FilePath (Join-Path $InstanceDir 'gta_sa.exe') -WorkingDirectory $InstanceDir
+            Assert-NotAlreadyRunningForLaunch
+            Write-Host "Game instance up to date (fast launch): $InstanceDir"
+            Start-Process -FilePath (Join-Path $InstanceDir 'gta_sa.exe') -WorkingDirectory $InstanceDir -WindowStyle Normal
+        } else {
+            Write-Host "Game instance up to date (fast launch): $InstanceDir"
         }
         exit 0
     }
@@ -618,7 +648,8 @@ try {
     }
 
     if ($Launch) {
-        Start-Process -FilePath (Join-Path $InstanceDir 'gta_sa.exe') -WorkingDirectory $InstanceDir
+        Assert-NotAlreadyRunningForLaunch
+        Start-Process -FilePath (Join-Path $InstanceDir 'gta_sa.exe') -WorkingDirectory $InstanceDir -WindowStyle Normal
     }
 } catch {
     [Console]::Error.WriteLine("ERROR: $($_.Exception.Message)")

@@ -293,7 +293,7 @@ def _collect_component_files(
                     add_file("coop/licenses/" + p.name, "core", src=p, preserve=False)
         if (PACK / "CREDITS.md").is_file():
             add_file("coop/licenses/MODPACK-CREDITS.md", "core", src=PACK / "CREDITS.md", preserve=False)
-        add_file("Play-Modpack.cmd", "core", src=PACK / "installer/Play-Modpack.cmd", preserve=False)
+        add_file("Play-Modpack.cmd", "core", src=PACK / "launcher/Play-Modpack.cmd", preserve=False)
         if include_build_info and identity is not None:
             raw = (json.dumps(identity, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             add_file("coop/modpack-build.json", "core", content=raw, preserve=False)
@@ -396,8 +396,6 @@ def assemble(
         "files": entries,
     }
     write_json(out / "manifest.json", manifest)
-    for name in ("Install.ps1", "Setup.cmd", "Uninstall.cmd"):
-        shutil.copyfile(PACK / "installer" / name, out / name)
     for name in ("Play-Coop.cmd", "Launcher.ps1", "Instance.ps1", "Reset-Instance.cmd"):
         shutil.copyfile(PACK / "launcher" / name, out / name)
     shutil.copyfile(PACK / "PLAYER-README.md", out / "START-HERE.md")

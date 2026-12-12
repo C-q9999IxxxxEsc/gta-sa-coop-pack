@@ -25,6 +25,22 @@ Add-Type -AssemblyName System.Drawing
 
 $instanceScript = Join-Path $PSScriptRoot 'Instance.ps1'
 
+function Focus-RunningGameWindow {
+    $procs = @(Get-Process -Name gta_sa -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
+    if ($procs.Count -eq 0) { return }
+    try {
+        Add-Type -Namespace 'CoopLauncherGuiWin32' -Name 'Native' -MemberDefinition @'
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            public static extern bool SetForegroundWindow(System.IntPtr hWnd);
+'@ -ErrorAction SilentlyContinue
+        $hwnd = $procs[0].MainWindowHandle
+        [void][CoopLauncherGuiWin32.Native]::ShowWindowAsync($hwnd, 9)
+        [void][CoopLauncherGuiWin32.Native]::SetForegroundWindow($hwnd)
+    } catch {}
+}
+
 function Show-ErrorBox([string]$Message, [string]$Title = 'GTA SA Co-op Launcher') {
     [void][System.Windows.Forms.MessageBox]::Show(
         $Message,
@@ -725,6 +741,16 @@ try {
 
     $runSync = {
         param([bool]$DoLaunch, [bool]$DoForceRebuild)
+        if ($DoLaunch) {
+            $runningGta = @(Get-Process -Name gta_sa -ErrorAction SilentlyContinue)
+            if ($runningGta.Count -gt 0) {
+                Focus-RunningGameWindow
+                $pids = ($runningGta | ForEach-Object { $_.Id }) -join ', '
+                $lblStatus.Text = "GTA San Andreas is already running (PID $pids)."
+                Show-ErrorBox "GTA San Andreas is already running (PID $pids).`r`n`r`nSwitch to the open game window or close it before launching again (Mod Loader crashes if two GTA processes run at once)."
+                return $false
+            }
+        }
         & $savePreferences
         $chosenMods = @(& $getCheckedIds)
         $argsList = [Collections.Generic.List[string]]::new()
@@ -738,7 +764,6 @@ try {
             $argsList.Add('-DisableLocalMods')
         }
         if ($DoForceRebuild) { $argsList.Add('-ForceRebuild') }
-        if ($DoLaunch) { $argsList.Add('-Launch') }
 
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         $btnPlay.Enabled = $false
@@ -753,6 +778,10 @@ try {
                 $lblStatus.Text = 'Action failed.'
                 Show-ErrorBox $errText
                 return $false
+            }
+            if ($DoLaunch) {
+                # Launch gta_sa.exe directly from the foreground GUI process so Windows grants foreground focus.
+                Start-Process -FilePath (Join-Path $script:activeInstanceDir 'gta_sa.exe') -WorkingDirectory $script:activeInstanceDir -WindowStyle Normal
             }
             $firstLine = ($result.StdOut -split "`r?`n" | Select-Object -First 1)
             $lblStatus.Text = if ($DoLaunch) { "Launched! ($firstLine)" } else { $firstLine }

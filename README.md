@@ -5,10 +5,10 @@ A multiplayer modpack for **classic GTA San Andreas (Windows)**, built on [SA:CO
 ## Requirements
 
 - A working Windows installation of **GTA San Andreas 1.0 US** (`gta_sa.exe`, `14,383,616` bytes, SHA-256 `a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26`).
-- The game itself is not included. Unmodified Steam/Rockstar Launcher builds, other versions, and Definitive Edition are rejected before installation—Setup does not downgrade or replace `gta_sa.exe`.
-- A writable folder outside `Program Files` (such as `C:\Games\GTA San Andreas`) is recommended. Every player should install the same release version.
+- The game itself is not included. Unmodified Steam/Rockstar Launcher builds, other versions, and Definitive Edition are rejected before launch—the Launcher does not downgrade or replace `gta_sa.exe`.
+- Your original GTA folder is **never modified** (even if it lives in `Program Files` or has old mods in it). Every player should run the same release version.
 
-## Quick Start (Launcher — Recommended)
+## Quick Start
 
 1. Download `GTA-SA-Coop-Pack-<version>.zip` from **Releases** (not GitHub's "Source code" ZIP) and extract it anywhere **outside** your GTA folder (e.g. `C:\Games\GTA-SA-Coop-Pack`).
 2. Double-click **`Play-Coop.cmd`** to open the GUI Launcher:
@@ -17,15 +17,13 @@ A multiplayer modpack for **classic GTA San Andreas (Windows)**, built on [SA:CO
    - Click **Play GTA SA** (creates a zero-extra-GB linked `instance/` folder and caches it for instant relaunches).
 3. Press **F9** in-game to host or join a co-op session.
 
-*(Prefer installing directly into your GTA folder instead? Run **`Setup.cmd`** and launch via `Play-Modpack.cmd`, or remove via **`Uninstall.cmd`**. See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for details.)*
+See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and extra CLI options.
 
-## Configure Mods, Update & Uninstall
+## Configure Mods, Update & Reset
 
-1. **Toggle optional mods or update in place:** Close GTA San Andreas and re-run **`Setup.cmd`** against the same game folder. Unchecked optional mods are removed cleanly and newer releases update in place while preserving your configs and original backups.
-2. **Full uninstall:** Close GTA San Andreas and double-click **`Uninstall.cmd`** from the extracted release folder, then select the same GTA San Andreas folder.
-   - Removes files added by the pack and restores the original backed-up files.
-   - Any pack files you modified after installation are preserved under `<game>\.gta-sa-coop-pack\transactions\<id>\modified\`.
-   - Saves, server progress, and player profiles are not touched.
+1. **Toggle optional mods or add private mods:** Open **`Play-Coop.cmd`**, check/uncheck pack mods (or drop private mods into `local-mods/`), and click **Play GTA SA**. Your edited `.ini` configs are preserved automatically.
+2. **Update to a newer release:** Extract the new release ZIP, open **`Play-Coop.cmd`** (or point **Modpack Folder** at the new folder), and click **Play GTA SA**.
+3. **Remove / Reset:** Click **Reset Instance** in the Launcher (or run **`Reset-Instance.cmd`**) to safely unlink base folders and delete `instance/`, then delete the extracted pack folder. Your original GTA folder, saves, and `local-mods/` are never touched.
 
 ## Included
 

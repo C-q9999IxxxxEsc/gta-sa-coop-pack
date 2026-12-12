@@ -398,6 +398,8 @@ def assemble(
     write_json(out / "manifest.json", manifest)
     for name in ("Install.ps1", "Setup.cmd", "Uninstall.cmd"):
         shutil.copyfile(PACK / "installer" / name, out / name)
+    for name in ("Play-Coop.cmd", "Launcher.ps1", "Instance.ps1", "Reset-Instance.cmd"):
+        shutil.copyfile(PACK / "launcher" / name, out / name)
     shutil.copyfile(PACK / "PLAYER-README.md", out / "START-HERE.md")
     shutil.copyfile(LOCK, out / LOCK.name)
     shutil.copyfile(PACK / "dependencies.json", out / "dependencies.json")

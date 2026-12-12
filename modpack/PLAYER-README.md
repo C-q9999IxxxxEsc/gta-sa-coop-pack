@@ -10,13 +10,30 @@
 - A clean game copy is recommended. Both players should install the same modpack version.
 - Keep GTA's frame limiter enabled for Framerate Vigilante's configured 60 FPS limit.
 
-## Install and play
+## Quick start with the Launcher (Recommended)
 
-Extract the entire release ZIP, run **Setup.cmd**, select the GTA folder, and
-choose which optional mods to enable in the checkbox picker (dependencies are
-selected automatically). If the directory needs administrator access, Windows
-may ask for elevation.
-Start **Play-Modpack.cmd** from the game folder normally (not as administrator).
+Extract the entire release ZIP anywhere **outside** your GTA San Andreas folder
+(for example `C:\Games\GTA-SA-Coop-Pack`), then double-click **`Play-Coop.cmd`**:
+
+1. Pick your GTA San Andreas 1.0 US folder once. Your original GTA folder is
+   **never modified**—the launcher links vanilla base folders into `instance/`
+   with 0 extra GB of disk space and completely ignores any leftover/unclean mods
+   sitting in your original GTA folder.
+2. Check/uncheck optional pack mods (dependencies are managed automatically), and
+   optionally click **Open local-mods** to drop private/third-party mods into
+   `local-mods/scripts/` or `local-mods/modloader/<ModName>/`.
+3. Click **Play GTA SA**. Subsequent launches skip rebuilding whenever nothing
+   changed. Use **Reset Instance** (or **`Reset-Instance.cmd`**) anytime to
+   cleanly remove `instance/` without touching your original GTA folder or
+   `local-mods/`.
+
+## Alternative: Direct install into your GTA folder
+
+If you prefer installing directly into your GTA folder instead of using the
+Launcher, run **`Setup.cmd`**, select the GTA folder, and choose which optional
+mods to enable in the checkbox picker (dependencies are selected automatically).
+If the directory needs administrator access, Windows may ask for elevation.
+Start **`Play-Modpack.cmd`** from the game folder normally (not as administrator).
 
 Press **F9** for the co-op menu. The host creates a server and shares the invite
 code; the other player joins using that code. Mouse and car-entry fixes are

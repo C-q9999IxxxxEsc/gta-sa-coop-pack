@@ -15,3 +15,6 @@ __pycache__/
 /.modpack-test/
 /.modpack-dev.json
 /.dev-config.json
+launcher-config.json
+/modpack/launcher/instance/
+/modpack/launcher/local-mods/

@@ -8,15 +8,16 @@ A multiplayer modpack for **classic GTA San Andreas (Windows)**, built on [SA:CO
 - The game itself is not included. Unmodified Steam/Rockstar Launcher builds, other versions, and Definitive Edition are rejected before installation—Setup does not downgrade or replace `gta_sa.exe`.
 - A writable folder outside `Program Files` (such as `C:\Games\GTA San Andreas`) is recommended. Every player should install the same release version.
 
-## Install & Play
+## Quick Start (Launcher — Recommended)
 
-1. Download `GTA-SA-Coop-Pack-<version>.zip` from **Releases** (not GitHub's "Source code" ZIP) and extract it.
-2. Close GTA San Andreas if it is running, double-click **`Setup.cmd`**, select your GTA San Andreas folder, and pick which optional mods to install.
-   - Setup verifies your `gta_sa.exe` and the pack payload, backs up any replaced files, and installs the chosen mods.
-3. Run **`Play-Modpack.cmd`** in your game folder to start the game.
-4. Press **F9** in-game to host or join a co-op session.
+1. Download `GTA-SA-Coop-Pack-<version>.zip` from **Releases** (not GitHub's "Source code" ZIP) and extract it anywhere **outside** your GTA folder (e.g. `C:\Games\GTA-SA-Coop-Pack`).
+2. Double-click **`Play-Coop.cmd`** to open the GUI Launcher:
+   - Select your GTA San Andreas 1.0 US folder once (read-only — your original game folder is never modified, and leftover mods in it are completely ignored).
+   - Toggle which pack mods you want enabled, or click **Open local-mods** to layer private/third-party mods on top.
+   - Click **Play GTA SA** (creates a zero-extra-GB linked `instance/` folder and caches it for instant relaunches).
+3. Press **F9** in-game to host or join a co-op session.
 
-See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and extra options (such as `-CheckOnly` dry-run verification).
+*(Prefer installing directly into your GTA folder instead? Run **`Setup.cmd`** and launch via `Play-Modpack.cmd`, or remove via **`Uninstall.cmd`**. See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for details.)*
 
 ## Configure Mods, Update & Uninstall
 

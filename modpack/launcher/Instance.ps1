@@ -426,6 +426,11 @@ try {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
     if ($manifest.schemaVersion -notin @(1, 2)) { throw 'Unsupported manifest schemaVersion.' }
     $manifestHash = Get-Sha256 $manifestPath
+    if ($manifest.PSObject.Properties['assetComponents']) {
+        . (Join-Path $PSScriptRoot 'Updater.ps1')
+        $hasAssets = Select-InstalledContent $PackDir $manifest
+        $manifestHash += "|assets=$hasAssets"
+    }
 
     $existingMeta = $null
     if (Test-Path -LiteralPath $metaPath -PathType Leaf) {

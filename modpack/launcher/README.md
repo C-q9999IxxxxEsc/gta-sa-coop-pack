@@ -5,7 +5,7 @@ Portable GUI launcher for **GTA SA Co-op Pack** that runs the game inside a clea
 ## Files
 
 - `Play-Coop.cmd` — double-click launcher (opens the GUI with no console window).
-- `Updater.ps1` — checks stable `pack-vX.Y.Z` GitHub releases for a cumulative update and checksum. Copies unchanged files into staging, repairs missing or mismatched files from the SHA-256-pinned v0.5.2 base and verifies the entire payload against the new manifest before swapping. Rolls back if replacement or restart fails. Only available in the packaged launcher for its own folder.
+- `Updater.ps1` — checks stable `pack-vX.Y.Z` GitHub releases for a cumulative update and checksum. The small ZIP works without the optional assets. The launcher can import them from a local ZIP, extracted folder or the pinned v0.5.2 download. It verifies files before swapping, keeps lightweight installs lightweight and rolls back on failure. Only available in the packaged launcher for its own folder.
 - `Launcher.ps1` — Windows Forms GUI for picking your modpack folder and base GTA SA folder, toggling pack mods (with dependency resolution), managing `local-mods/`, rebuilding, resetting, and launching GTA SA.
 - `Instance.ps1` — engine that links vanilla base assets (0 extra GB), overlays pack + `local-mods/`, caches build fingerprints for instant relaunches, and safely unlinks junctions on rebuild/reset.
 - `Reset-Instance.cmd` — standalone safe cleanup script.

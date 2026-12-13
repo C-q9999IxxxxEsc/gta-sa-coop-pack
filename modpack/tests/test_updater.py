@@ -141,9 +141,64 @@ function Start-Process {
         (out / "payload/coop/packs/dance.ifp").write_bytes(b"updated dance")
         manifest = builder.read_json(out / "manifest.json")
         manifest["files"] = builder.records(out / "payload")
+        manifest["assetComponents"] = ["clothing"]
+        manifest["components"] = [
+            {"id": "core", "name": "Core", "required": True, "defaultEnabled": True},
+            {"id": "clothing", "name": "Clothing", "required": False, "defaultEnabled": True},
+        ]
+        for entry in manifest["files"]:
+            if entry["path"] in base_hashes:
+                entry["asset"] = True
         builder.write_json(out / "manifest.json", manifest)
         (self.root / "launcher-config.json").write_text('{"autoInstall":true}')
         return builder.make_update_zip(out, manifest, base_hashes)
+
+    def prepare_light_install(self):
+        update = self.prepare_asset_update()
+        shutil.rmtree(self.root / "payload")
+        with zipfile.ZipFile(update) as archive:
+            for name in archive.namelist():
+                if name.startswith("payload/") or name == "manifest.json":
+                    archive.extract(name, self.root)
+        (self.root / "launcher-config.json").write_text('{"checkUpdates":false}')
+
+    def test_light_install_can_add_assets_from_local_zip_or_folder(self):
+        for source in (f"GTA-SA-Coop-Pack-{builder.BASE_VERSION}.zip", "GTA-SA-Coop-Pack-1.10.0"):
+            with self.subTest(source=source):
+                if not (self.root / "GTA-SA-Coop-Pack-1.10.0").exists():
+                    self.prepare_light_install()
+                else:
+                    (self.root / "payload/coop/voices/speech.pak").unlink()
+                self.run_gui(r"""
+                    if (!$btnAssetZip.Visible -or $list.Items.Count -ne 1 -or $updateTimer.Enabled) { throw 'Expected light install' }
+                    & $startUpdate $false -Setup -Source (Join-Path $PSScriptRoot 'SOURCE')
+                    while ($updateTimer.Enabled) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+                    if ($btnAssetZip.Visible -or $list.Items.Count -ne 2) { throw $lblStatus.Text }
+                    $form.Close()
+                """.replace("SOURCE", source))
+                self.assertEqual((self.root / "payload/coop/voices/speech.pak").read_bytes(), b"speech")
+                self.assertEqual((self.root / "payload/coop/packs/dance.ifp").read_bytes(), b"updated dance")
+                self.assertFalse((self.root / "downloads").exists())
+
+    def test_light_install_download_is_opt_in(self):
+        self.prepare_light_install()
+        self.run_gui(r"""
+            if (Test-Path "$PSScriptRoot\downloads") { throw 'Unexpected automatic download' }
+            $btnAssetDownload.PerformClick()
+            while ($updateTimer.Enabled) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+            if ($btnAssetDownload.Visible) { throw $lblStatus.Text }
+            $form.Close()
+        """)
+        self.assertEqual((self.root / "downloads").read_text().splitlines(), [f"GTA-SA-Coop-Pack-{builder.BASE_VERSION}.zip"])
+
+    def test_light_install_stays_light_on_update(self):
+        self.prepare_light_install()
+        manifest = builder.read_json(self.root / "manifest.json")
+        builder.write_json(self.root / "manifest.json", dict(manifest, version="1.0.0"))
+        (self.root / "launcher-config.json").write_text('{"autoInstall":true}')
+        self.run_gui()
+        self.assertEqual((self.root / "downloads").read_text().splitlines(), ["GTA-SA-Coop-Update-1.10.0.zip"])
+        self.assertFalse((self.root / "payload/coop/voices").exists())
 
     def test_update_reuses_matching_assets(self):
         update = self.prepare_asset_update()

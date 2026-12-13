@@ -358,9 +358,24 @@ try {
     $grpMods.Text = 'Pack Mods (Dependencies Managed Automatically)'
     $form.Controls.Add($grpMods)
 
+    $lblAssets = [Windows.Forms.Label]::new()
+    $lblAssets.SetBounds(12, 24, 238, 22)
+    $grpMods.Controls.Add($lblAssets)
+    $btnAssetZip = [Windows.Forms.Button]::new()
+    $btnAssetZip.SetBounds(252, 19, 84, 26)
+    $btnAssetZip.Text = 'Use ZIP...'
+    $btnAssetFolder = [Windows.Forms.Button]::new()
+    $btnAssetFolder.SetBounds(340, 19, 100, 26)
+    $btnAssetFolder.Text = 'Use folder...'
+    $btnAssetDownload = [Windows.Forms.Button]::new()
+    $btnAssetDownload.SetBounds(444, 19, 150, 26)
+    $btnAssetDownload.Text = 'Download (542 MiB)'
+    $assetButtons = @($btnAssetZip, $btnAssetFolder, $btnAssetDownload)
+    foreach ($button in $assetButtons) { $grpMods.Controls.Add($button) }
+
     $list = New-Object System.Windows.Forms.CheckedListBox
-    $list.Location = New-Object System.Drawing.Point(12, 22)
-    $list.Size = New-Object System.Drawing.Size(582, 218)
+    $list.Location = New-Object System.Drawing.Point(12, 50)
+    $list.Size = New-Object System.Drawing.Size(582, 190)
     $list.CheckOnClick = $true
     $list.IntegralHeight = $false
     $grpMods.Controls.Add($list)
@@ -559,6 +574,9 @@ try {
     $loadPack = {
         param([string]$Dir, [string[]]$PreferredIds)
         $script:manifest = $null
+        $script:canAddAssets = $false
+        $lblAssets.Text = ''
+        foreach ($button in $assetButtons) { $button.Visible = $false }
         $script:components = @()
         $script:byId = @{}
         $script:indexById = @{}
@@ -588,6 +606,15 @@ try {
 
         $manifestPath = Join-Path $resolvedDir 'manifest.json'
         $script:manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        if ($script:manifest.PSObject.Properties['assetComponents']) {
+            . $updateScript
+            $hasAssets = Select-InstalledContent $resolvedDir $script:manifest
+            $script:canAddAssets = !$hasAssets -and $resolvedDir -ieq $PSScriptRoot
+            $lblAssets.Text = if ($hasAssets) { 'Optional asset pack installed' }
+                elseif ($script:canAddAssets) { 'Optional assets: skins, voices, mods' }
+                else { 'Use this pack''s launcher to add assets' }
+            foreach ($button in $assetButtons) { $button.Visible = $script:canAddAssets }
+        }
         $script:components = @(Get-ManifestComponents $script:manifest)
         for ($i = 0; $i -lt $script:components.Count; $i++) {
             $script:byId[$script:components[$i].id] = $script:components[$i]
@@ -870,6 +897,7 @@ try {
     $refreshUpdates = {
         $ownPack = $script:manifest -and $script:activePackDir -ieq $PSScriptRoot
         $btnUpdate.Enabled = $ownPack -and !$script:updateWorker
+        foreach ($button in $assetButtons) { $button.Enabled = $script:canAddAssets -and !$script:updateWorker }
         $chkUpdates.Enabled = $ownPack -and !$script:installing
         $chkInstall.Enabled = $chkUpdates.Enabled -and $chkUpdates.Checked
         $btnUpdate.Text = if (!$ownPack) { 'Open pack launcher' }
@@ -900,22 +928,26 @@ try {
         & $refreshUpdates
     }
     $startUpdate = {
-        param([bool]$Startup)
+        param([bool]$Startup, [switch]$Setup, [string]$Source)
         if (!$btnUpdate.Enabled) { return }
+        if ($Setup -and !$script:canAddAssets) { return }
         $script:startupCheck = $Startup
         $script:updateState = [hashtable]::Synchronized(@{
             Percent = 0; Message = 'Starting download...'; Cancel = $false; Committing = $false
+            Setup = [bool]$Setup; AssetSource = $Source
         })
+        $release = if (!$Setup) { $script:availableRelease }
         $restart = "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSScriptRoot\Launcher.ps1`""
         if ($script:explicitInstanceDir) { $restart += " -InstanceDir `"$script:activeInstanceDir`"" }
         if ($script:explicitLocalModsDir) { $restart += " -LocalModsDir `"$script:activeLocalModsDir`"" }
-        if ($script:availableRelease) {
+        if ($Setup -or $release) {
             & $savePreferences
             & $setInstalling $true
         }
         $btnBrowsePack.Enabled = $false
         $btnUpdate.Enabled = $false
-        $btnUpdate.Text = if ($script:installing) { 'Updating...' } else { 'Checking...' }
+        foreach ($button in $assetButtons) { $button.Enabled = $false }
+        $btnUpdate.Text = if ($Setup) { 'Adding assets...' } elseif ($script:installing) { 'Updating...' } else { 'Checking...' }
         $script:updateWorker = [PowerShell]::Create()
         [void]$updateWorker.AddScript({
             param($Path, $Root, $Installed, $Release, $State, $Restart)
@@ -923,7 +955,7 @@ try {
             . $Path
             Invoke-PackUpdate $Root $Installed $Release $State $Restart
         }.ToString()).AddArgument($updateScript).AddArgument($PSScriptRoot).AddArgument($script:manifest.version).AddArgument(
-            $script:availableRelease).AddArgument($script:updateState).AddArgument($restart)
+            $release).AddArgument($script:updateState).AddArgument($restart)
         $script:updateTask = $updateWorker.BeginInvoke()
         $updateTimer.Start()
     }
@@ -944,6 +976,14 @@ try {
             $btnBrowsePack.Enabled = $true
         }
         if ($script:installing -and !$failure) {
+            if ($script:updateState.Setup) {
+                $selected = @(& $getCheckedIds) + @($script:manifest.assetComponents)
+                & $loadPack $PSScriptRoot $selected
+                & $savePreferences
+                & $setInstalling $false
+                $lblStatus.Text = 'Assets installed. Click Play GTA SA to refresh your instance.'
+                return
+            }
             $script:installing = $false
             $script:restarting = $true
             $form.Close()
@@ -952,7 +992,8 @@ try {
         if ($failure) {
             $manual = !$script:startupCheck -or $script:installing
             & $setInstalling $false
-            $lblStatus.Text = if ($script:updateState.Cancel) { 'Update cancelled.' } else { "Update unavailable: $failure" }
+            $lblStatus.Text = if ($script:updateState.Setup) { 'Assets not installed. You can retry or play without them.' }
+                elseif ($script:updateState.Cancel) { 'Update cancelled.' } else { "Update unavailable: $failure" }
             if ($manual -and !$script:updateState.Cancel) { Show-ErrorBox $failure }
             return
         }
@@ -966,6 +1007,23 @@ try {
         }
     })
     $btnUpdate.Add_Click({ & $startUpdate $false })
+    $btnAssetZip.Add_Click({
+        $dlg = [Windows.Forms.OpenFileDialog]::new()
+        $dlg.Title = 'Select the GTA SA Co-op Pack v0.5.2 full ZIP'
+        $dlg.Filter = 'ZIP archives (*.zip)|*.zip'
+        try {
+            if ($dlg.ShowDialog() -eq 'OK') { & $startUpdate $false -Setup -Source $dlg.FileName }
+        } finally { $dlg.Dispose() }
+    })
+    $btnAssetFolder.Add_Click({
+        $dlg = [Windows.Forms.FolderBrowserDialog]::new()
+        $dlg.Description = 'Select an extracted full co-op pack or its payload folder'
+        $dlg.ShowNewFolderButton = $false
+        try {
+            if ($dlg.ShowDialog() -eq 'OK') { & $startUpdate $false -Setup -Source $dlg.SelectedPath }
+        } finally { $dlg.Dispose() }
+    })
+    $btnAssetDownload.Add_Click({ & $startUpdate $false -Setup })
     $form.Add_Shown({
         & $refreshUpdates
         if ($chkUpdates.Checked) { & $startUpdate $true }

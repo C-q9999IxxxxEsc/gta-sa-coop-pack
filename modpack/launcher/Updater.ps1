@@ -4,6 +4,23 @@ $updateRepository = 'C-q9999IxxxxEsc/gta-sa-coop-pack'
 $baseVersion = '0.5.2'
 $baseSha256 = '3bb4d46324c7ded4b48fabaa9399d290a8cd34174279a27d8ea3b05382397967'
 
+# Shared by the GUI and instance builder. Only expose the extra mods as a complete set.
+function Test-PackAssets($Root, $Manifest) {
+    if (!$Manifest.PSObject.Properties['assetComponents']) { return $true }
+    foreach ($entry in $Manifest.files) {
+        if ($entry.PSObject.Properties['asset'] -and $entry.asset -and
+            ![IO.File]::Exists([IO.Path]::Combine($Root, 'payload', $entry.path))) { return $false }
+    }
+    return $true
+}
+
+function Select-InstalledContent($Root, $Manifest) {
+    if (Test-PackAssets $Root $Manifest) { return $true }
+    $Manifest.files = @($Manifest.files | Where-Object { !$_.PSObject.Properties['asset'] -or !$_.asset })
+    $Manifest.components = @($Manifest.components | Where-Object { $_.id -notin $Manifest.assetComponents })
+    return $false
+}
+
 function Get-UpdateHash($Path) {
     $stream = [IO.File]::OpenRead($Path)
     try {
@@ -80,10 +97,41 @@ function Receive-PackZip($Release, $Destination, $ProgressState) {
     }
 }
 
-function Complete-UpdatePayload($Root, $Stage, $Entries, $ProgressState) {
+function Open-PackBase($Root, $Stage, $ProgressState) {
+    if ($ProgressState.AssetSource) {
+        # A local repack is fine: each extracted file is checked against our own manifest.
+        return [IO.Compression.ZipFile]::OpenRead($ProgressState.AssetSource)
+    }
+    $file = "GTA-SA-Coop-Pack-$baseVersion.zip"
+    $local = Join-Path $Root $file
+    if ([IO.File]::Exists($local)) {
+        $ProgressState.Message = 'Verifying local base pack...'
+        if ((Get-UpdateHash $local) -eq $baseSha256) {
+            return [IO.Compression.ZipFile]::OpenRead($local)
+        }
+    }
+    if ($ProgressState.Cancel) { throw 'Download cancelled.' }
+    $ProgressState.Percent = 0
+    $ProgressState.Message = 'Downloading base pack (542 MiB)...'
+    $base = [pscustomobject]@{
+        Version = "$baseVersion base pack"
+        File = $file
+        Url = "https://github.com/$updateRepository/releases/download/pack-v$baseVersion/$file"
+        Sha256 = $baseSha256
+    }
+    $zip = Join-Path (Split-Path -Parent $Stage) 'base.zip'
+    Receive-PackZip $base $zip $ProgressState
+    return [IO.Compression.ZipFile]::OpenRead($zip)
+}
+
+function Complete-UpdatePayload($Root, $Stage, $Entries, $ProgressState, $IncludeAssets) {
     $ProgressState.Message = 'Checking and reusing installed files...'
     $payload = (Join-Path $Stage 'payload') + '\'
     $base = $null
+    $folder = $ProgressState.AssetSource
+    if ($folder -and [IO.Directory]::Exists($folder)) {
+        if ([IO.Directory]::Exists((Join-Path $folder 'payload'))) { $folder = Join-Path $folder 'payload' }
+    } else { $folder = $null }
     try {
         foreach ($entry in $Entries) {
             if ($ProgressState.Cancel) { throw 'Download cancelled.' }
@@ -93,29 +141,27 @@ function Complete-UpdatePayload($Root, $Stage, $Entries, $ProgressState) {
                 throw "Invalid payload path: $($entry.path)"
             }
             if (![IO.File]::Exists($path)) {
+                if (!$IncludeAssets -and $entry.asset) { continue }
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
                 $live = Join-Path $Root "payload/$($entry.path)"
                 if ([IO.File]::Exists($live)) {
                     [IO.File]::Copy($live, $path)
                     if ((Get-UpdateHash $path) -eq $entry.sha256) { continue }
                 }
-                # Missing, damaged or reverted to its base version. Repair only in staging.
-                if (!$base) {
-                    $file = "GTA-SA-Coop-Pack-$baseVersion.zip"
-                    $repair = [pscustomobject]@{
-                        Version = "$baseVersion (base repair)"
-                        File = $file
-                        Url = "https://github.com/$updateRepository/releases/download/pack-v$baseVersion/$file"
-                        Sha256 = $baseSha256
-                    }
-                    $zip = Join-Path (Split-Path -Parent $Stage) 'base.zip'
-                    Receive-PackZip $repair $zip $ProgressState
-                    $base = [IO.Compression.ZipFile]::OpenRead($zip)
-                    $ProgressState.Message = 'Restoring base files...'
+                if ($ProgressState.Setup -and !$entry.asset) {
+                    throw "Damaged launcher package. Re-extract the small ZIP: $($entry.path)"
                 }
-                $source = $base.GetEntry("payload/$($entry.path)")
-                if (!$source) { throw "Missing base file: $($entry.path)" }
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($source, $path, $true)
+                if ($folder) {
+                    [IO.File]::Copy([IO.Path]::Combine($folder, $entry.path), $path, $true)
+                } else {
+                    if (!$base) {
+                        $base = Open-PackBase $Root $Stage $ProgressState
+                        $ProgressState.Message = 'Installing and verifying assets...'
+                    }
+                    $source = $base.GetEntry("payload/$($entry.path)")
+                    if (!$source) { throw "Missing base file: $($entry.path)" }
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($source, $path, $true)
+                }
             }
             if ((Get-UpdateHash $path) -ne $entry.sha256) { throw "Invalid payload file: $($entry.path)" }
         }
@@ -135,20 +181,27 @@ function Install-PackRelease($Root, $Release, $ProgressState, $RestartArgs) {
         [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
     try {
         $installed = Get-Content -LiteralPath (Join-Path $Root 'manifest.json') -Raw | ConvertFrom-Json
-        if ([version]$installed.version -ge [version]$Release.Version) { throw 'Pack already updated. Reopen the launcher.' }
         [void][IO.Directory]::CreateDirectory($backup)
-        Receive-PackZip $Release $zip $ProgressState
-        $ProgressState.Message = 'Extracting update...'
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
-        $next = Get-Content -LiteralPath (Join-Path $stage 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($next.version -ne $Release.Version -or $next.name -ne 'GTA SA Co-op Pack' -or
-            $next.schemaVersion -ne 2 -or !$next.files -or $next.baseVersion -ne $baseVersion) {
+        $managed = @('payload')
+        if ($Release) {
+            if ([version]$installed.version -ge [version]$Release.Version) { throw 'Pack already updated. Reopen the launcher.' }
+            Receive-PackZip $Release $zip $ProgressState
+            $ProgressState.Message = 'Extracting update...'
+            [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
+            $next = Get-Content -LiteralPath (Join-Path $stage 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($next.version -ne $Release.Version) { throw 'Unexpected update version.' }
+            $managed += @('Instance.ps1', 'Updater.ps1', 'Launcher.ps1', 'Play-Coop.cmd',
+                          'Reset-Instance.cmd', 'START-HERE.md', 'dependencies.json', 'dependencies.lock.json', 'manifest.json')
+        } else {
+            # The extracted update already contains the current scripts, manifest and changed files.
+            $next = $installed
+        }
+        if ($next.name -ne 'GTA SA Co-op Pack' -or $next.schemaVersion -ne 2 -or
+            !$next.files -or $next.baseVersion -ne $baseVersion) {
             throw 'Invalid update manifest or unsupported base version.'
         }
         # Only swap package-owned entries. Never traverse instance junctions or overlay user data.
-        $managed = @('payload', 'Instance.ps1', 'Updater.ps1', 'Launcher.ps1', 'Play-Coop.cmd',
-                     'Reset-Instance.cmd', 'START-HERE.md', 'dependencies.json', 'dependencies.lock.json', 'manifest.json')
         foreach ($name in $managed) {
             if ($name -ne 'payload' -and ![IO.File]::Exists((Join-Path $stage $name))) { throw "Missing $name in update." }
             if ($name -like '*.ps1') {
@@ -157,11 +210,12 @@ function Install-PackRelease($Root, $Release, $ProgressState, $RestartArgs) {
                 if ($errors) { throw "Invalid script in update: $name" }
             }
         }
-        Complete-UpdatePayload $Root $stage $next.files $ProgressState
+        $includeAssets = $ProgressState.Setup -or (Test-PackAssets $Root $installed)
+        Complete-UpdatePayload $Root $stage $next.files $ProgressState $includeAssets
         Assert-PackIdle
         $ProgressState.Committing = $true
         if ($ProgressState.Cancel) { throw 'Download cancelled.' }
-        $ProgressState.Message = 'Installing and restarting...'
+        $ProgressState.Message = if ($Release) { 'Installing and restarting...' } else { 'Finishing setup...' }
         $undo = [Collections.Stack]::new()
         try {
             foreach ($name in $managed) {
@@ -179,7 +233,9 @@ function Install-PackRelease($Root, $Release, $ProgressState, $RestartArgs) {
                 $undo.Push(@($live, $new))
             }
             # PowerShell loads scripts into memory, so no external bootstrapper is needed.
-            Start-Process -FilePath "$PSHOME\powershell.exe" -WorkingDirectory $Root -ArgumentList $RestartArgs
+            if ($Release) {
+                Start-Process -FilePath "$PSHOME\powershell.exe" -WorkingDirectory $Root -ArgumentList $RestartArgs
+            }
         } catch {
             while ($undo.Count) {
                 $move = $undo.Pop()
@@ -199,7 +255,7 @@ function Install-PackRelease($Root, $Release, $ProgressState, $RestartArgs) {
 function Invoke-PackUpdate($Root, $Installed, $Release, $ProgressState, $RestartArgs) {
     $ErrorActionPreference = 'Stop'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    if ($Release) {
+    if ($Release -or $ProgressState.Setup) {
         Install-PackRelease $Root $Release $ProgressState $RestartArgs
     } else {
         $releases = Invoke-RestMethod "https://api.github.com/repos/$updateRepository/releases?per_page=100" `

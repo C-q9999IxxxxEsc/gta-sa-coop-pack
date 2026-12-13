@@ -29,6 +29,7 @@ ARCHIVE = "modpack-dependencies.zip"
 BASE_VERSION = "0.5.2"
 BASE_INDEX = "GTA-SA-Coop-Update-0.5.2-7f9115e6f23c4ef1-c624fe9e1e2a8745.zip"
 BASE_INDEX_SHA256 = "4bba71800a9d0b7068cbee5da7541abf0f50b128ec17a27a9b67bc461c58afe5"
+ASSET_COMPONENTS = ("modloader", "framerate", "clothing", "shopping", "shopping-compat")
 GAME_SHA256 = "a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26"
 VORBIS_SHA256 = "a08923479000cec366967fb8259e0920b7aa18859722c7dda1415726bed4774f"
 
@@ -128,7 +129,8 @@ def pinned_base_hashes() -> dict[str, str]:
 
 def make_update_zip(out: Path, manifest: dict, base: dict[str, str]) -> Path:
     # Compare against the fixed installer, never the previous release: skipped versions work too.
-    reused = frozenset("payload/" + e["path"] for e in manifest["files"] if base.get(e["path"]) == e["sha256"])
+    reused = frozenset("payload/" + e["path"] for e in manifest["files"]
+                       if e.get("asset") and base.get(e["path"]) == e["sha256"])
     archive = out.parent / f"GTA-SA-Coop-Update-{manifest['version']}.zip"
     make_zip(out, archive, exclude=reused)
     archive.with_suffix(".zip.sha256").write_text(f"{sha(archive)}  {archive.name}\n", encoding="ascii")
@@ -420,11 +422,14 @@ def assemble(
         meta = plan[entry["path"]]
         entry["component"] = meta["component"]
         entry["preserveExisting"] = meta["preserveExisting"]
+        if entry["component"] in ASSET_COMPONENTS or entry["path"].startswith(("coop/voices/", "coop/skinpacks/", "coop/packs/")):
+            entry["asset"] = True
 
     manifest = {
         "schemaVersion": 2,
         "name": "GTA SA Co-op Pack",
         "baseVersion": BASE_VERSION,
+        "assetComponents": ASSET_COMPONENTS,
         **identity,
         "executableSha256": GAME_SHA256,
         "originalVorbisSha256": VORBIS_SHA256,

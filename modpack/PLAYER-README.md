@@ -15,9 +15,8 @@
 
 ## Quick start
 
-For a new install, follow [Quick Start](https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack#quick-start)
-to extract the v0.5.2 base outside your GTA folder, replace `Updater.ps1` once
-and apply the latest update. If you already have v0.5.3 or newer, open **`Play-Coop.cmd`**:
+Extract this ZIP outside your GTA folder and open **`Play-Coop.cmd`**. The small
+package works by itself.
 
 1. Pick your GTA San Andreas 1.0 US folder once. Your original GTA folder is
    **read-only**—the launcher links vanilla base folders (`anim`, `audio`, `data`,
@@ -29,14 +28,21 @@ and apply the latest update. If you already have v0.5.3 or newer, open **`Play-C
 3. Click **Play GTA SA**. Subsequent launches skip rebuilding whenever nothing
    changed.
 
+## Optional assets
+
+Play without extra downloads or add voices, skins, animations, clothing, Mod Loader
+and Framerate Vigilante. Close GTA and the server first. Choose **Use ZIP** for a
+full v0.5.2 archive, **Use folder** for an extracted pack or its `payload/` folder,
+or **Download (542 MiB)**. The launcher checks each imported file and copies it
+into the current pack. You can remove the source afterward.
+
 ## Updating
 
 Open **Play-Coop.cmd** in the pack you want to update. The launcher checks GitHub
 for stable pack releases in the background. Click **Changelog** for release notes,
 then **Update to v…** to download, verify, install and restart. Each update
-includes all changes since v0.5.2. You can skip releases. The launcher reuses
-unchanged files and can download the pinned base to restore missing or damaged
-files. The small update ZIP is not a standalone installer.
+includes all changes since v0.5.2. You can skip releases. The launcher keeps
+your installed assets and skips the optional download on lightweight installs.
 Close GTA and the server first. Click **Play GTA SA** to refresh your instance.
 Your launcher settings, mod selection, supported instance configs and `local-mods/`
 carry over. Put custom files in `local-mods/`, as updates replace `payload/`.

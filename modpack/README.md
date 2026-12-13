@@ -39,7 +39,7 @@ python tools/modpack.py build --repository OWNER/REPOSITORY
 ```
 
 `dist/GTA-SA-Coop-Pack-<version>/` is the complete local test folder. The ZIP
-is a cumulative launcher update. Its first build caches the small v0.5.2
+is both a lightweight install and a cumulative launcher update. Its first build caches the small v0.5.2
 manifest archive from GitHub after checking its pinned SHA-256. Use `--no-zip`
 to stage the folder without fetching that archive.
 
@@ -130,9 +130,9 @@ How it works:
    identical manifest from its smallest update ZIP. Keep both assets immutable.
 5. After the gameplay smoke checks, push `pack-v<version>` matching `version.json`.
    The workflow publishes only `GTA-SA-Coop-Update-<version>.zip` and `.zip.sha256`.
-   Each update contains launcher files, the complete manifest and every added or
-   changed payload file relative to v0.5.2. Removed files drop out during staging.
-   Players with the old launcher need the one-time updater replacement in Quick Start.
+   The ZIP contains all non-asset files and changes to optional assets relative to
+   v0.5.2. The full manifest marks optional files with `asset` and lists their
+   dependent mods in `assetComponents`. Removed files drop out during staging.
 
 These are publication instructions, not steps performed by local preparation.
 The first push's ordinary CI builds/checks source without needing the dependency

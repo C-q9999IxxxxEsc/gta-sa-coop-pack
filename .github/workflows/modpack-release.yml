@@ -56,13 +56,13 @@ jobs:
           name: GTA SA Co-op Pack ${{ github.ref_name }}
           fail_on_unmatched_files: true
           body: |
+            **New install:** Extract the small `GTA-SA-Coop-Update-*.zip` below outside GTA, open `Play-Coop.cmd`, select your GTA folder and click **Play GTA SA**. No separate base pack required.
+
+            **Optional assets:** Click **Use ZIP** or **Use folder** to import an existing full v0.5.2 pack, or choose **Download (542 MiB)** in the launcher. The pack adds voices, skins, animations, clothing, Mod Loader and Framerate Vigilante.
+
             **v0.5.3 or newer:** Close GTA and the server, open `Play-Coop.cmd` and click **Update**. You can skip earlier updates.
 
-            **New install:** Download and extract the [v0.5.2 base installer](https://github.com/${{ github.repository }}/releases/download/pack-v0.5.2/GTA-SA-Coop-Pack-0.5.2.zip) outside GTA. Then follow the one-time step below.
-
             **One-time step for v0.5.1 and v0.5.2:** Close the launcher, GTA and the server. Right-click [Updater.ps1](https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/modpack/launcher/Updater.ps1) and choose **Save link as** to replace `Updater.ps1` beside `Play-Coop.cmd`. Open `Play-Coop.cmd` and click **Update**.
-
-            The small ZIP below is for the launcher. It is not a standalone installer.
           generate_release_notes: true
           files: |
             dist/GTA-SA-Coop-Update-*.zip

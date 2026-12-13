@@ -196,6 +196,24 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, msg=f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
         self.assertIn(f"LAUNCHER_OK|{self.pack_dir}|3|True", res.stdout)
 
+    def test_light_instance_rebuilds_after_optional_assets_are_added(self):
+        manifest_path = self.pack_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["assetComponents"] = []
+        voice = "coop/voices/speech.pak"
+        manifest["files"].append({"path": voice, "asset": True, "component": "core", "size": 6,
+                                  "sha256": sha256_bytes(b"speech")})
+        manifest_path.write_text(json.dumps(manifest))
+        args = ("-BaseGame", str(self.base_game), "-PackDir", str(self.pack_dir), "-InstanceDir", str(self.instance_dir))
+        first = run_instance(*args)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertFalse((self.instance_dir / voice).exists())
+        self.assertTrue((self.instance_dir / "coop.asi").is_file())
+        write_bytes(self.pack_dir / "payload" / voice, b"speech")
+        second = run_instance(*args)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual((self.instance_dir / voice).read_bytes(), b"speech")
+
     def test_failed_overlay_allows_retry_and_preserves_previous_instance(self):
         args = ("-BaseGame", str(self.base_game), "-PackDir", str(self.pack_dir),
                 "-InstanceDir", str(self.instance_dir), "-LocalModsDir", str(self.local_mods))

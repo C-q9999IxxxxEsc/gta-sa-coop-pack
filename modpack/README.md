@@ -38,8 +38,10 @@ python tools/modpack.py build --dependencies "path\to\modpack-dependencies.zip"
 python tools/modpack.py build --repository OWNER/REPOSITORY
 ```
 
-No Python, Git, compiler or network dependency download is needed by friends:
-the assembled player ZIP is self-contained.
+`dist/GTA-SA-Coop-Pack-<version>/` is the complete local test folder. The ZIP
+is a cumulative launcher update. Its first build caches the small v0.5.2
+manifest archive from GitHub after checking its pinned SHA-256. Use `--no-zip`
+to stage the folder without fetching that archive.
 
 Release builds require a clean worktree. `--allow-dirty` is for development
 packages and marks their build identity explicitly. The pack version comes
@@ -123,16 +125,14 @@ How it works:
    and dependency provenance is in `dependencies.json`/`CREDITS.md`.
    Redistribution terms are component-specific; the repository's MIT license
    does not relicense third-party mods or assets.
-4. After the gameplay smoke checks, tag **`pack-v0.1.0`** and push that tag.
-   The modpack release workflow verifies the dependency bundle, builds from
-   source, runs automated tests and uploads the complete player ZIP, the smaller
-   launcher updates and their `.sha256` files.
-5. Alternatively, upload all three locally built ZIPs, their checksums and
-   `modpack/launcher/Updater.ps1` (for users upgrading from v0.5.1) manually.
-   `GTA-SA-Coop-Pack-<version>.zip` is the standalone install. The launcher uses
-   `GTA-SA-Coop-Update-<version>-<voice-id>.zip` when installed voices match, or
-   `GTA-SA-Coop-Update-<version>-<voice-id>-<asset-id>.zip` when skins, animations
-   and Mod Loader files also match. All archives contain the same full manifest.
+4. Keep the [v0.5.2 base release](https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack/releases/tag/pack-v0.5.2)
+   available. The launcher pins its full ZIP for repairs. The builder reads the
+   identical manifest from its smallest update ZIP. Keep both assets immutable.
+5. After the gameplay smoke checks, push `pack-v<version>` matching `version.json`.
+   The workflow publishes only `GTA-SA-Coop-Update-<version>.zip` and `.zip.sha256`.
+   Each update contains launcher files, the complete manifest and every added or
+   changed payload file relative to v0.5.2. Removed files drop out during staging.
+   Players with the old launcher need the one-time updater replacement in Quick Start.
 
 These are publication instructions, not steps performed by local preparation.
 The first push's ordinary CI builds/checks source without needing the dependency

@@ -16,7 +16,7 @@ Tests create disposable fixture directories and never touch the live game.
 
 ## Interactive, two PCs
 
-- Extract the release ZIP outside the GTA folder (including a path with spaces) and double-click `Play-Coop.cmd`.
+- Extract the pinned v0.5.2 base outside the GTA folder (including a path with spaces), replace `Updater.ps1` as in Quick Start and update using `Play-Coop.cmd`. For local pre-release checks use the staged `dist/GTA-SA-Coop-Pack-<version>/` folder.
 - Point **Base GTA Folder** at a supported GTA SA 1.0 US copy (clean or unclean) and click **Play GTA SA**; confirm the original GTA folder is untouched and the modpack version/commit appear in `instance\coop\coop.log`.
 - Verify F9 hosting, invitation and joining with matching pack versions.
 - Check menu mouse input (Esc/F9/Alt-Tab) and occupied-seat car entry (passenger redirect instead of carjacking).

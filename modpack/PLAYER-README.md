@@ -15,8 +15,9 @@
 
 ## Quick start
 
-Extract the entire release ZIP anywhere **outside** your GTA San Andreas folder
-(for example `C:\Games\GTA-SA-Coop-Pack`), then double-click **`Play-Coop.cmd`**:
+For a new install, follow [Quick Start](https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack#quick-start)
+to extract the v0.5.2 base outside your GTA folder, replace `Updater.ps1` once
+and apply the latest update. If you already have v0.5.3 or newer, open **`Play-Coop.cmd`**:
 
 1. Pick your GTA San Andreas 1.0 US folder once. Your original GTA folder is
    **read-only**—the launcher links vanilla base folders (`anim`, `audio`, `data`,
@@ -32,19 +33,17 @@ Extract the entire release ZIP anywhere **outside** your GTA San Andreas folder
 
 Open **Play-Coop.cmd** in the pack you want to update. The launcher checks GitHub
 for stable pack releases in the background. Click **Changelog** for release notes,
-then **Update to v…** to download, verify, install and restart. The launcher
-chooses the smallest compatible download. It can reuse voices, skins, animations
-and Mod Loader files, including clothing. It downloads the full pack if voices
-have changed, are missing or damaged, or no compatible update is available.
-For manual installs, always use the `GTA-SA-Coop-Pack-…zip`.
+then **Update to v…** to download, verify, install and restart. Each update
+includes all changes since v0.5.2. You can skip releases. The launcher reuses
+unchanged files and can download the pinned base to restore missing or damaged
+files. The small update ZIP is not a standalone installer.
 Close GTA and the server first. Click **Play GTA SA** to refresh your instance.
 Your launcher settings, mod selection, supported instance configs and `local-mods/`
 carry over. Put custom files in `local-mods/`, as updates replace `payload/`.
 
 **Auto-install** is optional and applies to startup checks. Uncheck **Check on
 startup** to check manually. You can keep playing offline or defer an update
-until your friends are ready. If your launcher lacks these controls, extract
-a newer release once to get them.
+until your friends are ready.
 
 ## Controls & included features
 
@@ -107,8 +106,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Instance.ps1 -Reset
   DLL, point it at a standard GTA SA 1.0 US copy.
 - **GTA San Andreas is already running:** close the existing `gta_sa.exe` process
   before launching again (Mod Loader crashes if two GTA SA processes run at once).
-- **Damaged package:** extract a fresh copy of the release ZIP; do not mix files
-  from different releases.
+- **Damaged package:** if updating doesn't repair it, follow Quick Start in a fresh folder.
 
 ## Diagnostics
 

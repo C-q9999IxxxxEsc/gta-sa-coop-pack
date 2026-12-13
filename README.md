@@ -10,20 +10,20 @@ A multiplayer modpack for **classic GTA San Andreas (Windows)**, built on [SA:CO
 
 ## Quick Start
 
-1. Download `GTA-SA-Coop-Pack-<version>.zip` from **Releases** (not GitHub's "Source code" ZIP) and extract it anywhere **outside** your GTA folder (e.g. `C:\Games\GTA-SA-Coop-Pack`). The smaller `GTA-SA-Coop-Update-…zip` files are for the launcher only.
-2. Double-click **`Play-Coop.cmd`** to open the GUI Launcher:
+1. Download the [v0.5.2 base pack (542 MiB)](https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack/releases/download/pack-v0.5.2/GTA-SA-Coop-Pack-0.5.2.zip) once. Extract it **outside** your GTA folder (e.g. `C:\Games\GTA-SA-Coop-Pack`). Already on v0.5.1 or v0.5.2? Start at step 2.
+2. **Once only:** Close the launcher, GTA and the server. Right-click [Updater.ps1](https://raw.githubusercontent.com/C-q9999IxxxxEsc/gta-sa-coop-pack/pack-v0.5.3/modpack/launcher/Updater.ps1) → **Save link as** and replace `Updater.ps1` beside `Play-Coop.cmd`. Keep the `.ps1` extension.
+3. Open **`Play-Coop.cmd`**, click **Update** and let the launcher restart. It downloads the latest cumulative update; you don't need to extract update ZIPs.
    - Select your GTA San Andreas 1.0 US folder once (read-only — your original game folder is never modified, and leftover mods in it are completely ignored).
    - Toggle which pack mods you want enabled, or click **Open local-mods** to layer private/third-party mods on top.
    - Click **Play GTA SA** (creates a zero-extra-GB linked `instance/` folder and caches it for instant relaunches).
-3. Press **F9** in-game to host or join a co-op session.
+4. Press **F9** in-game to host or join a co-op session.
 
 See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and extra CLI options.
 
 ## Configure Mods, Update & Reset
 
 1. **Toggle optional mods or add private mods:** Open **`Play-Coop.cmd`**, check/uncheck pack mods (or drop private mods into `local-mods/`), and click **Play GTA SA**. Your edited `.ini` configs are preserved automatically.
-2. **Update to a newer release:** Close GTA and the server, open **`Play-Coop.cmd`**, and click **Update to v…**. The launcher restarts automatically. Click **Play GTA SA** to refresh the instance. If your launcher has no update button, download and extract an updater-enabled release once.
-   - **Upgrading from v0.5.1?** To skip the full download, close the launcher first. Download `Updater.ps1` from the newer release and replace the copy beside `Play-Coop.cmd` once. Then update normally.
+2. **Update to a newer release:** Close GTA and the server, open **`Play-Coop.cmd`**, and click **Update to v…**. After restart, click **Play GTA SA**. If your launcher predates v0.5.3, follow [Quick Start](#quick-start) once.
 3. **Remove / Reset:** Click **Reset Instance** in the Launcher (or run **`Reset-Instance.cmd`**) to safely unlink base folders and delete `instance/`, then delete the extracted pack folder. Your original GTA folder, saves, and `local-mods/` are never touched.
 
 ## Included

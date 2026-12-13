@@ -25,6 +25,10 @@ CACHE = ROOT / ".modpack-cache"
 LOCK = PACK / "dependencies.lock.json"
 DEV_CONFIG = ROOT / ".modpack-dev.json"
 ARCHIVE = "modpack-dependencies.zip"
+# The small v0.5.2 archive carries the same complete manifest as the pinned installer.
+BASE_VERSION = "0.5.2"
+BASE_INDEX = "GTA-SA-Coop-Update-0.5.2-7f9115e6f23c4ef1-c624fe9e1e2a8745.zip"
+BASE_INDEX_SHA256 = "4bba71800a9d0b7068cbee5da7541abf0f50b128ec17a27a9b67bc461c58afe5"
 GAME_SHA256 = "a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26"
 VORBIS_SHA256 = "a08923479000cec366967fb8259e0920b7aa18859722c7dda1415726bed4774f"
 
@@ -104,26 +108,32 @@ def make_zip(root: Path, dest: Path, *, exclude: frozenset[str] = frozenset()) -
                 shutil.copyfileobj(src, out)
 
 
-def make_release_zips(out: Path, manifest: dict) -> None:
-    def write_archive(archive: Path, reuse: list[dict]) -> None:
-        make_zip(out, archive, exclude=frozenset("payload/" + e["path"] for e in reuse))
-        archive.with_suffix(".zip.sha256").write_text(f"{sha(archive)}  {archive.name}\n", encoding="ascii")
-        print(f"{'Launcher update' if reuse else 'Release'}: {archive}")
+def pinned_base_hashes() -> dict[str, str]:
+    index = CACHE / BASE_INDEX
+    if not index.is_file() or sha(index) != BASE_INDEX_SHA256:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        url = f"https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack/releases/download/pack-v{BASE_VERSION}/{BASE_INDEX}"
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            download = Path(tmp) / BASE_INDEX
+            urllib.request.urlretrieve(url, download)
+            if sha(download) != BASE_INDEX_SHA256:
+                raise ValueError("Pinned base manifest archive checksum mismatch.")
+            download.replace(index)
+    with zipfile.ZipFile(index) as archive:
+        base = json.loads(archive.read("manifest.json"))
+    if base["version"] != BASE_VERSION:
+        raise ValueError("Unexpected base pack version.")
+    return {entry["path"]: entry["sha256"] for entry in base["files"]}
 
-    # Match Get-AssetId in Updater.ps1. Each suffix identifies a group the launcher can reuse.
-    def asset_id(entries: list[dict]) -> str:
-        index = "".join(f"{e['path']}:{e['sha256']}\n" for e in entries)
-        return hashlib.sha256(index.encode("utf-8")).hexdigest()[:16]
 
-    write_archive(Path(str(out) + ".zip"), [])
-    entries = manifest["files"]
-    voices = [e for e in entries if e["path"].startswith("coop/voices/")]
-    if voices:
-        base = f"GTA-SA-Coop-Update-{manifest['version']}-{asset_id(voices)}"
-        write_archive(out.parent / f"{base}.zip", voices)
-        assets = [e for e in entries if e["path"].startswith(("coop/skinpacks/", "coop/packs/", "modloader/"))]
-        if assets:
-            write_archive(out.parent / f"{base}-{asset_id(assets)}.zip", voices + assets)
+def make_update_zip(out: Path, manifest: dict, base: dict[str, str]) -> Path:
+    # Compare against the fixed installer, never the previous release: skipped versions work too.
+    reused = frozenset("payload/" + e["path"] for e in manifest["files"] if base.get(e["path"]) == e["sha256"])
+    archive = out.parent / f"GTA-SA-Coop-Update-{manifest['version']}.zip"
+    make_zip(out, archive, exclude=reused)
+    archive.with_suffix(".zip.sha256").write_text(f"{sha(archive)}  {archive.name}\n", encoding="ascii")
+    print(f"Launcher update: {archive} ({len(reused)} files reused from v{BASE_VERSION})")
+    return archive
 
 
 def atomic_copy(src: Path, dst: Path) -> None:
@@ -414,6 +424,7 @@ def assemble(
     manifest = {
         "schemaVersion": 2,
         "name": "GTA SA Co-op Pack",
+        "baseVersion": BASE_VERSION,
         **identity,
         "executableSha256": GAME_SHA256,
         "originalVorbisSha256": VORBIS_SHA256,
@@ -428,7 +439,7 @@ def assemble(
     shutil.copyfile(PACK / "dependencies.json", out / "dependencies.json")
 
     if not no_zip:
-        make_release_zips(out, manifest)
+        make_update_zip(out, manifest, pinned_base_hashes())
         seed = ROOT / "dist" / ARCHIVE
         make_zip(dep, seed)
         if sha(seed) != read_json(LOCK)["archiveSha256"]:

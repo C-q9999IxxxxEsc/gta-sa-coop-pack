@@ -27,7 +27,7 @@ class UpdaterTest(unittest.TestCase):
             file = self.root / path
             file.parent.mkdir()
             file.write_text("original")
-        manifest.update(version="1.10.0", files=[
+        manifest.update(version="1.10.0", baseVersion=builder.BASE_VERSION, files=[
             {"path": "new", "size": 3, "sha256": hashlib.sha256(b"new").hexdigest()}
         ])
         with zipfile.ZipFile(self.root / "fixture.zip", "w") as archive:
@@ -47,10 +47,9 @@ function Receive-PackZip($Release, $Destination, $ProgressState) {
 }
 function Invoke-RestMethod {
     foreach ($v in '1.10.0','1.9.0','2.0.0','3.0.0') {
-        $file = "GTA-SA-Coop-Pack-$v.zip"
+        $file = "GTA-SA-Coop-Update-$v.zip"
         $assets = @(@{name=$file})
         if ($v -ne '3.0.0') { $assets += @{name="$file.sha256"} }
-        $assets += @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter "GTA-SA-Coop-Update-$v-*")
         [pscustomobject]@{draft=$false; prerelease=($v -eq '2.0.0'); tag_name="pack-v$v"; assets=$assets}
     }
 }
@@ -134,41 +133,59 @@ function Start-Process {
             asset.write_bytes(b"asset")
         for folder in ("payload/coop", "payload/modloader"):
             shutil.copytree(out / folder, self.root / folder)
+        (out / "payload/new").unlink()
+        base_hashes = {e["path"]: e["sha256"] for e in builder.records(out / "payload")}
+        builder.make_zip(out, self.root / f"GTA-SA-Coop-Pack-{builder.BASE_VERSION}.zip")
+        # A file changed since the pinned installer must ship even when other assets match.
+        (out / "payload/new").write_bytes(b"new")
+        (out / "payload/coop/packs/dance.ifp").write_bytes(b"updated dance")
         manifest = builder.read_json(out / "manifest.json")
         manifest["files"] = builder.records(out / "payload")
         builder.write_json(out / "manifest.json", manifest)
-        builder.make_release_zips(out, manifest)
-        builder.write_json(self.root / "manifest.json", dict(manifest, version="1.0.0"))
         (self.root / "launcher-config.json").write_text('{"autoInstall":true}')
-        return sorted(self.root.glob("GTA-SA-Coop-Update-*.zip"), key=lambda path: len(path.name))
+        return builder.make_update_zip(out, manifest, base_hashes)
 
     def test_update_reuses_matching_assets(self):
-        _, update = self.prepare_asset_update()
+        update = self.prepare_asset_update()
         with zipfile.ZipFile(update) as archive:
-            self.assertEqual([name for name in archive.namelist() if name.startswith("payload/")], ["payload/new"])
+            self.assertCountEqual([name for name in archive.namelist() if name.startswith("payload/")],
+                                  ["payload/new", "payload/coop/packs/dance.ifp"])
         self.run_gui()
         self.assertEqual((self.root / "downloads").read_text().splitlines(), [update.name])
         self.assertEqual((self.root / "payload/coop/voices/female/INTRO.ogg").read_bytes(), b"intro")
         self.assertEqual((self.root / "payload/modloader/CJ CLOTHING/models/player.img").read_bytes(), b"asset")
+        self.assertEqual((self.root / "payload/coop/packs/dance.ifp").read_bytes(), b"updated dance")
         self.assertEqual((self.root / "payload/new").read_bytes(), b"new")
 
-    def test_missing_skin_still_reuses_voices(self):
-        update, _ = self.prepare_asset_update()
+    def test_missing_and_damaged_files_use_one_pinned_base(self):
+        update = self.prepare_asset_update()
         skin = self.root / "payload/coop/skinpacks/gang/model.dff"
         skin.unlink()
-        with zipfile.ZipFile(update) as archive:
-            self.assertFalse(any(name.startswith("payload/coop/voices/") for name in archive.namelist()))
-        self.run_gui()
-        self.assertEqual((self.root / "downloads").read_text().splitlines(), [update.name])
-        self.assertEqual(skin.read_bytes(), b"asset")
-
-    def test_damaged_voice_uses_only_full_download(self):
-        self.prepare_asset_update()
         speech = self.root / "payload/coop/voices/speech.pak"
         speech.write_bytes(b"broken")
         self.run_gui()
-        self.assertEqual((self.root / "downloads").read_text().splitlines(), ["GTA-SA-Coop-Pack-1.10.0.zip"])
+        self.assertEqual((self.root / "downloads").read_text().splitlines(),
+                         [update.name, f"GTA-SA-Coop-Pack-{builder.BASE_VERSION}.zip"])
+        self.assertEqual(skin.read_bytes(), b"asset")
         self.assertEqual(speech.read_bytes(), b"speech")
+
+    def test_bad_repair_does_not_replace_installed_pack(self):
+        self.prepare_asset_update()
+        (self.root / "payload/coop/voices/speech.pak").unlink()
+        with zipfile.ZipFile(self.root / f"GTA-SA-Coop-Pack-{builder.BASE_VERSION}.zip", "w") as archive:
+            archive.writestr("payload/coop/voices/speech.pak", b"wrong")
+        self.run_script(r"""
+            $ErrorActionPreference = 'Stop'
+            . "$PSScriptRoot\Updater.ps1"
+            $release = Invoke-PackUpdate $PSScriptRoot '1.0.0' $null @{} ''
+            try {
+                Invoke-PackUpdate $PSScriptRoot '1.0.0' $release @{} ''
+                throw 'Expected failure'
+            } catch { if ($_.Exception.Message -notlike 'Invalid payload file:*') { throw } }
+        """)
+        self.assertEqual((self.root / "payload/obsolete").read_text(), "original")
+        self.assertFalse((self.root / "restart").exists())
+        self.assertFalse(list(self.root.glob(".update*")))
 
     def test_failed_restart_restores_previous_pack(self):
         (self.root / "fail").touch()

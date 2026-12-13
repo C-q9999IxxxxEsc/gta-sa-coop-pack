@@ -59,6 +59,10 @@ struct ClientConfig {
     bool radioProximity = true;       // hear nearby players' car radios from outside their vehicles
     float radioStreamVolume = 1.0f;   // extra volume scale on top of the game's radio slider
     float radioProximityRange = 28.0f;  // exterior hearing distance in meters
+    bool radioNpc = true;             // randomly chosen NPC-driven cars play radio in 3D proximity
+    float radioNpcChance = 0.15f;     // probability (0..1) an NPC civilian car has its radio on
+    int radioParkedSeconds = 45;      // seconds radio stays playing after leaving a car (0 = off)
+    bool radioPopup = true;           // show compact radio popup with station icon and song title
 
     // [keys]
     int chatKey = 0x54;               // T

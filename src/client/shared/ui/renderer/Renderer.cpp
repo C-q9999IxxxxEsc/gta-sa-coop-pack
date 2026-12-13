@@ -241,6 +241,10 @@ void Renderer::Invalidate() {
         f.tex = nullptr;
         f.glyphs.clear();
     }
+    for (auto& [id, sp] : m_sprites) {
+        if (sp.tex) sp.tex->Release();
+        sp.tex = nullptr;
+    }
     m_ready = false;
 }
 
@@ -388,6 +392,112 @@ void Renderer::RectOutline(float x, float y, float w, float h, uint32_t argb, fl
     Rect(x, y + h - t, w, t, argb);
     Rect(x, y + t, t, h - 2 * t, argb);
     Rect(x + w - t, y + t, t, h - 2 * t, argb);
+}
+
+void Renderer::Circle(float cx, float cy, float r, uint32_t argb, int segments) {
+    if (!m_inFrame || m_hidden || (argb >> 24) == 0 || r <= 0.0f) return;
+    segments = std::clamp(segments, 8, 128);
+    Font& f = m_fonts[FONT_NORMAL];
+    SetTexture(f.tex);
+    float x0 = cx - 0.5f, y0 = cy - 0.5f;
+    constexpr float kTwoPi = 6.28318530718f;
+    Vertex center{x0, y0, 0, 1, argb, f.whiteU, f.whiteV};
+    for (int i = 0; i < segments; ++i) {
+        float a0 = kTwoPi * (float)i / (float)segments;
+        float a1 = kTwoPi * (float)(i + 1) / (float)segments;
+        Vertex p0{x0 + std::cos(a0) * r, y0 + std::sin(a0) * r, 0, 1, argb, f.whiteU, f.whiteV};
+        Vertex p1{x0 + std::cos(a1) * r, y0 + std::sin(a1) * r, 0, 1, argb, f.whiteU, f.whiteV};
+        m_verts.push_back(center);
+        m_verts.push_back(p0);
+        m_verts.push_back(p1);
+    }
+}
+
+void Renderer::RingSector(float cx, float cy, float rInner, float rOuter, float a0, float a1, uint32_t argb,
+                          int segments) {
+    if (!m_inFrame || m_hidden || (argb >> 24) == 0 || rOuter <= rInner || a1 <= a0) return;
+    segments = std::clamp(segments, 4, 128);
+    Font& f = m_fonts[FONT_NORMAL];
+    SetTexture(f.tex);
+    float x0 = cx - 0.5f, y0 = cy - 0.5f;
+    for (int i = 0; i < segments; ++i) {
+        float t0 = a0 + (a1 - a0) * (float)i / (float)segments;
+        float t1 = a0 + (a1 - a0) * (float)(i + 1) / (float)segments;
+        float c0 = std::cos(t0), s0 = std::sin(t0);
+        float c1 = std::cos(t1), s1 = std::sin(t1);
+        Vertex i0{x0 + c0 * rInner, y0 + s0 * rInner, 0, 1, argb, f.whiteU, f.whiteV};
+        Vertex o0{x0 + c0 * rOuter, y0 + s0 * rOuter, 0, 1, argb, f.whiteU, f.whiteV};
+        Vertex i1{x0 + c1 * rInner, y0 + s1 * rInner, 0, 1, argb, f.whiteU, f.whiteV};
+        Vertex o1{x0 + c1 * rOuter, y0 + s1 * rOuter, 0, 1, argb, f.whiteU, f.whiteV};
+        m_verts.push_back(i0);
+        m_verts.push_back(o0);
+        m_verts.push_back(o1);
+        m_verts.push_back(i0);
+        m_verts.push_back(o1);
+        m_verts.push_back(i1);
+    }
+}
+
+void Renderer::Line(float x0, float y0, float x1, float y1, float thickness, uint32_t argb) {
+    if (!m_inFrame || m_hidden || (argb >> 24) == 0 || thickness <= 0.0f) return;
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-4f) return;
+    float nx = -dy / len * (thickness * 0.5f);
+    float ny = dx / len * (thickness * 0.5f);
+    Font& f = m_fonts[FONT_NORMAL];
+    SetTexture(f.tex);
+    x0 -= 0.5f;
+    y0 -= 0.5f;
+    x1 -= 0.5f;
+    y1 -= 0.5f;
+    Vertex a{x0 + nx, y0 + ny, 0, 1, argb, f.whiteU, f.whiteV};
+    Vertex b{x0 - nx, y0 - ny, 0, 1, argb, f.whiteU, f.whiteV};
+    Vertex c{x1 + nx, y1 + ny, 0, 1, argb, f.whiteU, f.whiteV};
+    Vertex d{x1 - nx, y1 - ny, 0, 1, argb, f.whiteU, f.whiteV};
+    m_verts.push_back(a);
+    m_verts.push_back(b);
+    m_verts.push_back(c);
+    m_verts.push_back(b);
+    m_verts.push_back(d);
+    m_verts.push_back(c);
+}
+
+bool Renderer::SetSprite(int id, int w, int h, const uint32_t* argbPixels) {
+    if (w <= 0 || h <= 0 || !argbPixels) return false;
+    auto& sp = m_sprites[id];
+    if (sp.tex) {
+        sp.tex->Release();
+        sp.tex = nullptr;
+    }
+    sp.w = w;
+    sp.h = h;
+    sp.pixels.assign(argbPixels, argbPixels + (size_t)w * (size_t)h);
+    return true;
+}
+
+void Renderer::Sprite(int id, float x, float y, float w, float h, uint32_t argb) {
+    if (!m_inFrame || m_hidden || (argb >> 24) == 0) return;
+    auto it = m_sprites.find(id);
+    if (it == m_sprites.end() || it->second.pixels.empty()) return;
+    SpriteData& sp = it->second;
+    if (!sp.tex && m_dev) {
+        IDirect3DTexture9* tex = nullptr;
+        if (SUCCEEDED(m_dev->CreateTexture((UINT)sp.w, (UINT)sp.h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) {
+            D3DLOCKED_RECT lr{};
+            if (SUCCEEDED(tex->LockRect(0, &lr, nullptr, 0))) {
+                for (int row = 0; row < sp.h; ++row) {
+                    memcpy((uint8_t*)lr.pBits + (size_t)row * (size_t)lr.Pitch,
+                           sp.pixels.data() + (size_t)row * (size_t)sp.w, (size_t)sp.w * 4);
+                }
+                tex->UnlockRect(0);
+            }
+            sp.tex = tex;
+        }
+    }
+    if (!sp.tex) return;
+    SetTexture(sp.tex);
+    Quad(x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, argb);
 }
 
 std::string TalkingMark() {

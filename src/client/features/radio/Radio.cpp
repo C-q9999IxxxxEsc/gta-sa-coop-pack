@@ -170,7 +170,7 @@ PendingAdopt g_adopt;
 bool g_pendingLocal = false;  // true when g_pendingSync is adopting a local NPC/parked car (no RTT offset)
 
 // Smooth car-entry crossfade into GTA's native cabin radio (prevents an abrupt volume jump on entry).
-CVehicle* g_lastCarVeh = nullptr;
+int g_lastCarHandle = -1;
 CVehicle* g_handoffVeh = nullptr;
 uint16_t g_handoffNetId = 0;
 bool g_entryFadeArmed = false;
@@ -200,21 +200,13 @@ std::string g_hudSubtitle;
 bool g_hudInCar = false;
 bool g_hudScrolling = false;
 
-int g_carVolumePct = 100;           // local driver's car stereo volume (0..130, 10% steps)
 uint16_t g_sentVolVeh = 0;
 int g_sentVolPct = -1;
 int8_t g_pendingWheelStation = -1;  // queued by TAB Radio Wheel in OnRender, applied safely on game thread
 int g_pendingVolDelta = 0;
 
-RemotePlayer* RemoteDriver();
-
 int ActiveCarVolumePct() {
-    if (RemotePlayer* rp = RemoteDriver()) {
-        CVehicle* v = rp->ped ? rp->ped->VehicleIfIn() : nullptr;
-        NetVehicle* nv = v ? Vehicles::Instance().Find(v) : nullptr;
-        if (nv) return radio_stream::RemoteCarVolumePct(nv->netId);
-    }
-    return g_carVolumePct;
+    return radio_stream::CarVolumePct(g_lastCarHandle);
 }
 
 int8_t WrapStation(int raw) {
@@ -293,18 +285,18 @@ void TrackLocalCar() {
     NetVehicle* curNv = v ? Vehicles::Instance().Find(v) : nullptr;
     uint16_t curNetId = curNv ? curNv->netId : 0;
 
-    if (v != g_lastCarVeh) {
+    int handle = GetVehicleRef(v);
+    if (handle != g_lastCarHandle) {
         if (g_handoffVeh && g_handoffVeh != v) {
             radio_stream::FinishHandoffVehicleRadio(g_handoffVeh, g_handoffNetId);
             g_handoffVeh = nullptr;
             g_handoffNetId = 0;
         }
-        g_lastCarVeh = v;
+        g_lastCarHandle = handle;
         if (!v) {
             CancelStationScroll();
             CancelEntryFade();
             g_adopt = {};
-            g_carVolumePct = 100;
             g_pendingWheelStation = -1;
             g_pendingVolDelta = 0;
         } else if (RemoteDriver() != nullptr) {
@@ -323,7 +315,8 @@ void TrackLocalCar() {
                 g_handoffVeh = v;
                 g_handoffNetId = curNetId;
                 ArmEntryFade(-3.5f, 140);
-                g_carVolumePct = std::clamp(((worldVolPct + 5) / 10) * 10, 10, 130);
+                if (radio_stream::CarVolumePct(handle, -1) < 0)
+                    radio_stream::SetCarVolumePct(handle, std::clamp(((worldVolPct + 5) / 10) * 10, 10, 130));
                 // Clear GTA's 60-second auto-tune memory (kSavedMs at +0x58) so StartRadio won't override this car.
                 Field<uint32_t>(Radio(), 0x58) = 0;
                 g_adopt = {};
@@ -335,14 +328,13 @@ void TrackLocalCar() {
                 g_adopt.enteredMs = NowMs();
                 g_adopt.applied = false;
                 LOGI("Radio: adopting car %04X station %d (track %d, %d ms, vol %d%%)", curNetId, worldStation,
-                     worldTrack, worldOffset, g_carVolumePct);
+                     worldTrack, worldOffset, ActiveCarVolumePct());
             } else {
                 if (driving) radio_stream::StopVehicleRadio(v, curNetId, true);
                 g_handoffVeh = nullptr;
                 g_handoffNetId = 0;
                 g_adopt = {};
                 ArmEntryFade(-8.0f, 450);
-                if (driving) g_carVolumePct = 100;
             }
         }
     } else if (v && g_handoffVeh == v) {
@@ -391,15 +383,16 @@ void TrackLocalCar() {
     // Apply queued TAB wheel and Alt+scroll actions for the driver or an NPC's passenger.
     if (v && RemoteDriver() == nullptr) {
         if (g_pendingVolDelta != 0) {
-            int nextVol = std::clamp(g_carVolumePct + g_pendingVolDelta, 0, 130);
+            int currentVol = ActiveCarVolumePct();
+            int nextVol = std::clamp(currentVol + g_pendingVolDelta, 0, 130);
             g_pendingVolDelta = 0;
-            if (nextVol != g_carVolumePct) {
-                g_carVolumePct = nextVol;
+            if (nextVol != currentVol) {
+                radio_stream::SetCarVolumePct(handle, nextVol);
                 CancelEntryFade();
                 if (!radio_hud::WheelOpen() && CarRadio()) {
                     int8_t curSt = Requested<int8_t>(kStation);
                     if (curSt >= 1 && curSt <= RADIO_OFF) {
-                        radio_hud::Show(curSt, g_hudSubtitle, false, 2400, g_carVolumePct, true);
+                        radio_hud::Show(curSt, g_hudSubtitle, false, 2400, nextVol, true);
                     }
                 }
             }
@@ -428,7 +421,7 @@ void TrackLocalCar() {
     }
 
     // Detect exiting our previously driven car -> start parked radio if not already handed off at door-open!
-    if (g_drivenVeh && (!driving || v != g_drivenVeh)) {
+    if (g_drivenVeh && (!driving || handle != g_drivenHandle)) {
         if (g_handoffVeh && g_handoffVeh == g_drivenVeh) {
             radio_stream::FinishHandoffVehicleRadio(g_handoffVeh, g_handoffNetId);
             g_handoffVeh = nullptr;
@@ -444,7 +437,7 @@ void TrackLocalCar() {
                     ? Utf8ToWide(g_cachedUserTrackPath)
                     : std::wstring();
             radio_stream::StartParkedCar(oldVeh, g_drivenNetId, g_drivenStation, g_drivenTrack, resumeMs, userFile, false,
-                                         g_carVolumePct);
+                                         radio_stream::CarVolumePct(g_drivenHandle));
         }
         g_drivenVeh = nullptr;
         g_drivenHandle = -1;
@@ -458,7 +451,6 @@ void TrackLocalCar() {
         g_sentUserTitle.clear();
         g_sentVolVeh = 0;
         g_sentVolPct = -1;
-        g_carVolumePct = 100;
         g_pendingWheelStation = -1;
         g_pendingVolDelta = 0;
     }
@@ -472,7 +464,7 @@ void TrackLocalCar() {
         g_pendingWheelStation = -1;
         g_pendingVolDelta = 0;
         g_drivenVeh = v;
-        g_drivenHandle = GetVehicleRef(v);
+        g_drivenHandle = handle;
         g_drivenNetId = netId;
         g_drivenStation = RADIO_OFF;
         g_drivenTrack = -1;
@@ -484,10 +476,11 @@ void TrackLocalCar() {
     }
 
     // Sync driver's car stereo volume to other players when changed or once netId is assigned.
-    if (netId != 0 && (netId != g_sentVolVeh || g_carVolumePct != g_sentVolPct)) {
+    int volumePct = ActiveCarVolumePct();
+    if (netId != 0 && (netId != g_sentVolVeh || volumePct != g_sentVolPct)) {
         g_sentVolVeh = netId;
-        g_sentVolPct = g_carVolumePct;
-        radio_stream::BroadcastCarVolume(netId, g_carVolumePct);
+        g_sentVolPct = volumePct;
+        radio_stream::BroadcastCarVolume(netId, volumePct);
     }
 
     // Snapshot currently playing station/track while driving.
@@ -532,7 +525,7 @@ void TrackLocalCar() {
                     ? Utf8ToWide(g_cachedUserTrackPath)
                     : std::wstring();
             radio_stream::StartParkedCar(v, g_drivenNetId, g_drivenStation, g_drivenTrack, g_drivenPlayTime, userFile, true,
-                                         g_carVolumePct);
+                                         volumePct);
             g_drivenParkedStarted = true;
         }
     }
@@ -1174,7 +1167,7 @@ public:
     void OnPostProcess() override {
         bool ready = core::IsPlayerReady();
         if (!ready || PlayerDown()) {
-            if (ready && (g_lastCarVeh || g_pending || g_hudScrolling || radio_hud::WheelOpen())) {
+            if (ready && (g_lastCarHandle >= 0 || g_pending || g_hudScrolling || radio_hud::WheelOpen())) {
                 CancelStationScroll();
                 if (g_handoffVeh) radio_stream::FinishHandoffVehicleRadio(g_handoffVeh, g_handoffNetId);
                 ResetCabin();
@@ -1244,7 +1237,7 @@ private:
         g_sentUserTitle.clear();
         g_adopt = {};
         g_pendingLocal = false;
-        g_lastCarVeh = nullptr;
+        g_lastCarHandle = -1;
         g_handoffVeh = nullptr;
         g_handoffNetId = 0;
         CancelEntryFade();
@@ -1252,7 +1245,6 @@ private:
         g_hudTrack = -1;
         g_hudSubtitle.clear();
         g_hudInCar = g_hudScrolling = false;
-        g_carVolumePct = 100;
         g_sentVolVeh = 0;
         g_sentVolPct = -1;
         g_pendingWheelStation = -1;

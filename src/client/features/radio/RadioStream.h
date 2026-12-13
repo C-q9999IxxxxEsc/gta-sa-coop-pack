@@ -46,6 +46,7 @@ bool IsReceivingFrom(uint8_t driverId, uint16_t vehNetId, int8_t station);
 void BroadcastUserTrackTitle(uint16_t vehNetId, const std::string& title);
 std::string RemoteUserTrackTitle(uint8_t driverId, uint16_t vehNetId);
 void BroadcastCarVolume(uint16_t vehNetId, int volumePct);
-int RemoteCarVolumePct(uint16_t vehNetId);
+int CarVolumePct(int handle, int fallback = 100);
+void SetCarVolumePct(int handle, int volumePct);
 
 }  // namespace coop::radio_stream

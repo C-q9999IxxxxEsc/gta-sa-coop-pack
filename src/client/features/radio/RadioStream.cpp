@@ -446,7 +446,13 @@ float NpcCarVolume(int model, uint32_t seed) {
     return 0.45f + u * 0.55f;      // 45% .. 100% (mostly subtle/normal everyday traffic)
 }
 
-std::map<uint16_t, int> g_remoteCarVolumes;  // vehNetId -> volPct (0..130)
+// GTA handles survive ownership/net ID changes and distinguish reused pool slots.
+std::map<int, int> g_carVolumes;
+struct PendingVolume {
+    int pct;
+    uint64_t expiresMs;
+};
+std::map<uint16_t, PendingVolume> g_pendingVolumes;  // volume arrived before the mirror
 
 float BaseMusicVolume() {
     if (!core::IsPlayerReady()) return 0.0f;
@@ -569,10 +575,10 @@ SpatialParams ComputeRemoteSpatial(uint8_t senderId, uint16_t vehNetId, int8_t s
     NetVehicle* myNv = myVeh ? Vehicles::Instance().Find(myVeh) : nullptr;
     bool sameCar = myNv && myNv->netId == vehNetId;
 
-    float carVol = 1.0f;
-    if (auto vit = g_remoteCarVolumes.find(vehNetId); vit != g_remoteCarVolumes.end()) {
-        carVol = std::clamp(vit->second, 0, 130) / 100.0f;
-    }
+    NetVehicle* nv = Vehicles::Instance().Find(vehNetId);
+    float carVol = nv ? CarVolumePct(nv->handle) / 100.0f : 1.0f;
+    if (auto it = g_pendingVolumes.find(vehNetId); it != g_pendingVolumes.end())
+        carVol = it->second.pct / 100.0f;
     if (carVol <= 0.001f) return sp;
 
     if (sameCar) {
@@ -604,7 +610,6 @@ SpatialParams ComputeRemoteSpatial(uint8_t senderId, uint16_t vehNetId, int8_t s
 
     if (!Cfg().radioProximity) return sp;
 
-    NetVehicle* nv = Vehicles::Instance().Find(vehNetId);
     CVehicle* srcVeh = (nv && Vehicles::Alive(*nv)) ? nv->veh : nullptr;
     CVector srcPos{};
     int srcArea = 0;
@@ -1152,6 +1157,8 @@ void UpdateWorldEmitters(float baseVol) {
                     }
                 }
 
+                if (auto it = g_carVolumes.find(vehHandle); it != g_carVolumes.end())
+                    carVol = it->second / 100.0f;
                 seenNpcKeys.insert(key);
                 SpatialParams sp = ComputeExteriorSpatial(pos, myArea, v, baseVol, carVol);
                 candidates.push_back({key, dist, true, sp});
@@ -1410,6 +1417,17 @@ void SetCaptureTarget(CaptureMode mode, uint8_t recipientMask, uint16_t vehNetId
 }
 
 void Update() {
+    for (auto it = g_pendingVolumes.begin(); it != g_pendingVolumes.end();) {
+        if (NowMs() >= it->second.expiresMs) {
+            it = g_pendingVolumes.erase(it);
+        } else if (NetVehicle* nv = Vehicles::Instance().Find(it->first)) {
+            SetCarVolumePct(nv->handle, it->second.pct);
+            it = g_pendingVolumes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     // 1. Encode and transmit any captured 20 ms driver (or parked User Track) radio frames.
     std::deque<CapFrame> frames;
     {
@@ -1562,7 +1580,13 @@ void HandleWorld(uint8_t from, Reader& r) {
     } else if (op == 5) {
         uint8_t volPct = r.U8();
         if (!r.Ok()) return;
-        g_remoteCarVolumes[vehNetId] = std::clamp<int>((int)volPct, 0, 130);
+        int volume = std::clamp<int>(volPct, 0, 130);
+        if (NetVehicle* nv = Vehicles::Instance().Find(vehNetId)) {
+            g_pendingVolumes.erase(vehNetId);
+            SetCarVolumePct(nv->handle, volume);
+        } else {
+            g_pendingVolumes[vehNetId] = {volume, NowMs() + 15000};
+        }
     }
 }
 
@@ -1785,10 +1809,18 @@ void BroadcastCarVolume(uint16_t vehNetId, int volumePct) {
     Net().Send(proto::CH_RELIABLE, w);
 }
 
-int RemoteCarVolumePct(uint16_t vehNetId) {
-    if (!vehNetId) return 100;
-    auto it = g_remoteCarVolumes.find(vehNetId);
-    return it != g_remoteCarVolumes.end() ? it->second : 100;
+int CarVolumePct(int handle, int fallback) {
+    auto it = g_carVolumes.find(handle);
+    return it != g_carVolumes.end() ? it->second : fallback;
+}
+
+void SetCarVolumePct(int handle, int volumePct) {
+    if (handle < 0) return;
+    if (g_carVolumes.find(handle) == g_carVolumes.end()) {
+        for (auto it = g_carVolumes.begin(); it != g_carVolumes.end();)
+            it = GetVehicle(it->first) ? std::next(it) : g_carVolumes.erase(it);
+    }
+    g_carVolumes[handle] = std::clamp(volumePct, 0, 130);
 }
 
 void OnPeerLeave(uint8_t id) {
@@ -1810,7 +1842,8 @@ void Reset() {
     g_syncedWorld.clear();
     g_announcedNpc.clear();
     g_remoteTitles.clear();
-    g_remoteCarVolumes.clear();
+    g_carVolumes.clear();
+    g_pendingVolumes.clear();
     {
         std::lock_guard<std::mutex> lock(g_capMx);
         g_capQueue.clear();

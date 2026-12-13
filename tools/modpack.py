@@ -396,7 +396,7 @@ def assemble(
         "files": entries,
     }
     write_json(out / "manifest.json", manifest)
-    for name in ("Play-Coop.cmd", "Launcher.ps1", "Instance.ps1", "Reset-Instance.cmd"):
+    for name in ("Play-Coop.cmd", "Launcher.ps1", "Updater.ps1", "Instance.ps1", "Reset-Instance.cmd"):
         shutil.copyfile(PACK / "launcher" / name, out / name)
     shutil.copyfile(PACK / "PLAYER-README.md", out / "START-HERE.md")
     shutil.copyfile(LOCK, out / LOCK.name)

@@ -264,17 +264,44 @@ try {
 
     $lblTitle = New-Object System.Windows.Forms.Label
     $lblTitle.Location = New-Object System.Drawing.Point(16, 8)
-    $lblTitle.Size = New-Object System.Drawing.Size(610, 24)
+    $lblTitle.Size = New-Object System.Drawing.Size(342, 24)
     $lblTitle.Font = $titleFont
     $lblTitle.ForeColor = [System.Drawing.Color]::White
     $banner.Controls.Add($lblTitle)
 
     $lblSub = New-Object System.Windows.Forms.Label
     $lblSub.Location = New-Object System.Drawing.Point(18, 34)
-    $lblSub.Size = New-Object System.Drawing.Size(610, 18)
+    $lblSub.Size = New-Object System.Drawing.Size(342, 18)
     $lblSub.Font = $subFont
     $lblSub.ForeColor = [System.Drawing.Color]::FromArgb(185, 198, 212)
     $banner.Controls.Add($lblSub)
+
+    $btnUpdate = [Windows.Forms.Button]::new()
+    $btnUpdate.SetBounds(366, 3, 156, 27)
+    $btnUpdate.Text = 'Check for updates'
+    $btnUpdate.UseVisualStyleBackColor = $true
+    $banner.Controls.Add($btnUpdate)
+    $btnNotes = [Windows.Forms.Button]::new()
+    $btnNotes.SetBounds(524, 3, 96, 27)
+    $btnNotes.Text = 'Changelog'
+    $btnNotes.UseVisualStyleBackColor = $true
+    $banner.Controls.Add($btnNotes)
+    $chkUpdates = [Windows.Forms.CheckBox]::new()
+    $chkUpdates.SetBounds(370, 31, 130, 22)
+    $chkUpdates.Text = 'Check on startup'
+    $chkUpdates.ForeColor = [Drawing.Color]::White
+    $chkUpdates.Checked = !$savedCfg -or !$savedCfg.PSObject.Properties['checkUpdates'] -or $savedCfg.checkUpdates
+    $banner.Controls.Add($chkUpdates)
+    $chkInstall = [Windows.Forms.CheckBox]::new()
+    $chkInstall.SetBounds(508, 31, 112, 22)
+    $chkInstall.Text = 'Auto-install'
+    $chkInstall.ForeColor = [Drawing.Color]::White
+    $chkInstall.Checked = $savedCfg -and $savedCfg.PSObject.Properties['autoInstall'] -and $savedCfg.autoInstall
+    $banner.Controls.Add($chkInstall)
+    $updateBar = [Windows.Forms.ProgressBar]::new()
+    $updateBar.SetBounds(365, 692, 254, 15)
+    $updateBar.Visible = $false
+    $form.Controls.Add($updateBar)
 
     # 1. Modpack Folder Group
     $grpPack = New-Object System.Windows.Forms.GroupBox
@@ -485,6 +512,8 @@ try {
                 selectedComponents = @(& $getCheckedIds)
                 useLocalMods = [bool]$chkLocal.Checked
                 closeOnLaunch = [bool]$chkCloseOnLaunch.Checked
+                checkUpdates = $chkUpdates.Checked
+                autoInstall = $chkInstall.Checked
             }
             $cfgObj | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $launcherConfigPath -Encoding UTF8
         } catch {}
@@ -829,12 +858,129 @@ try {
         }
     })
 
-    $btnClose.Add_Click({
-        & $savePreferences
-        $form.Close()
-    })
+    $btnClose.Add_Click({ $form.Close() })
 
-    $form.Add_FormClosing({ & $savePreferences })
+    $script:updateWorker = $null
+    $script:availableRelease = $null
+    $script:installing = $false
+    $script:restarting = $false
+    $script:updateTimer = [Windows.Forms.Timer]::new()
+    $updateTimer.Interval = 200
+    $updateScript = Join-Path $PSScriptRoot 'Updater.ps1'
+    $refreshUpdates = {
+        $ownPack = $script:manifest -and $script:activePackDir -ieq $PSScriptRoot
+        $btnUpdate.Enabled = $ownPack -and !$script:updateWorker
+        $chkUpdates.Enabled = $ownPack -and !$script:installing
+        $chkInstall.Enabled = $chkUpdates.Enabled -and $chkUpdates.Checked
+        $btnUpdate.Text = if (!$ownPack) { 'Open pack launcher' }
+            elseif ($script:availableRelease) { "Update to v$($script:availableRelease.Version)" }
+            else { 'Check for updates' }
+    }
+    $chkUpdates.Add_CheckedChanged($refreshUpdates)
+    $txtPack.Add_TextChanged({
+        $script:availableRelease = $null
+        [void]$form.BeginInvoke([Action]$refreshUpdates)
+    })
+    $btnNotes.Add_Click({
+        $url = 'https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack/releases'
+        if ($script:availableRelease) { $url += "/tag/pack-v$($script:availableRelease.Version)" }
+        Start-Process $url
+    })
+    $setInstalling = {
+        param($busy)
+        $script:installing = $busy
+        foreach ($control in @($grpPack,$grpBase,$grpMods,$grpLocal,$chkCloseOnLaunch,$btnPlay,$btnReset,$btnRebuild)) {
+            $control.Enabled = !$busy
+        }
+        $btnClose.Text = if ($busy) { 'Cancel' } else { 'Close' }
+        $btnClose.Enabled = $true
+        $updateBar.Visible = $busy
+        $lblStatus.Width = if ($busy) { 345 } else { 606 }
+        if (!$busy) { & $refreshInstanceButtons }
+        & $refreshUpdates
+    }
+    $startUpdate = {
+        param([bool]$Startup)
+        if (!$btnUpdate.Enabled) { return }
+        $script:startupCheck = $Startup
+        $script:updateState = [hashtable]::Synchronized(@{
+            Percent = 0; Message = 'Starting download...'; Cancel = $false; Committing = $false
+        })
+        $restart = "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSScriptRoot\Launcher.ps1`""
+        if ($script:explicitInstanceDir) { $restart += " -InstanceDir `"$script:activeInstanceDir`"" }
+        if ($script:explicitLocalModsDir) { $restart += " -LocalModsDir `"$script:activeLocalModsDir`"" }
+        if ($script:availableRelease) {
+            & $savePreferences
+            & $setInstalling $true
+        }
+        $btnBrowsePack.Enabled = $false
+        $btnUpdate.Enabled = $false
+        $btnUpdate.Text = if ($script:installing) { 'Updating...' } else { 'Checking...' }
+        $script:updateWorker = [PowerShell]::Create()
+        [void]$updateWorker.AddScript({
+            param($Path, $Root, $Installed, $Release, $State, $Restart)
+            $ErrorActionPreference = 'Stop'
+            . $Path
+            Invoke-PackUpdate $Root $Installed $Release $State $Restart
+        }.ToString()).AddArgument($updateScript).AddArgument($PSScriptRoot).AddArgument($script:manifest.version).AddArgument(
+            $script:availableRelease).AddArgument($script:updateState).AddArgument($restart)
+        $script:updateTask = $updateWorker.BeginInvoke()
+        $updateTimer.Start()
+    }
+    $updateTimer.Add_Tick({
+        if ($script:installing) {
+            $lblStatus.Text = $script:updateState.Message
+            $updateBar.Value = [int]$script:updateState.Percent
+            $btnClose.Enabled = !$script:updateState.Committing -and !$script:updateState.Cancel
+        }
+        if (!$script:updateTask.IsCompleted) { return }
+        $updateTimer.Stop()
+        $failure = $null
+        try { $results = $script:updateWorker.EndInvoke($script:updateTask) }
+        catch { $failure = $_.Exception.GetBaseException().Message }
+        finally {
+            $script:updateWorker.Dispose()
+            $script:updateWorker = $null
+            $btnBrowsePack.Enabled = $true
+        }
+        if ($script:installing -and !$failure) {
+            $script:installing = $false
+            $script:restarting = $true
+            $form.Close()
+            return
+        }
+        if ($failure) {
+            $manual = !$script:startupCheck -or $script:installing
+            & $setInstalling $false
+            $lblStatus.Text = if ($script:updateState.Cancel) { 'Update cancelled.' } else { "Update unavailable: $failure" }
+            if ($manual -and !$script:updateState.Cancel) { Show-ErrorBox $failure }
+            return
+        }
+        if ($results.Count) {
+            $script:availableRelease = $results[0]
+            $lblStatus.Text = "v$($results[0].Version) available. Click Update to install and restart, or keep playing."
+        } elseif (!$script:startupCheck) { $lblStatus.Text = 'Your pack is up to date.' }
+        & $refreshUpdates
+        if ($script:availableRelease -and $script:startupCheck -and $chkInstall.Enabled -and $chkInstall.Checked) {
+            & $startUpdate $false
+        }
+    })
+    $btnUpdate.Add_Click({ & $startUpdate $false })
+    $form.Add_Shown({
+        & $refreshUpdates
+        if ($chkUpdates.Checked) { & $startUpdate $true }
+    })
+    $form.Add_FormClosing({
+        param($sender, $eventArgs)
+        if ($script:installing) {
+            if (!$script:updateState.Committing) { $script:updateState.Cancel = $true }
+            $eventArgs.Cancel = $true
+            return
+        }
+        $updateTimer.Stop()
+        if ($script:updateWorker) { [void]$script:updateWorker.BeginStop($null, $null) }
+        if (!$script:restarting) { & $savePreferences }
+    })
 
     $initialIds = if ($rememberedPack -and $script:activePackDir -and ($rememberedPack.TrimEnd('\') -ieq $script:activePackDir.TrimEnd('\'))) {
         $script:savedSelectedIds

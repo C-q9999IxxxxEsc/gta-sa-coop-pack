@@ -28,6 +28,20 @@ Extract the entire release ZIP anywhere **outside** your GTA San Andreas folder
 3. Click **Play GTA SA**. Subsequent launches skip rebuilding whenever nothing
    changed.
 
+## Updating
+
+Open **Play-Coop.cmd** in the pack you want to update. The launcher checks GitHub
+for stable pack releases in the background. Click **Changelog** for release notes,
+then **Update to v…** to download the full ZIP, verify it, install and restart.
+Close GTA and the server first. Click **Play GTA SA** to refresh your instance.
+Your launcher settings, mod selection, supported instance configs and `local-mods/`
+carry over. Put custom files in `local-mods/`, as updates replace `payload/`.
+
+**Auto-install** is optional and applies to startup checks. Uncheck **Check on
+startup** to check manually. You can keep playing offline or defer an update
+until your friends are ready. If your launcher lacks these controls, extract
+a newer release once to get them.
+
 ## Controls & included features
 
 Press **F9** for the co-op menu. The host creates a server and shares the invite

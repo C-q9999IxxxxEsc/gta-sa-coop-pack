@@ -22,7 +22,7 @@ See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and
 ## Configure Mods, Update & Reset
 
 1. **Toggle optional mods or add private mods:** Open **`Play-Coop.cmd`**, check/uncheck pack mods (or drop private mods into `local-mods/`), and click **Play GTA SA**. Your edited `.ini` configs are preserved automatically.
-2. **Update to a newer release:** Extract the new release ZIP, open **`Play-Coop.cmd`** (or point **Modpack Folder** at the new folder), and click **Play GTA SA**.
+2. **Update to a newer release:** Close GTA and the server, open **`Play-Coop.cmd`**, and click **Update to v…**. The launcher restarts automatically. Click **Play GTA SA** to refresh the instance. If your launcher has no update button, download and extract an updater-enabled release once.
 3. **Remove / Reset:** Click **Reset Instance** in the Launcher (or run **`Reset-Instance.cmd`**) to safely unlink base folders and delete `instance/`, then delete the extracted pack folder. Your original GTA folder, saves, and `local-mods/` are never touched.
 
 ## Included

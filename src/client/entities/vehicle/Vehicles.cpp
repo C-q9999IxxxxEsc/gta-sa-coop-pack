@@ -138,6 +138,34 @@ bool VehicleLook::operator==(const VehicleLook& o) const {
 
 bool IsSyncableVehicle(CVehicle* v) { return !v->IsTrain(); }
 
+// SlowCarDownForOtherCar breaks a traffic deadlock by letting one driver push through
+// (driving style 2 at 0x42D4C9). Its exemption compares the obstacle only with
+// FindPlayerVehicle(-1, false). Give a partner's car the same exemption on the traffic owner.
+using TrafficPlayerFn = CVehicle*(__cdecl*)(int, bool);
+TrafficPlayerFn g_origTrafficPlayer = nullptr;
+extern "C" __attribute__((used)) CVehicle* __cdecl CoopTrafficPlayer(CVehicle* other, CVehicle* car) {
+    auto* local = g_origTrafficPlayer(-1, false);
+    if (other == local || !Net().Online() || car->CreatedBy() != VEHICLE_CREATED_RANDOM ||
+        Field<uint8_t>(car, 0x3BA) != 1 /* MISSION_CRUISE */) return local;
+    auto* driver = car->Driver();
+    if (!driver || driver->IsPlayer() || driver->CreatedBy() != 1 || driver->PedType() == PED_TYPE_COP ||
+        CallMethod<0x6D2370, bool>(car)) return local;
+    if (auto* nv = Vehicles::Instance().Find(car); nv && (nv->script || Vehicles::Instance().IsMirror(*nv))) return local;
+    for (const auto& [id, rp] : Players::Instance().All())
+        if (rp.ped && IsPedValid(rp.ped) && rp.ped->VehicleIfIn() == other) return other;
+    return local;
+}
+
+// 1.0 US: ESI is the other vehicle, EDI the AI car. The caller pops its own two arguments.
+__attribute__((naked)) CVehicle* __cdecl TrafficPlayerStub(int, bool) {
+    __asm__ volatile(
+        "pushl %edi\n\t"
+        "pushl %esi\n\t"
+        "calll _CoopTrafficPlayer\n\t"
+        "addl $8, %esp\n\t"
+        "ret\n\t");
+}
+
 // A mirror has the AI-driven status (STATUS_PHYSICS), so every physics step ran its AI steering
 // (CCarCtrl::SteerAICarWithPhysics): with no mission it brakes and pulls the handbrake, and the next frame's
 // network speed pushed it on, so a mirror lurched like a car that keeps braking. Mirrors are driven by the network.
@@ -171,6 +199,7 @@ void __fastcall HookGetHornState(void* audio, void* edx, bool* on, void* params)
 }
 
 void Vehicles::OnInstallHooks() {
+    mem::RedirectCallFn(0x42D477, &TrafficPlayerStub, &g_origTrafficPlayer);
     mem::HookFn(0x437C20, &HookSteerAICarWithPhysics, &g_origSteerAI, "CCarCtrl::SteerAICarWithPhysics");
     mem::HookFn(0x4F61E0, &HookGetHornState, &g_origHornState, "CAEVehicleAudioEntity::GetHornState");
     mem::HookFn(0x6C45B0, &HookAddSearchLight, &g_origAddSearchLight, "CHeli::AddHeliSearchLight");

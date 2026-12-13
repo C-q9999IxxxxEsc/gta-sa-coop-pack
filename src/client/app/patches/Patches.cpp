@@ -1018,7 +1018,28 @@ bool __fastcall HookSetInDriver(void* task, void* edx, game::CPed* ped) {  // CT
     return CarGone(task, ped) || g_origSetInDriver(task, edx, ped);
 }
 bool __fastcall HookSetInPassenger(void* task, void* edx, game::CPed* ped) {  // CTaskSimpleCarSetPedInAsPassenger::ProcessPed
-    return CarGone(task, ped) || g_origSetInPassenger(task, edx, ped);
+    if (CarGone(task, ped)) return true;
+    if (!g_origSetInPassenger(task, edx, ped)) return false;
+
+    // CTaskComplexEnterCar saves the cruise speed at +0x48 and stops the car (0x63AC10). Its finish path
+    // restores it for a seated NPC, but skips a seated player (0x63E7F6). A traffic driver then cruises at
+    // zero even after the player leaves. Restore the original limit once, leaving braking to the traffic AI.
+    if (!Net().Online() || !ped || !ped->IsPlayer()) return true;
+    auto* v = ped->VehicleIfIn();
+    if (!v || v != game::Field<game::CVehicle*>(task, 0x10) || !v->Driver() || v->Driver()->IsPlayer() ||
+        v->CreatedBy() != 1 /* RANDOM_VEHICLE */ || v->Driver()->CreatedBy() != 1 /* PED_GAME */ ||
+        game::Field<uint8_t>(v, 0x3BA) != 1 /* MISSION_CRUISE */) return true;
+    if (auto* nv = Vehicles::Instance().Find(v); nv && Vehicles::Instance().IsMirror(*nv)) return true;
+    auto* entry = game::Field<void*>(task, 4);  // CTask::m_Parent, not the outer timed task
+    if (!entry || game::CallVirtual<4, int>(entry) != 700 /* TASK_ENTER_CAR_AS_PASSENGER */ ||
+        game::Field<game::CVehicle*>(entry, 0x0C) != v) return true;
+    float saved = game::Field<float>(entry, 0x48);
+    auto& cruise = game::Field<uint8_t>(v, 0x3D0);  // CAutoPilot::m_nCruiseSpeed
+    if (!cruise && saved >= 1.0f && saved <= 255.0f) {
+        cruise = (uint8_t)saved;
+        LOGI("Passenger boarded traffic car %d: restored NPC cruise speed to %d", game::GetVehicleRef(v), cruise);
+    }
+    return true;
 }
 bool __fastcall HookSetOut(void* task, void* edx, game::CPed* ped) {  // CTaskSimpleCarSetPedOut::ProcessPed
     if (!game::Field<void*>(task, 0x08) && ped && !(game::Field<uint32_t>(ped, 0x46C) & 0x100)) {  // no car, not bInVehicle

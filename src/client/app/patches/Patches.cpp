@@ -1328,6 +1328,14 @@ void Apply() {
         else LOGW("Background patch skipped: unexpected bytes at 0x748A8D (another mod?)");
         mem::RedirectCall(0x4D9875, (void*)&AudioIsForegroundApp, nullptr);  // CAEAudioHardware::Service
         mem::RedirectCall(0x4F15E1, (void*)&AudioIsForegroundApp, nullptr);  // CAEStreamThread::MainLoop
+        // MainWndProc also pauses every audio channel on deactivation, independently of the stream thread.
+        // Skip only this focus transition, leaving menu and scripted pauses to the game.
+        if (mem::CallTarget(0x747FA5) == 0x507430 && mem::CallTarget(0x747FE4) == 0x507440) {
+            mem::Nop(0x747FA5, 5);  // CAudioEngine::PauseAllSounds
+            mem::Nop(0x747FE4, 5);  // CAudioEngine::ResumeAllSounds
+        } else {
+            LOGW("Background audio patch skipped: unexpected focus handlers");
+        }
         mem::RedirectCallFn(0x748D9B, &HookIdleEvent, &g_origIdleEvent);    // WinMain -> RsEventHandler(rsIDLE)
     }
     InstallMenuMouseFix();

@@ -283,9 +283,10 @@ enum MsgId : uint8_t {
                               // own game knocks its player off with the same one. A game with no handler for it (before
                               // 28.11) gets off the bike as before: no new protocol version
     G_RADIO_WORLD = 191,      // reliable: world car radio sync (Radio.cpp / RadioStream.cpp): u8 op;
-                              // 1=NPC car radio, 2=parked car radio: u16 vehNetId, i8 station, i32 trackId, i32 offsetMs, u16 ttlSec;
+                              // 1=NPC car radio, 2=parked car radio: u16 vehNetId, i8 station, i32 trackId, i32 offsetMs, u16 ttlSec [, u8 volPct];
                               // 3=stop world radio: u16 vehNetId;
-                              // 4=driver User Track title for passenger HUD: u16 vehNetId, str title (max 64)
+                              // 4=driver User Track title for passenger HUD: u16 vehNetId, str title (max 64);
+                              // 5=driver car stereo volume: u16 vehNetId, u8 volPct (0..130)
 
     G_VOICE = 200,            // unreliable: voice frame
     G_RADIO_AUDIO = 201,      // unreliable (CH_VOICE): live car radio audio (RadioStream.cpp): u8 recipientMask,

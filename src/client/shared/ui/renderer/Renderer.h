@@ -47,8 +47,15 @@ public:
     void ClipEnd();
     void Rect(float x, float y, float w, float h, uint32_t argb);
     void RectOutline(float x, float y, float w, float h, uint32_t argb, float t = 1.0f);
+    void Circle(float cx, float cy, float r, uint32_t argb, int segments = 48);
+    void RingSector(float cx, float cy, float rInner, float rOuter, float a0, float a1, uint32_t argb, int segments = 24);
+    void Line(float x0, float y0, float x1, float y1, float thickness, uint32_t argb);
     // a picture of the game's (an IDirect3DTexture9*: a RenderWare raster's texture), stretched over the rectangle
     void Image(void* texture, float x, float y, float w, float h, uint32_t argb = 0xFFFFFFFF);
+    // Managed RGBA sprites (stored in CPU memory and lazily uploaded to D3D9, rebuilt across device resets).
+    bool SetSprite(int id, int w, int h, const uint32_t* argbPixels);
+    bool HasSprite(int id) const { return m_sprites.count(id) != 0; }
+    void Sprite(int id, float x, float y, float w, float h, uint32_t argb = 0xFFFFFFFF);
     // Text in UTF-8. Supports inline colour codes {RRGGBB}.
     void Text(FontId f, float x, float y, std::string_view utf8, uint32_t argb, uint32_t flags = TEXT_SHADOW);
     void TextW(FontId f, float x, float y, std::wstring_view text, uint32_t argb, uint32_t flags = TEXT_SHADOW);
@@ -110,6 +117,11 @@ private:
         float minX = 0, minY = 0, w = 0, h = 0;  // the SVG's viewBox
         std::vector<PathStep> path;              // absolute
     };
+    struct SpriteData {
+        int w = 0, h = 0;
+        std::vector<uint32_t> pixels;
+        IDirect3DTexture9* tex = nullptr;
+    };
 
     bool BuildFonts();
     bool BuildFont(Font& f, const wchar_t* face, int pixelHeight, int weight, float stretch = 1.0f, float tracking = 0,
@@ -127,6 +139,7 @@ private:
     void* m_stateBlock = nullptr;
     Font m_fonts[FONT_COUNT];
     std::unordered_map<wchar_t, Icon> m_icons;
+    std::unordered_map<int, SpriteData> m_sprites;
     IDirect3DTexture9* m_curTex = nullptr;
     std::vector<Vertex> m_verts;
     float m_width = 1920, m_height = 1080;

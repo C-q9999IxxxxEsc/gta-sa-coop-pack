@@ -78,6 +78,21 @@ function Start-Process {
         """).replace("Show-ErrorBox $failure", "throw $failure")
             .replace("Show-ErrorBox $_.Exception.Message", "throw"))
 
+    def test_current_release_does_not_offer_an_update(self):
+        manifest_path = self.root / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["version"] = "1.10.0"
+        manifest_path.write_text(json.dumps(manifest))
+        self.run_gui("""
+            while ($updateTimer.Enabled) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+            if ($script:availableRelease -or !$btnUpdate.Enabled) { throw 'Unexpected startup update' }
+            $btnUpdate.PerformClick()
+            while ($updateTimer.Enabled) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }
+            if ($lblStatus.Text -ne 'Your pack is up to date.') { throw $lblStatus.Text }
+            $form.Close()
+        """)
+        self.assertFalse((self.root / "restart").exists())
+
     def test_manual_install(self):
         self.run_gui("""
             while ($updateTimer.Enabled) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 }

@@ -196,6 +196,24 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, msg=f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
         self.assertIn(f"LAUNCHER_OK|{self.pack_dir}|3|True", res.stdout)
 
+    def test_failed_overlay_allows_retry_and_preserves_previous_instance(self):
+        args = ("-BaseGame", str(self.base_game), "-PackDir", str(self.pack_dir),
+                "-InstanceDir", str(self.instance_dir), "-LocalModsDir", str(self.local_mods))
+        invalid = self.local_mods / "gta_sa.exe"
+        invalid.write_bytes(b"forbidden")
+        self.assertIn("cannot override", run_instance(*args).stderr)
+        self.assertFalse(self.instance_dir.exists())
+        invalid.unlink()
+        result = run_instance(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = self.instance_dir / "coop/coop.ini"
+        config.write_bytes(b"edited")
+        invalid.write_bytes(b"forbidden")
+        self.assertIn("cannot override", run_instance(*args).stderr)
+        self.assertEqual(config.read_bytes(), b"edited")
+        self.assertTrue((self.instance_dir / "instance.json").is_file())
+        self.assertFalse(list(self.tmp.glob("instance.build-*")))
+
     def test_dirty_base_isolation_local_overlay_cache_and_safe_reset(self) -> None:
         base_before = snapshot_tree(self.base_game)
         local_before = snapshot_tree(self.local_mods)

@@ -562,27 +562,30 @@ try {
     # Preserve existing user INIs from the current instance before rebuilding clean.
     $savedConfigs = @{}
     if (Test-Path -LiteralPath $InstanceDir -PathType Container) {
+        if (!$isManagedInstance -and @(Get-ChildItem -LiteralPath $InstanceDir -Force).Count) {
+            throw "InstanceDir '$InstanceDir' is non-empty and not managed by instance.json. Rename it to a backup folder and retry."
+        }
         foreach ($rel in $preservePaths) {
             $existing = Get-SafeChildPath $InstanceDir $rel
             if (Test-Path -LiteralPath $existing -PathType Leaf) {
                 $savedConfigs[$rel] = [IO.File]::ReadAllBytes($existing)
             }
         }
-        if ($isManagedInstance -or @(Get-ChildItem -LiteralPath $InstanceDir -Force).Count -eq 0) {
-            Remove-DirectorySafely $InstanceDir
-        } else {
-            throw "InstanceDir '$InstanceDir' is non-empty and not managed by instance.json. Choose an empty folder."
-        }
     }
 
-    $null = New-Item -ItemType Directory -Force -Path $InstanceDir
+    # Publish only complete builds. An interrupted copy must not leave an unmanaged
+    # instance behind or destroy the previous instance's edited configs.
+    $stage = "$InstanceDir.build-$([IO.Path]::GetRandomFileName())"
+    $previous = "$stage.old"
+    $null = New-Item -ItemType Directory -Path $stage -Force
+    try {
 
     # 1. Create NTFS Directory Junctions for base game asset folders (0 extra disk space).
     $linkedDirs = [Collections.Generic.List[string]]::new()
     foreach ($dirName in $BASE_DIRS) {
         $srcDir = Join-Path $BaseGame $dirName
         if (Test-Path -LiteralPath $srcDir -PathType Container) {
-            $dstDir = Join-Path $InstanceDir $dirName
+            $dstDir = Join-Path $stage $dirName
             $null = New-Item -ItemType Junction -Path $dstDir -Target $srcDir
             $linkedDirs.Add($dirName)
         }
@@ -593,15 +596,15 @@ try {
     foreach ($fileName in $BASE_ROOT_FILES) {
         $srcFile = Join-Path $BaseGame $fileName
         if (Test-Path -LiteralPath $srcFile -PathType Leaf) {
-            $linkModes[$fileName] = Link-OrCopyFile $srcFile (Join-Path $InstanceDir $fileName)
+            $linkModes[$fileName] = Link-OrCopyFile $srcFile (Join-Path $stage $fileName)
         }
     }
-    $linkModes['vorbisHooked.dll'] = Link-OrCopyFile $stockVorbisSource (Join-Path $InstanceDir 'vorbisHooked.dll')
+    $linkModes['vorbisHooked.dll'] = Link-OrCopyFile $stockVorbisSource (Join-Path $stage 'vorbisHooked.dll')
 
     # 3. Copy ONLY the selected modpack payload files into the clean instance.
     foreach ($entry in $selectedEntries) {
         $src = Get-SafeChildPath $payloadDir $entry.path
-        $dst = Get-SafeChildPath $InstanceDir $entry.path
+        $dst = Get-SafeChildPath $stage $entry.path
         $parent = Split-Path -Parent $dst
         if (!(Test-Path -LiteralPath $parent)) {
             $null = New-Item -ItemType Directory -Force -Path $parent
@@ -614,7 +617,7 @@ try {
     }
 
     # 4. Layer optional local-mods/ overlay on top.
-    $localOverlay = Apply-LocalModsOverlay $effectiveLocalMods $InstanceDir
+    $localOverlay = Apply-LocalModsOverlay $effectiveLocalMods $stage
 
     # 5. Write instance metadata.
     $meta = [pscustomobject]@{
@@ -633,7 +636,24 @@ try {
         localModsFiles = $localOverlay.Files
         localModsJunctions = @($localOverlay.Junctions)
     }
-    $meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $metaPath -Encoding UTF8
+    $meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'instance.json') -Encoding UTF8
+
+    Assert-GameClosed
+    if ($isManagedInstance) {
+        [IO.Directory]::Move($InstanceDir, $previous)
+    } elseif ([IO.Directory]::Exists($InstanceDir)) {
+        [IO.Directory]::Delete($InstanceDir, $false)  # only if still empty
+    }
+    try {
+        [IO.Directory]::Move($stage, $InstanceDir)
+    } catch {
+        if ($isManagedInstance) { [IO.Directory]::Move($previous, $InstanceDir) }
+        throw
+    }
+    if ($isManagedInstance) { Remove-DirectorySafely $previous }
+    } finally {
+        if ([IO.Directory]::Exists($stage)) { Remove-DirectorySafely $stage }
+    }
 
     Write-Host "Game instance ready: $InstanceDir"
     Write-Host "  Base game (read-only): $BaseGame"

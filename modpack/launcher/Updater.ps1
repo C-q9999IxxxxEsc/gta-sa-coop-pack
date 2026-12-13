@@ -29,7 +29,8 @@ function Find-PackRelease($Releases, [version]$Installed) {
             Url = "https://github.com/$updateRepository/releases/download/pack-v$number/$file"
         }
     }
-    return $best
+    # An explicit $null becomes a one-element result in PowerShell.EndInvoke().
+    if ($null -ne $best) { return $best }
 }
 
 function Assert-PackIdle {

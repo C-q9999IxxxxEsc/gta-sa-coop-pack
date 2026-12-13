@@ -956,7 +956,7 @@ try {
             if ($manual -and !$script:updateState.Cancel) { Show-ErrorBox $failure }
             return
         }
-        if ($results.Count) {
+        if ($results.Count -and $null -ne $results[0] -and $results[0].PSObject.Properties['Version']) {
             $script:availableRelease = $results[0]
             $lblStatus.Text = "v$($results[0].Version) available. Click Update to install and restart, or keep playing."
         } elseif (!$script:startupCheck) { $lblStatus.Text = 'Your pack is up to date.' }

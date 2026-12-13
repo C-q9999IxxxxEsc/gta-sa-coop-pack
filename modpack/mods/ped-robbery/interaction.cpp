@@ -829,7 +829,11 @@ void DoGreetAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now
         }
         ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4000).Run();
 
-        if (!nonGang) {
+        if (pt == PED_TYPE_COP) {
+            ShowSubtitle("CJ", "How's it going, officer?", 0x8ED498, now, 2200);
+            QueueNpcReply(tp, pt, g_cfg.speechGreet, "Keep out of trouble.", now, 1150, targetInCar);
+            ShowFeedback("GREETED OFFICER", 0xD8D4C8, now, 1800);
+        } else if (!nonGang) {
             bool allied = IsAlliedGangPed(ped);
             const char* cjLine = targetInCar
                                      ? (allied ? "Yo homie! Nice ride you got there!" : "What's up? Nice whip.")
@@ -2119,12 +2123,8 @@ void TickInteraction() {
     if (rideActive) {
         g_hud.alpha = std::min(1.0f, g_hud.alpha + dtSec * 8.5f);
     } else if (target && targetHandle >= 0) {
-        // Proactively request co-op ownership while aiming at a remote street mirror so it is already ours on keypress.
-        int targetOwn = GetCoopOwnership(target);
-        if (targetOwn == 2) {
-            RequestCoopOwnership(target);
-        }
-
+        // Looking at the same passer-by (including automatic in-car targeting) must not
+        // bounce it between clients. Only triggerOrDefer requests it on an action.
         TrackedPed& tp = g_peds[targetHandle];
         float dist = (target->GetPosition() - me->GetPosition()).Length();
         BuildHudForTarget(target, tp, weapClass, dist, inVehicle, now);

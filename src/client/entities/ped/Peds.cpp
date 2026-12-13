@@ -863,9 +863,9 @@ void Peds::HandleRemove(uint8_t from, Reader& r) {
     if (NetPed& np = it->second; IsAlive(np) && !IsPedDead(np.ped) && np.ped->InVehicle() && np.ped->Vehicle()) {
         NetVehicle* nv = Vehicles::Instance().Find(np.ped->Vehicle());
         if (!nv || !Vehicles::Instance().IsMirror(*nv) || Vehicles::Instance().KeepsWhenDeleted(*nv)) {
-            LOGI("Ped %04X: its owner deleted it in a car we keep: kept", id);
-            Adopt(np);
-            return Forget(id, false);
+            bool kept = Adopt(np);
+            if (kept) LOGI("Ped %04X (type %d): its owner deleted it in a car we keep: kept", id, np.pedType);
+            return Forget(id, !kept);
         }
     }
     // a body: its owner fades it out (CPed::bFadeOut) before it goes; deleted here at once, it vanished in a blink
@@ -998,7 +998,7 @@ void Peds::HandleOwner(uint8_t from, Reader& r) {
     if (np.owner == Net().MyId() && to == from && from != Net().MyId()) {
         if (IsAlive(np) && !IsPedDead(np.ped) && np.ped->CreatedBy() == 1 /* PED_GAME */ && !np.ped->InVehicle() &&
             CanGiveAwayType(np) && CallMethod<0x5DF100, bool>(np.ped)) {  // CPed::CanBeDeleted: no mission's, no one's recruit
-            LOGI("Player %d asked for ped %04X: it goes to its game", from, id);
+            LOGI("Player %d asked for ped %04X (model %d, type %d): it goes to its game", from, id, np.model, np.pedType);
             GiveAway(id, from);
         }
         return;
@@ -1014,7 +1014,7 @@ void Peds::HandleOwner(uint8_t from, Reader& r) {
     }
     bool asked = NowMs() - np.askedMs < 4000;
     uint8_t type = np.pedType;
-    Adopt(np);
+    if (!Adopt(np)) return Forget(id, true);
     // asked for it to recruit: it joins now (the key was let go before it was ours), unless a script closed the group
     if (CPlayerPed* me = FindPlayerPed(0); asked && type == PED_TYPE_GANG2 && me->PlayerData() &&
                                           !(Field<uint32_t>(me->PlayerData(), 0x34) & 0x100)) {
@@ -1026,25 +1026,42 @@ void Peds::HandleOwner(uint8_t from, Reader& r) {
 }
 
 // a mirror becomes this game's own ped: it can be hurt, drops its loot, and the population manages it
-void Peds::Adopt(NetPed& np) {
+bool Peds::Adopt(NetPed& np) {
     if (np.apart) np.ped->Flags() |= 0x80u, np.apart = false;  // its player left in the middle of our lesson
     // A cop's copy is a civilian (SpawnMirror): a real cop of its model takes its place (CREATE_CHAR type 6 makes a
     // CCopPed, its model kept), released to the police's own AI (CleanUpThisPed: CTaskComplexWanderCop, which pursues)
-    if (np.pedType == PED_TYPE_COP && !np.ped->InVehicle()) {
+    if (np.pedType == PED_TYPE_COP) {
+        // A kept patrol car must not release its civilian stand-ins to ambient AI.
+        // Use the actual seat here: the owner's last state may predate a car entry/exit.
+        CVehicle* car = np.ped->VehicleIfIn();
+        int seat = car && IsVehicleValid(car) ? PassengerSeatOf(car, np.ped) : -2;
+        int vehicle = seat >= -1 ? GetVehicleRef(car) : -1;
         CVector p = np.ped->GetPosition();
         int cop = -1;
-        Cmd(0x009A).I(PED_TYPE_COP).I((int)np.ped->ModelIndex()).F(p.x).F(p.y).F(p.z - 1.0f).Out(&cop).Run();  // CREATE_CHAR
-        if (CPed* c = GetPed(cop)) {
-            c->CurrentRotation() = c->AimingRotation() = np.ped->CurrentRotation();
-            c->AreaCode() = np.ped->AreaCode();
-            Unlink(np.ped, np.netId);
-            Cmd(0x009B).I(np.handle).Run();  // DELETE_CHAR: the stand-in
-            np.ped = c;
-            np.handle = cop;
-            Cmd(0x01C2).I(cop).Run();  // MARK_CHAR_AS_NO_LONGER_NEEDED
-            LOGI("Cop %04X is a cop of this game now (model %d)", np.netId, (int)c->ModelIndex());
-            return;
+        if (HasRoom(PedPool(), 0, "ped"))
+            Cmd(0x009A).I(PED_TYPE_COP).I((int)np.ped->ModelIndex()).F(p.x).F(p.y).F(p.z - 1.0f).Out(&cop).Run();  // CREATE_CHAR
+        CPed* c = cop >= 0 ? GetPed(cop) : nullptr;
+        if (!c || c->PedType() != PED_TYPE_COP) {
+            if (c) Cmd(0x009B).I(cop).Run();
+            LOGW("Cop %04X: could not create local officer; retiring civilian copy", np.netId);
+            return false;
         }
+        c->CurrentRotation() = c->AimingRotation() = np.ped->CurrentRotation();
+        c->AreaCode() = np.ped->AreaCode();
+        c->Health() = np.ped->Health();
+        c->Armour() = np.ped->Armour();
+        Unlink(np.ped, np.netId);
+        Cmd(0x009B).I(np.handle).Run();  // DELETE_CHAR: vacate the seat before seating the officer
+        np.ped = c;
+        np.handle = cop;
+        if (vehicle >= 0 && GetVehicle(vehicle) == car) {
+            if (seat == -1 && !car->Driver()) Cmd(0x036A).I(cop).I(vehicle).Run();  // WARP_CHAR_INTO_CAR
+            if (seat >= 0 && !car->Passengers()[seat]) Cmd(0x0430).I(cop).I(vehicle).I(seat).Run();
+        }
+        LOGI("Cop %04X adopted (model %d, vehicle %d, seat %d -> %d)", np.netId, (int)c->ModelIndex(), vehicle, seat,
+             PassengerSeatOf(c->VehicleIfIn(), c));
+        Cmd(0x01C2).I(cop).Run();  // MARK_CHAR_AS_NO_LONGER_NEEDED
+        return true;
     }
     Cmd(0x02AB).I(np.handle).I(0).I(0).I(0).I(0).I(0).Run();  // SET_CHAR_PROOFS off
     Cmd(0x087E).I(np.handle).I(1).Run();                      // SET_CHAR_DROPS_WEAPONS_WHEN_DEAD
@@ -1065,6 +1082,7 @@ void Peds::Adopt(NetPed& np) {
     Field<float>(in, 0xBC) = Field<float>(in, 0xC0) = gang ? 40.0f : 15.0f;  // m_fHearingRange, m_fSeeingRange
     Field<uint32_t>(in, 0xC4) = 3;                                            // m_nDmNumPedsToScan
     Field<float>(in, 0xC8) = 15.0f;                                           // m_fDmRadius
+    return true;
 }
 
 void Peds::HandleSync(uint8_t from, Reader& r) {
@@ -1557,6 +1575,10 @@ void Peds::OnSessionEnd() {
         if (np.blip) Cmd(0x0164).I(np.blip).Run();  // REMOVE_BLIP
         if (np.apart && IsAlive(np)) np.ped->Flags() |= 0x80u;  // hidden for the other game's lesson: this game's driver now
         if (np.owner != Net().MyId() && IsAlive(np)) {
+            if (np.pedType == PED_TYPE_COP && !IsPedDead(np.ped)) {
+                if (!Adopt(np)) Cmd(0x009B).I(np.handle).Run();
+                continue;
+            }
             Cmd(0x02AB).I(np.handle).I(0).I(0).I(0).I(0).I(0).Run();
             Cmd(0x01C2).I(np.handle).Run();  // MARK_CHAR_AS_NO_LONGER_NEEDED (default decision maker, wander task)
         }
@@ -1583,7 +1605,7 @@ void Peds::DropMirrorsOf(uint8_t id, bool keep, bool left) {
         // its player left: one in a vehicle stays where the vehicle does (Vehicles::OccupantKept)
         if (left && IsAlive(np) && !IsPedDead(np.ped) && np.ped->InVehicle() && np.ped->Vehicle())
             adopt = Vehicles::Instance().OccupantKept(np.ped->Vehicle(), id, keep);
-        if (adopt) Adopt(np);
+        if (adopt) adopt = Adopt(np);
         Forget(pid, !adopt);
     }
 }

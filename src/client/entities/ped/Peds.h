@@ -168,7 +168,7 @@ private:
     game::CPed* SpawnMirror(NetPed& np);
     bool TakeHanded(NetPed& np);  // np's ped is the one its owner was just handed by another game: ours of it becomes np's
     void Forget(uint16_t netId, bool deletePed);
-    void Adopt(NetPed& np);
+    bool Adopt(NetPed& np);
     // keep: this game's own people now (it left: `left`), else deleted (it restarted)
     void DropMirrorsOf(uint8_t id, bool keep, bool left = false);
     PedSyncState Capture(NetPed& np);

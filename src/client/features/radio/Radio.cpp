@@ -19,6 +19,7 @@
 #include "entities/player/Players.h"
 #include "entities/vehicle/Vehicles.h"
 #include "features/radio/LocalRadioDecoder.h"
+#include "features/radio/Radio.h"
 #include "features/radio/RadioCatalog.h"
 #include "features/radio/RadioHud.h"
 #include "features/radio/RadioStream.h"
@@ -28,6 +29,7 @@
 #include "shared/lib/core/Core.h"
 #include "shared/lib/memory/Memory.h"
 #include "shared/ui/chat/Chat.h"
+#include "shared/ui/input/Input.h"
 
 namespace coop {
 
@@ -65,7 +67,7 @@ constexpr int kQueueLength = 5;
 enum : int8_t { RADIO_USER_TRACKS = 12, RADIO_OFF = 13 };
 enum : int32_t { MODE_PLAYING = 2 };
 enum : uint8_t { RADIO_TYPE_CIVILIAN = 0 };
-enum : int { AE_FRONTEND_RADIO_RETUNE_START = 0x22, AE_FRONTEND_RADIO_CLICK_ON = 0x25, AE_FRONTEND_RADIO_CLICK_OFF = 0x26 };
+enum : int { AE_FRONTEND_RADIO_RETUNE_STOP = 0x23, AE_FRONTEND_RADIO_CLICK_ON = 0x25, AE_FRONTEND_RADIO_CLICK_OFF = 0x26 };
 
 constexpr uint64_t kResendMs = 3000;    // the driver's correction for the passengers
 constexpr uint64_t kStaleMs = 10000;    // the driver's radio is not known any more
@@ -84,6 +86,18 @@ bool CarRadio() {
 
 void FrontendSound(int event) {
     CallMethod<0x506EA0>((void*)kAudioEngine, event, 0.0f, 1.0f);  // CAudioEngine::ReportFrontendAudioEvent
+}
+
+bool PlayerDown() {
+    auto state = PlayerInfos()[0].playerState;
+    return state == 1 || state == 2;  // wasted or busted
+}
+
+void CancelStationScroll() {
+    Field<int32_t>(Radio(), kStationsListed) = Field<int32_t>(Radio(), kStationsListDown) = 0;
+    Field<uint8_t>(Radio(), 0x06) = 0;  // m_bRetuneJustStarted
+    // The static loop is a frontend sound, independent of the cabin stream and its volume.
+    FrontendSound(AE_FRONTEND_RADIO_RETUNE_STOP);
 }
 
 // what a driver's radio plays
@@ -287,6 +301,7 @@ void TrackLocalCar() {
         }
         g_lastCarVeh = v;
         if (!v) {
+            CancelStationScroll();
             CancelEntryFade();
             g_adopt = {};
             g_carVolumePct = 100;
@@ -373,7 +388,7 @@ void TrackLocalCar() {
         }
     }
 
-    // Apply queued TAB Radio Wheel actions safely on the game thread (for driver OR passenger of an NPC).
+    // Apply queued TAB wheel and Alt+scroll actions for the driver or an NPC's passenger.
     if (v && RemoteDriver() == nullptr) {
         if (g_pendingVolDelta != 0) {
             int nextVol = std::clamp(g_carVolumePct + g_pendingVolDelta, 0, 130);
@@ -650,9 +665,10 @@ void Tune(int8_t station, const RadioState* s, bool localAdopt) {
     CallMethod<0x4EB3C0>(Radio(), station, Active<int8_t>(kBass), Active<float>(kBassGain), (uint8_t)0);
     if (Requested<int8_t>(kStation) != station) return;  // a mission's ambience track holds the radio
     if (station != was && !localAdopt) {
-        FrontendSound(station == RADIO_OFF ? AE_FRONTEND_RADIO_CLICK_OFF
-                      : was == RADIO_OFF   ? AE_FRONTEND_RADIO_CLICK_ON
-                                           : AE_FRONTEND_RADIO_RETUNE_START);
+        // Direct selections skip GTA's scrolling phase. Don't start a loop that expects a later retune.
+        CancelStationScroll();
+        if (station == RADIO_OFF) FrontendSound(AE_FRONTEND_RADIO_CLICK_OFF);
+        else if (was == RADIO_OFF) FrontendSound(AE_FRONTEND_RADIO_CLICK_ON);
         Field<uint8_t>(Radio(), 0x01) = 1;  // m_bDisplayStationName
     }
     g_pending = true;
@@ -780,7 +796,7 @@ void PassengerUpdate() {
             int8_t mine = Requested<int8_t>(kStation);
             if (!g_shownStreamHud) {
                 g_shownStreamHud = true;
-                if (mine != RADIO_OFF) FrontendSound(AE_FRONTEND_RADIO_RETUNE_START);
+                CancelStationScroll();
                 Field<uint32_t>(Radio(), 0x54) = TimeMs() + 2500;  // show "USER TRACK PLAYER" on HUD
             }
             if (mine != RADIO_OFF && !(g_pending && mine == RADIO_OFF)) {
@@ -990,6 +1006,14 @@ void Handle(uint8_t from, Reader& r) {
 
 // ---------------------------------------------------------------- hooks
 
+// GTA requests retune static (0x22) every frame while scrolling. At reduced stereo volume the
+// full-volume frontend loop drowns out the music. Skip only the sound, not the station change.
+using RetuneSoundFn = void(__fastcall*)(void*, void*, int, float, float);
+RetuneSoundFn g_origRetuneSound = nullptr;
+void __fastcall HookRetuneSound(void* engine, void* edx, int event, float volume, float speed) {
+    if (ActiveCarVolumePct() >= 100) g_origRetuneSound(engine, edx, event, volume, speed);
+}
+
 // CAERadioTrackManager::Service -> CheckForStationRetune: the retune buttons (CPad::ChangeStationJustDown/UpJustDown)
 // and RetuneRadio's requests (the scripts; under no_pause_menu also the menu's audio page, see Patches.cpp). A passenger
 // of a remote driver keeps the driver's station.
@@ -997,9 +1021,9 @@ using RetuneFn = void(__fastcall*)(void*, void*);
 RetuneFn g_origRetune = nullptr;
 void __fastcall HookCheckForStationRetune(void* radio, void* edx) {
     // While the TAB Radio Wheel is open, mouse wheel controls car stereo volume instead of flipping stations.
-    if (radio_hud::WheelOpen()) {
-        Field<int32_t>(radio, kStationsListed) = Field<int32_t>(radio, kStationsListDown) = 0;
-        Field<uint8_t>(radio, 0x06) = 0;  // m_bRetuneJustStarted
+    if (radio_hud::WheelOpen() || PlayerDown()) {
+        if (Field<int32_t>(radio, kStationsListed) || Field<int32_t>(radio, kStationsListDown) || Field<uint8_t>(radio, 0x06))
+            CancelStationScroll();
         return;
     }
     if (!RemoteDriver()) return g_origRetune(radio, edx);
@@ -1130,6 +1154,7 @@ public:
         mem::HookFn(0x4F23D0, &HookPrepareStream, &g_origPrepareStream, "CAEStreamingChannel::PrepareStream");
         mem::HookFn(0x4E9E50, &HookDisplayRadioName, &g_origDisplayRadioName, "CAERadioTrackManager::DisplayRadioStationName");
         mem::RedirectCallFn(0x4EB9F4, &HookCheckForStationRetune, &g_origRetune);  // CAERadioTrackManager::Service
+        mem::RedirectCallFn(0x4EB7F1, &HookRetuneSound, &g_origRetuneSound);
         mem::RedirectCallFn(0x4EB9FD, &HookCheckForStationRetuneDuringPause, &g_origRetunePaused);
         mem::RedirectCallFn(0x4EBB11, &HookPlayTrack, &g_origPlayTrack);
         mem::RedirectCallFn(0x4E9EF3, &HookDisplayStationName, &g_origStationName);  // DisplayRadioStationName
@@ -1147,7 +1172,13 @@ public:
     }
 
     void OnPostProcess() override {
-        if (!core::IsPlayerReady()) {
+        bool ready = core::IsPlayerReady();
+        if (!ready || PlayerDown()) {
+            if (ready && (g_lastCarVeh || g_pending || g_hudScrolling || radio_hud::WheelOpen())) {
+                CancelStationScroll();
+                if (g_handoffVeh) radio_stream::FinishHandoffVehicleRadio(g_handoffVeh, g_handoffNetId);
+                ResetCabin();
+            }
             radio_stream::SetCaptureTarget(radio_stream::CAPTURE_OFF, 0, 0, RADIO_OFF);
             return;
         }
@@ -1165,7 +1196,7 @@ public:
 
     void OnRender() override {
         radio_hud::WheelContext wctx{};
-        if (core::IsPlayerReady()) {
+        if (core::IsPlayerReady() && !PlayerDown()) {
             CPlayerPed* me = FindPlayerPed(0);
             CVehicle* v = me ? me->VehicleIfIn() : nullptr;
             if (v && CarRadio()) {
@@ -1186,6 +1217,12 @@ public:
 private:
     static void Reset() {
         g_drivers.clear();
+        ResetCabin();
+        radio_stream::Reset();
+    }
+
+    // An arrest ends this ride, but other players' stations and world emitters still belong to the session.
+    static void ResetCabin() {
         g_sentTo.clear();
         g_sent = {};
         g_pending = g_pendingSync = g_unproven = false;
@@ -1222,7 +1259,6 @@ private:
         g_pendingVolDelta = 0;
         radio_hud::CloseWheel();
         radio_hud::Hide();
-        radio_stream::Reset();
     }
 };
 
@@ -1231,5 +1267,13 @@ struct Reg {
     Reg() { core::RegisterModule(&g_radio); }
 } g_reg;
 }  // namespace
+
+bool radio::HandleVolumeScroll(int direction) {
+    if (!core::IsPlayerReady() || PlayerDown() || !IsForeground() || MenuActive() || core::InterfaceHidden() ||
+        ui::In().KeyboardCaptured() || ui::TheChat().IsOpen() || radio_hud::WheelOpen() || !CarRadio() ||
+        !FindPlayerPed(0)->VehicleIfIn() || RemoteDriver()) return false;
+    g_pendingVolDelta += direction * 10;
+    return true;
+}
 
 }  // namespace coop

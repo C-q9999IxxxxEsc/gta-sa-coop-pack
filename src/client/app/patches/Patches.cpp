@@ -15,6 +15,7 @@
 #include "entities/mission/Mission.h"
 #include "entities/player/Players.h"
 #include "entities/vehicle/Vehicles.h"
+#include "features/radio/Radio.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
 #include "shared/game/Anim.h"
@@ -101,6 +102,8 @@ void __fastcall HookUpdateMouse(void* self, void* edx) {
     auto* s = (uint8_t*)0xB73418;  // lmb, rmb, mmb, wheel up and down, side buttons 1 and 2
     if (g_buttonsWaitUp && (s[0] || s[1] || s[2] || s[5] || s[6])) memset(s, 0, 7);
     else g_buttonsWaitUp = false;
+    if ((s[3] || s[4]) && (GetAsyncKeyState(VK_MENU) & 0x8000) && radio::HandleVolumeScroll(s[3] ? 1 : -1))
+        s[3] = s[4] = 0;
 }
 
 // ---------------------------------------------------------------- pause
@@ -1029,6 +1032,8 @@ bool __fastcall HookSetInPassenger(void* task, void* edx, game::CPed* ped) {  //
     if (!v || v != game::Field<game::CVehicle*>(task, 0x10) || !v->Driver() || v->Driver()->IsPlayer() ||
         v->CreatedBy() != 1 /* RANDOM_VEHICLE */ || v->Driver()->CreatedBy() != 1 /* PED_GAME */ ||
         game::Field<uint8_t>(v, 0x3BA) != 1 /* MISSION_CRUISE */) return true;
+    // A patrol can still be cruising when boarding triggers a wanted star. Let the police AI take over.
+    if (v->Driver()->PedType() == game::PED_TYPE_COP || game::CallMethod<0x6D2370, bool>(v)) return true;  // IsLawEnforcementVehicle
     if (auto* nv = Vehicles::Instance().Find(v); nv && Vehicles::Instance().IsMirror(*nv)) return true;
     auto* entry = game::Field<void*>(task, 4);  // CTask::m_Parent, not the outer timed task
     if (!entry || game::CallVirtual<4, int>(entry) != 700 /* TASK_ENTER_CAR_AS_PASSENGER */ ||

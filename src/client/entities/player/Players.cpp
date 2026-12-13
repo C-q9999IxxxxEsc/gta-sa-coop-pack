@@ -2313,9 +2313,11 @@ bool Players::TryEnterAsPassenger() {
         auto* v = (CVehicle*)(pool->objects + (size_t)i * kVehiclePoolElemSize);
         float d = (v->GetPosition() - mp).Length();
         if (d > 10.0f || v->Status() == 5 /* wrecked */ || v->IsTrain()) continue;  // a train's copy is locked (Trains)
+        // Police lose the player on the rear seat of an HPV1000, even after the officer gets off.
+        bool partnerDrives = v->Driver() && FindByPed(v->Driver());
+        if (v->ModelIndex() == 523 && !partnerDrives) continue;
         int freeSeat = NearestFreeSeat(v, mp);
         if (freeSeat < 0) continue;
-        bool partnerDrives = v->Driver() && FindByPed(v->Driver());
         float score = d - (partnerDrives ? 100.0f : 0.0f);
         if (score < bestScore) {
             bestScore = score;

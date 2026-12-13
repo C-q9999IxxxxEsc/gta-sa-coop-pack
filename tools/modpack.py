@@ -89,16 +89,41 @@ def records(root: Path) -> list[dict]:
     ]
 
 
-def make_zip(root: Path, dest: Path) -> None:
+def make_zip(root: Path, dest: Path, *, exclude: frozenset[str] = frozenset()) -> None:
     """Fixed order, metadata and timestamps; same payload gives the same archive."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        for item in records(root):
-            info = zipfile.ZipInfo(item["path"], date_time=(2026, 1, 1, 0, 0, 0))
+        for path in sorted(root.rglob("*")):
+            relative = path.relative_to(root).as_posix()
+            if relative in exclude or not path.is_file():
+                continue
+            info = zipfile.ZipInfo(relative, date_time=(2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
-            with safe_path(root, item["path"]).open("rb") as src, z.open(info, "w", force_zip64=True) as out:
+            with safe_path(root, relative).open("rb") as src, z.open(info, "w", force_zip64=True) as out:
                 shutil.copyfileobj(src, out)
+
+
+def make_release_zips(out: Path, manifest: dict) -> None:
+    def write_archive(archive: Path, reuse: list[dict]) -> None:
+        make_zip(out, archive, exclude=frozenset("payload/" + e["path"] for e in reuse))
+        archive.with_suffix(".zip.sha256").write_text(f"{sha(archive)}  {archive.name}\n", encoding="ascii")
+        print(f"{'Launcher update' if reuse else 'Release'}: {archive}")
+
+    # Match Get-AssetId in Updater.ps1. Each suffix identifies a group the launcher can reuse.
+    def asset_id(entries: list[dict]) -> str:
+        index = "".join(f"{e['path']}:{e['sha256']}\n" for e in entries)
+        return hashlib.sha256(index.encode("utf-8")).hexdigest()[:16]
+
+    write_archive(Path(str(out) + ".zip"), [])
+    entries = manifest["files"]
+    voices = [e for e in entries if e["path"].startswith("coop/voices/")]
+    if voices:
+        base = f"GTA-SA-Coop-Update-{manifest['version']}-{asset_id(voices)}"
+        write_archive(out.parent / f"{base}.zip", voices)
+        assets = [e for e in entries if e["path"].startswith(("coop/skinpacks/", "coop/packs/", "modloader/"))]
+        if assets:
+            write_archive(out.parent / f"{base}-{asset_id(assets)}.zip", voices + assets)
 
 
 def atomic_copy(src: Path, dst: Path) -> None:
@@ -403,14 +428,12 @@ def assemble(
     shutil.copyfile(PACK / "dependencies.json", out / "dependencies.json")
 
     if not no_zip:
-        zip_path = Path(str(out) + ".zip")
-        make_zip(out, zip_path)
-        zip_path.with_suffix(".zip.sha256").write_text(f"{sha(zip_path)}  {zip_path.name}\n", encoding="ascii")
+        make_release_zips(out, manifest)
         seed = ROOT / "dist" / ARCHIVE
         make_zip(dep, seed)
         if sha(seed) != read_json(LOCK)["archiveSha256"]:
             raise ValueError("Dependency archive did not reproduce its pinned checksum.")
-        print(f"Release: {zip_path}\nBuild: {identity['buildId']}\nComponents: {len(manifest['components'])}\nPayload files: {len(entries)}")
+        print(f"Build: {identity['buildId']}\nComponents: {len(manifest['components'])}\nPayload files: {len(entries)}")
     else:
         print(f"Staged release folder (no ZIP): {out}\nBuild: {identity['buildId']}\nComponents: {len(manifest['components'])}\nPayload files: {len(entries)}")
     return out

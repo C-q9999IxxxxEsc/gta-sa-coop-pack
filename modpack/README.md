@@ -125,8 +125,14 @@ How it works:
    does not relicense third-party mods or assets.
 4. After the gameplay smoke checks, tag **`pack-v0.1.0`** and push that tag.
    The modpack release workflow verifies the dependency bundle, builds from
-   source, runs automated tests and uploads the complete player ZIP + checksum.
-5. Alternatively, upload the locally built player ZIP and its checksum manually.
+   source, runs automated tests and uploads the complete player ZIP, the smaller
+   launcher updates and their `.sha256` files.
+5. Alternatively, upload all three locally built ZIPs, their checksums and
+   `modpack/launcher/Updater.ps1` (for users upgrading from v0.5.1) manually.
+   `GTA-SA-Coop-Pack-<version>.zip` is the standalone install. The launcher uses
+   `GTA-SA-Coop-Update-<version>-<voice-id>.zip` when installed voices match, or
+   `GTA-SA-Coop-Update-<version>-<voice-id>-<asset-id>.zip` when skins, animations
+   and Mod Loader files also match. All archives contain the same full manifest.
 
 These are publication instructions, not steps performed by local preparation.
 The first push's ordinary CI builds/checks source without needing the dependency

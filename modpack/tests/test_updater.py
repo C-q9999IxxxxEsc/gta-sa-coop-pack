@@ -8,6 +8,8 @@ import tempfile
 import unittest
 import zipfile
 
+from tools import modpack as builder
+
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher"
 
@@ -38,13 +40,17 @@ class UpdaterTest(unittest.TestCase):
             script.write(r"""
 function Assert-PackIdle {}
 function Receive-PackZip($Release, $Destination, $ProgressState) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixture.zip') -Destination $Destination
+    $file = Join-Path $PSScriptRoot $Release.File
+    if (!(Test-Path -LiteralPath $file)) { $file = Join-Path $PSScriptRoot 'fixture.zip' }
+    Add-Content -LiteralPath (Join-Path $PSScriptRoot 'downloads') -Value $Release.File
+    Copy-Item -LiteralPath $file -Destination $Destination
 }
 function Invoke-RestMethod {
     foreach ($v in '1.10.0','1.9.0','2.0.0','3.0.0') {
         $file = "GTA-SA-Coop-Pack-$v.zip"
         $assets = @(@{name=$file})
         if ($v -ne '3.0.0') { $assets += @{name="$file.sha256"} }
+        $assets += @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter "GTA-SA-Coop-Update-$v-*")
         [pscustomobject]@{draft=$false; prerelease=($v -eq '2.0.0'); tag_name="pack-v$v"; assets=$assets}
     }
 }
@@ -113,6 +119,56 @@ function Start-Process {
         cfg = json.loads((self.root / "launcher-config.json").read_text(encoding="utf-8-sig"))
         self.assertFalse(cfg["closeOnLaunch"])
         self.assertTrue(cfg["autoInstall"])
+
+    def prepare_asset_update(self):
+        out = self.root / "GTA-SA-Coop-Pack-1.10.0"
+        with zipfile.ZipFile(self.root / "fixture.zip") as archive:
+            archive.extractall(out)
+        voices = Path("payload/coop/voices")
+        (out / voices / "female").mkdir(parents=True)
+        (out / voices / "female/INTRO.ogg").write_bytes(b"intro")
+        (out / voices / "speech.pak").write_bytes(b"speech")
+        for path in ("coop/skinpacks/gang/model.dff", "coop/packs/dance.ifp", "modloader/CJ CLOTHING/models/player.img"):
+            asset = out / "payload" / path
+            asset.parent.mkdir(parents=True)
+            asset.write_bytes(b"asset")
+        for folder in ("payload/coop", "payload/modloader"):
+            shutil.copytree(out / folder, self.root / folder)
+        manifest = builder.read_json(out / "manifest.json")
+        manifest["files"] = builder.records(out / "payload")
+        builder.write_json(out / "manifest.json", manifest)
+        builder.make_release_zips(out, manifest)
+        builder.write_json(self.root / "manifest.json", dict(manifest, version="1.0.0"))
+        (self.root / "launcher-config.json").write_text('{"autoInstall":true}')
+        return sorted(self.root.glob("GTA-SA-Coop-Update-*.zip"), key=lambda path: len(path.name))
+
+    def test_update_reuses_matching_assets(self):
+        _, update = self.prepare_asset_update()
+        with zipfile.ZipFile(update) as archive:
+            self.assertEqual([name for name in archive.namelist() if name.startswith("payload/")], ["payload/new"])
+        self.run_gui()
+        self.assertEqual((self.root / "downloads").read_text().splitlines(), [update.name])
+        self.assertEqual((self.root / "payload/coop/voices/female/INTRO.ogg").read_bytes(), b"intro")
+        self.assertEqual((self.root / "payload/modloader/CJ CLOTHING/models/player.img").read_bytes(), b"asset")
+        self.assertEqual((self.root / "payload/new").read_bytes(), b"new")
+
+    def test_missing_skin_still_reuses_voices(self):
+        update, _ = self.prepare_asset_update()
+        skin = self.root / "payload/coop/skinpacks/gang/model.dff"
+        skin.unlink()
+        with zipfile.ZipFile(update) as archive:
+            self.assertFalse(any(name.startswith("payload/coop/voices/") for name in archive.namelist()))
+        self.run_gui()
+        self.assertEqual((self.root / "downloads").read_text().splitlines(), [update.name])
+        self.assertEqual(skin.read_bytes(), b"asset")
+
+    def test_damaged_voice_uses_only_full_download(self):
+        self.prepare_asset_update()
+        speech = self.root / "payload/coop/voices/speech.pak"
+        speech.write_bytes(b"broken")
+        self.run_gui()
+        self.assertEqual((self.root / "downloads").read_text().splitlines(), ["GTA-SA-Coop-Pack-1.10.0.zip"])
+        self.assertEqual(speech.read_bytes(), b"speech")
 
     def test_failed_restart_restores_previous_pack(self):
         (self.root / "fail").touch()

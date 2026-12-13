@@ -48,12 +48,23 @@ jobs:
           path: |
             dist/GTA-SA-Coop-Pack-*.zip
             dist/GTA-SA-Coop-Pack-*.zip.sha256
+            dist/GTA-SA-Coop-Update-*.zip
+            dist/GTA-SA-Coop-Update-*.zip.sha256
       - name: Publish player package
         if: startsWith(github.ref, 'refs/tags/pack-v')
         uses: softprops/action-gh-release@v2
         with:
           name: GTA SA Co-op Pack ${{ github.ref_name }}
+          body: |
+            **Already installed?** Close GTA and the server, open `Play-Coop.cmd` and click **Update**. After the launcher restarts, click **Play GTA SA**. The new launcher reuses unchanged assets automatically.
+
+            **Optional shortcut for v0.5.1:** The old launcher downloads the full pack one last time. To get the smaller update immediately, close the launcher first, download `Updater.ps1` below and replace the file next to `Play-Coop.cmd`. Then update normally.
+
+            **New install:** Download and extract `GTA-SA-Coop-Pack-*.zip`, then open `Play-Coop.cmd`. The `Update` ZIPs are for the launcher only.
           generate_release_notes: true
           files: |
+            modpack/launcher/Updater.ps1
             dist/GTA-SA-Coop-Pack-*.zip
             dist/GTA-SA-Coop-Pack-*.zip.sha256
+            dist/GTA-SA-Coop-Update-*.zip
+            dist/GTA-SA-Coop-Update-*.zip.sha256

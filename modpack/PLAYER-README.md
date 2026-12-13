@@ -32,7 +32,11 @@ Extract the entire release ZIP anywhere **outside** your GTA San Andreas folder
 
 Open **Play-Coop.cmd** in the pack you want to update. The launcher checks GitHub
 for stable pack releases in the background. Click **Changelog** for release notes,
-then **Update to v…** to download the full ZIP, verify it, install and restart.
+then **Update to v…** to download, verify, install and restart. The launcher
+chooses the smallest compatible download. It can reuse voices, skins, animations
+and Mod Loader files, including clothing. It downloads the full pack if voices
+have changed, are missing or damaged, or no compatible update is available.
+For manual installs, always use the `GTA-SA-Coop-Pack-…zip`.
 Close GTA and the server first. Click **Play GTA SA** to refresh your instance.
 Your launcher settings, mod selection, supported instance configs and `local-mods/`
 carry over. Put custom files in `local-mods/`, as updates replace `payload/`.

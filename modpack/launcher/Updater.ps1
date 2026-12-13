@@ -27,6 +27,7 @@ function Find-PackRelease($Releases, [version]$Installed) {
             Version = $number
             File = $file
             Url = "https://github.com/$updateRepository/releases/download/pack-v$number/$file"
+            Assets = $names
         }
     }
     # An explicit $null becomes a one-element result in PowerShell.EndInvoke().
@@ -36,6 +37,53 @@ function Find-PackRelease($Releases, [version]$Installed) {
 function Assert-PackIdle {
     if (Get-Process -Name gta_sa,coop-server -ErrorAction SilentlyContinue) {
         throw 'Close GTA and the co-op server before updating.'
+    }
+}
+
+function Get-AssetId($Root, $Entries, $Pattern, $ProgressState) {
+    # Match make_release_zips in manifest order, hashing the actual files so a
+    # damaged install gets repaired by one full download instead of two downloads.
+    $index = [Text.StringBuilder]::new()
+    foreach ($entry in $Entries) {
+        if ($entry.path -cnotmatch $Pattern) { continue }
+        if ($ProgressState.Cancel) { throw 'Download cancelled.' }
+        if ($entry.path -match '[:\\]|[. ](/|$)|//') { return }
+        $path = Join-Path $Root "payload/$($entry.path)"
+        if (![IO.File]::Exists($path)) { return }
+        $hash = (Get-UpdateHash $path).ToLowerInvariant()
+        [void]$index.Append("$($entry.path):$hash`n")
+    }
+    if (!$index.Length) { return }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($index.ToString())) }
+    finally { $sha.Dispose() }
+    return [BitConverter]::ToString($digest, 0, 8).Replace('-', '').ToLowerInvariant()
+}
+
+function Select-PackDownload($Root, $Installed, $Release, $ProgressState) {
+    $prefix = "GTA-SA-Coop-Update-$($Release.Version)-"
+    if (!($Release.Assets -clike "$prefix*.zip")) { return $Release }
+
+    $ProgressState.Message = 'Checking installed assets...'
+    $reuse = '^coop/voices/'
+    $voiceId = Get-AssetId $Root $Installed.files $reuse $ProgressState
+    if (!$voiceId) { return $Release }
+    $file = "$prefix$voiceId.zip"
+    if ($Release.Assets -clike "$prefix$voiceId-*.zip") {
+        $assets = '^(coop/skinpacks/|coop/packs/|modloader/)'
+        $assetId = Get-AssetId $Root $Installed.files $assets $ProgressState
+        $small = "$prefix$voiceId-$assetId.zip"
+        if ($assetId -and $Release.Assets -ccontains $small -and $Release.Assets -ccontains "$small.sha256") {
+            $file = $small
+            $reuse = "$reuse|$assets"
+        }
+    }
+    if ($Release.Assets -cnotcontains $file -or $Release.Assets -cnotcontains "$file.sha256") { return $Release }
+    return [pscustomobject]@{
+        Version = $Release.Version
+        File = $file
+        Url = "https://github.com/$updateRepository/releases/download/pack-v$($Release.Version)/$file"
+        ReusePattern = $reuse
     }
 }
 
@@ -88,7 +136,8 @@ function Install-PackRelease($Root, $Release, $ProgressState, $RestartArgs) {
         $installed = Get-Content -LiteralPath (Join-Path $Root 'manifest.json') -Raw | ConvertFrom-Json
         if ([version]$installed.version -ge [version]$Release.Version) { throw 'Pack already updated. Reopen the launcher.' }
         [void][IO.Directory]::CreateDirectory($backup)
-        Receive-PackZip $Release $zip $ProgressState
+        $download = Select-PackDownload $Root $installed $Release $ProgressState
+        Receive-PackZip $download $zip $ProgressState
         $ProgressState.Message = 'Extracting update...'
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
@@ -113,8 +162,14 @@ function Install-PackRelease($Root, $Release, $ProgressState, $RestartArgs) {
         foreach ($entry in $next.files) {
             if ($ProgressState.Cancel) { throw 'Download cancelled.' }
             $path = [IO.Path]::GetFullPath([IO.Path]::Combine($payload, $entry.path))
-            if (!$path.StartsWith($payload, [StringComparison]::OrdinalIgnoreCase) -or
-                ![IO.File]::Exists($path) -or (Get-UpdateHash $path) -ne $entry.sha256) {
+            if (!$path.StartsWith($payload, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Invalid payload path: $($entry.path)"
+            }
+            if ($download.ReusePattern -and $entry.path -cmatch $download.ReusePattern) {
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+                [IO.File]::Copy((Join-Path $Root "payload/$($entry.path)"), $path)
+            }
+            if (![IO.File]::Exists($path) -or (Get-UpdateHash $path) -ne $entry.sha256) {
                 throw "Invalid payload file: $($entry.path)"
             }
         }

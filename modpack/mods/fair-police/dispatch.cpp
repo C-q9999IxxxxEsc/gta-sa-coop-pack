@@ -176,15 +176,22 @@ bool Dispatch::Update(Job& job) {
     }
     Ped c, s;
     bool valid = api->resolve(h.cop.handle, &c) && Same(h.cop, c) && Officer(c) &&
-                 api->resolve(h.suspect.handle, &s) && Same(h.suspect, s) && Live(s) &&
+                 api->resolve(h.suspect.handle, &s) && Same(h.suspect, s) && s.eligible && s.age <= 1000 &&
                  api->inspect(&h.cop, job.token, &t);
-    bool cancel = valid && (!Clear(s) || c.area != s.area);
-    bool matching = valid && t.matching && t.target == h.suspect.handle;
-    if (!valid || cancel || t.status == 7 || (job.confirmed && !matching)) {
-        api->retire(job.token, cancel);
-        Trace(h, cancel ? "yielded" : "retired", t.status);
+    auto retire = [&](RetireMode mode, const char* outcome) {
+        api->retire(job.token, mode);
+        Trace(h, outcome, t.status);
         return true;
+    };
+    if (!valid) return retire(Forget, "retired");
+    if (!Clear(s) || c.area != s.area) return retire(Cancel, "yielded");
+    bool matching = t.matching && t.target == h.suspect.handle;
+    // Death can precede GTA removing 05E2, or both can happen in the same frame.
+    if (!s.alive || t.status == 7) {
+        if (matching || job.confirmed) return retire(ResumePatrol, "finished");
+        return retire(s.alive ? Forget : Cancel, "unconfirmed");
     }
+    if (job.confirmed && !matching) return retire(Forget, "replaced");
     if (matching && !job.confirmed && !job.timedOut) {
         job.confirmed = true;
         Trace(h, "confirmed", t.status);
@@ -197,7 +204,7 @@ bool Dispatch::Update(Job& job) {
 
 void Dispatch::Stop() {
     for (auto& job : jobs)
-        if (job.token) api->retire(job.token, true);
+        if (job.token) api->retire(job.token, Cancel);
     jobs.clear();
     waiting.clear();
     cooldown.clear();

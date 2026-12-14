@@ -1,7 +1,8 @@
 # Fair Police — native co-op implementation spec
 
-**Status:** Design for classic GTA SA 1.0 US. The reference was decoded statically;
-the co-op behavior below still needs an in-game test.
+**Status:** The reference was decoded statically for classic GTA SA 1.0 US.
+[Patrol restoration](troubleshooting.md#npcs-standing-still-after-a-scripted-task-10-us)
+was verified in-game solo and with two local co-op clients.
 
 When an NPC hurts a surviving pedestrian or player, a nearby officer can intervene
 against the NPC. The **victim's game observes the incident and nominates one officer.
@@ -168,7 +169,13 @@ on-foot officers and fresh incidents. Durations are initial tuning values.
    If still queued, keep the cop unavailable until the script record clears.
 7. **Retire safely.** Track world generation, both handles and network identities,
    task instance and target. On completion, replacement, death, despawn or
-   handoff, forget the assignment. On wanted/mission takeover or disable, cancel
+   handoff, retire the assignment. `05E2` can replace a patrol in primary slot 3,
+   leaving only stand-still (`203`) in default slot 4. After a confirmed response
+   ends, the owner can put a fresh native patrol (`0x673D00`, `0x681AF0`) in
+   slot 3 if it is empty or still holds that response, the same stand-still
+   remains, and no other script has taken over. Temporary responses in slots
+   0–2 (such as stepping around another pedestrian) finish first.
+   On wanted/mission takeover or disable, cancel
    pending work; relinquish only a positively identified task still owned by
    this feature. If identity is uncertain, let GTA manage it. Never replay the
    original blanket `0792`, alter a mirror, restore stale inventory or clear a
@@ -226,6 +233,7 @@ victim/suspect/cop identities and owners, branch, distance, status and outcome.
 | NPC hits CJ, then another civilian | Both surviving victims qualify. A fatal hit, cop victim, player/cop aggressor, vehicle source or stale timestamp produces no dispatch. |
 | Mock `09ED=false` at `49.9/50` and `199.9/200`; mock it true beyond the radius | Only the lower values pass by distance; a true spotting result also passes. Near but obstructed works. Measure from suspect, including Z. |
 | Equal-distance cops; nearest busy; repeated event for 60 frames | First slot wins a tie. Busy winner blocks fallback. One damage timestamp produces at most one nomination and grant. |
+| Patrolling officer finishes an intervention; suspect dies before or during script record cleanup | The officer resumes walking on both clients. An unrelated successor task or an officer handed to another peer is left alone. |
 | Host owns victim, guest owns cop; swap suspect ownership and repeat with player victim | Exactly one owner issues `05E2`. Remote cop is never a suspect. Both games show the response; health changes once per real hit. |
 | One star on nearby partner, two-star handoff, distant partner in another interior | Nearby wanted play takes precedence, stock handoff still works, unrelated interior does not veto. Neither player's stars change because of dispatch. |
 | Ped Robbery interaction, recruit, mission, cutscene, cop in car, missing model | Protected tasks survive. No forced exit, blocking model load or delayed assignment after cancellation. |

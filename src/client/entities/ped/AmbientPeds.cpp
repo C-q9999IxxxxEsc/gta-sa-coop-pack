@@ -24,6 +24,7 @@ struct Issued {
     void* event;
     void* queued;
     void* instance;
+    void* patrolDefault;
 };
 struct Hit {
     int source;
@@ -279,6 +280,7 @@ int MatchingSlot(Issued& issued, CPed* p) {
         if (task != r.task || !Matches(issued, task)) continue;
         // The script event's task is cloned when GTA promotes it to a primary slot.
         issued.instance = task;
+        if (i != 3) issued.patrolDefault = nullptr;  // no displaced patrol
         return i;
     }
     return -1;
@@ -336,22 +338,39 @@ uint32_t Assign(uint32_t world, const Identity* cop, const Identity* suspect, ui
         !c.alive || !s.alive || !c.onFoot || c.area != s.area || s.type == Cop || s.age > 1000 ||
         s.fireType < 0 || (s.fireType == 1 || s.fireType == 2) != far ||
         !Inspect(cop, 0, &task) || task.busy || task.status != 7) return 0;
+    // 05E2 replaces (and deletes) slot 3. Remember the fallback beneath the patrol,
+    // not the old wander task: GTA owns its lifetime.
+    auto* patrolDefault = task.primary == 912 || task.primary == 1104
+        ? Field<void*>(officer->Intelligence(), 0x14) : nullptr;
     Cmd(script::OP_GIVE_WEAPON_TO_CHAR).I(cop->handle).I(far ? 22 : 3).I(far ? 100 : 1).Run();
     Cmd(kIntervene).I(cop->handle).I(suspect->handle).Run();
     for (auto& r : pedtasks::records) {
         if (r.ped != officer || r.opcode != kIntervene) continue;
         uint32_t token = ++g_ambient.nextToken;
-        g_ambient.issued[token] = {c.id, s.id, &r, r.event, QueuedTask(officer, r.event), r.task};
+        g_ambient.issued[token] = {c.id, s.id, &r, r.event, QueuedTask(officer, r.event), r.task, patrolDefault};
         return token;  // asynchronous: the caller still needs to confirm the task
     }
     return 0;
 }
-void Retire(uint32_t token, int cancel) {
+bool CanResumePatrol(const Issued& issued, CPed* p, int slot) {
+    if (!issued.instance || !issued.patrolDefault || !OnFoot(p) || g_ambient.excluded.count(issued.cop.handle)) return false;
+    auto* intel = p->Intelligence();
+    auto* fallback = Field<void*>(intel, 0x14);
+    if (fallback != issued.patrolDefault || CallVirtual<4, int>(fallback) != 203) return false;
+    // Event responses in slots 0..2 (e.g. avoiding a pedestrian) keep priority.
+    // Restore the patrol underneath them, never over a successor in slot 3.
+    if (slot != 3 && Field<void*>(intel, 0x10)) return false;
+    for (auto& r : pedtasks::records)
+        if (r.ped == p && (&r != issued.record || slot != 3)) return false;
+    return true;
+}
+
+void Retire(uint32_t token, int mode) {
     auto it = g_ambient.issued.find(token);
     if (it == g_ambient.issued.end()) return;
     auto issued = it->second;
     g_ambient.issued.erase(it);
-    if (!cancel || issued.cop.owner != Local()) return;
+    if (mode == Forget || issued.cop.owner != Local()) return;
     auto* p = Exact(issued.cop);
     if (!p || !p->Intelligence() || !Alive(p) || p->PedType() != Cop || !Peds::Instance().Ambient(p)) return;
     auto& r = *issued.record;
@@ -366,9 +385,14 @@ void Retire(uint32_t token, int cancel) {
         return;
     }
     int slot = MatchingSlot(issued, p);
+    void* replacement = nullptr;
+    if (mode == ResumePatrol && CanResumePatrol(issued, p, slot)) {
+        replacement = Call<0x673D00, void*>(p);  // GetWanderTaskByPedType: fresh WanderCop
+        if (replacement) slot = 3;
+    }
     if (slot < 0) return;
-    // CTaskManager::SetTask(nullptr, slot, false): leave every other primary and secondary task intact.
-    CallMethod<0x681AF0>((uint8_t*)p->Intelligence() + 4, (void*)nullptr, slot, false);
+    // CTaskManager::SetTask leaves every other primary and secondary task intact.
+    CallMethod<0x681AF0>((uint8_t*)p->Intelligence() + 4, replacement, slot, false);
 }
 
 const Api api{sizeof(Api), Version, ReadFrame, Enumerate, Resolve, Network, Spotted, Exclude,

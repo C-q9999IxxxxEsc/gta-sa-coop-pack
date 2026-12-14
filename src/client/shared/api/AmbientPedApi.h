@@ -38,6 +38,9 @@ struct Task {
     uint8_t busy, matching;
 };
 
+// Keep the V1 integer ABI. ResumePatrol also cancels a still-matching intervention.
+enum RetireMode : int { Forget = 0, Cancel = 1, ResumePatrol = 2 };
+
 struct Api {
     uint32_t size, version;
     void (__cdecl *frame)(Frame*);
@@ -51,7 +54,7 @@ struct Api {
     int (__cdecl *loaded)(uint8_t longRange);
     void (__cdecl *request)(uint8_t longRange);
     uint32_t (__cdecl *assign)(uint32_t world, const Identity*, const Identity*, uint8_t longRange);
-    void (__cdecl *retire)(uint32_t token, int cancel);
+    void (__cdecl *retire)(uint32_t token, int mode);
 };
 using GetApi = const Api* (__cdecl *)(uint32_t size, uint32_t version);
 inline const Api* Bind(GetApi get) {

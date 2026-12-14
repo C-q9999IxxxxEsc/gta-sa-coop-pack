@@ -11,7 +11,7 @@ Frame frame;
 Ped peds[4];
 Ped &victim = peds[0], &suspect = peds[1], &cop = peds[2], &other = peds[3];
 bool spotted, loaded, confirmed;
-int busy, assigned, grants, requests, cancelled, retired, sends;
+int busy, assigned, grants, requests, cancelled, retired, sends, resumed, status;
 Payload packet;
 
 int Resolve(int h, Ped* out) {
@@ -29,7 +29,7 @@ Api api{
     [](Ped* out, uint32_t cap) { assert(cap >= 4); std::copy_n(peds, 4, out); return 4u; },
     Resolve, Network, [](int, int) { return int(spotted); }, nullptr,
     [](const Identity* id, uint32_t token, Task* out) {
-        *out = {token ? 1 : 7, 912, suspect.id.handle, uint8_t(busy == id->handle), uint8_t(confirmed)};
+        *out = {token ? status : 7, 912, suspect.id.handle, uint8_t(busy == id->handle), uint8_t(confirmed)};
         return 1;
     },
     [](uint8_t) { return int(loaded); }, [](uint8_t) { ++requests; },
@@ -39,7 +39,7 @@ Api api{
         assigned = c->handle;
         return uint32_t(++grants);
     },
-    [](uint32_t, int cancel) { ++retired; cancelled += cancel; }
+    [](uint32_t, int mode) { ++retired; cancelled += mode == Cancel; resumed += mode == ResumePatrol; }
 };
 int SendPacket(uint8_t channel, uint32_t tag, const void* data, uint32_t len) {
     assert(channel == 0 && tag == Tag && len == packet.size());
@@ -78,7 +78,8 @@ Dispatch Start() {
     spotted = false;
     loaded = confirmed = true;
     busy = assigned = -1;
-    grants = requests = cancelled = retired = sends = 0;
+    status = 1;
+    grants = requests = cancelled = retired = sends = resumed = 0;
     Dispatch d;
     Tick(d);
     return d;
@@ -204,7 +205,48 @@ int main() {
         confirmed = false;  // a successor task must not be cleared
         Tick(d);
         d.Stop();
-        assert(grants == 1 && retired == 1 && !cancelled);
+        assert(grants == 1 && retired == 1 && !cancelled && !resumed);
+    }
+    for (bool alreadyFinished : {true, false}) {
+        auto d = Start();
+        Hit(d);
+        Tick(d);  // confirmed intervention
+        suspect.alive = 0;
+        confirmed = !alreadyFinished;
+        status = alreadyFinished ? 7 : 1;
+        Tick(d);
+        Tick(d);
+        assert(retired == 1 && resumed == 1 && !cancelled);
+        suspect.alive = confirmed = true;
+        Tick(d, 1100);
+        Hit(d);
+        assert(grants == 2);  // available for the next incident
+    }
+    {
+        auto d = Start();
+        confirmed = false;
+        Hit(d);
+        suspect.alive = 0;
+        Tick(d);
+        assert(cancelled == 1 && !resumed);  // still queued: no patrol displaced
+    }
+    {
+        auto d = Start();
+        Hit(d);
+        Tick(d);
+        suspect.alive = 0;
+        frame.mission = 1;
+        Tick(d);
+        assert(cancelled == 1 && !resumed);
+    }
+    {
+        auto d = Start();
+        Hit(d);
+        Tick(d);
+        suspect.alive = 0;
+        cop.id.owner = 1;
+        Tick(d);
+        assert(retired == 1 && !cancelled && !resumed);
     }
     for (bool player : {true, false}) {
         auto observer = Start();

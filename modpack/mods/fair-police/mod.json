@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "fair-police",
+  "name": "Fair Police",
+  "description": "Nearby officers respond when NPCs hurt civilians or players during free roam. Existing police pursuits take priority.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": false,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "fair_police",
+    "kind": "dll",
+    "out": "FairPolice.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:modpack/hot-reload", "repo:src/client/shared/api"],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32"],
+    "hotReload": true
+  },
+  "install": [
+    {"from": "build:FairPolice.asi", "to": "scripts/FairPolice.asi"}
+  ],
+  "configs": [
+    {"from": "FairPolice.ini", "to": "scripts/FairPolice.ini", "preserveExisting": true}
+  ]
+}

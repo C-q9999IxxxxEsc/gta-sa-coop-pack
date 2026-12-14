@@ -31,6 +31,7 @@ struct PedSyncState {
     uint8_t extra = 0;         // X_*
     enum : uint8_t {
         X_WAVE = 1,  // a gang war's attacker (CPed::bPartOfAttackWave): on the radar
+        X_AMBIENT = 2,  // owner's free-roam ped; absent on legacy peers
     };
 
     enum : uint8_t {
@@ -111,6 +112,7 @@ public:
 
     static Peds& Instance();
     NetPed* Find(game::CPed* ped);
+    bool Ambient(game::CPed* ped) const;
     game::CPed* FindOwned(uint16_t netId);  // our live ped announced under netId
     int HandleOf(uint16_t netId);            // script handle of the live ped (ours or a mirror), -1 if none
     uint8_t OwnerOf(uint16_t netId) const {  // the player whose game has it, 0xFF: no such ped here

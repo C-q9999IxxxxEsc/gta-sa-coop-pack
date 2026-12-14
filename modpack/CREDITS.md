@@ -10,6 +10,7 @@ over third-party mods. Each component retains its own terms.
 | Widescreen Fix | [ThirteenAG and contributors](https://github.com/ThirteenAG/WidescreenFixesPack/releases/tag/gtasa-wshps) | Archived `gtasa-wshps` |
 | Mod Loader | [LINK/2012 and contributors](https://github.com/thelink2012/modloader) | 0.3.10 |
 | Framerate Vigilante | Junior_Djjr / MixMods | 01/10/26 (MM/DD/YY), GTA SA build |
+| Fair Police | Junior_Djjr / MixMods (original gameplay design) | v1.2 reference; native co-op implementation maintained here |
 | Authentic Clothing Pack | Supplied V2 readme and its contributor credits | V2 |
 | ShoppingDatLimitAdjuster | ArtemMaps/wuzimu7171 | Clothing Pack V2 supplied binary |
 

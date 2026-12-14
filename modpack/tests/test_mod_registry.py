@@ -64,6 +64,11 @@ class ModRegistryTests(unittest.TestCase):
         self.assertEqual(targets["pigeons"]["out"], "Pigeons.asi")
         self.assertIn("pigeons", hr_ids)
 
+        self.assertIn("fair-police", hr_ids)
+        self.assertEqual(targets["fair_police"]["out"], "FairPolice.asi")
+        self.assertNotIn("fair-police", registry_mod.resolve_selection(reg, profile="default")[0])
+        self.assertIn("fair-police", registry_mod.resolve_selection(reg, profile="full")[0])
+
     def test_resolve_selection_dependencies_and_profiles(self):
         reg = registry_mod.load_registry(ROOT)
 

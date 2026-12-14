@@ -138,7 +138,7 @@ int main() {
         frame.mission = 1;
         Hit(d);
         frame.mission = 0;
-        cop.onFoot = 0;
+        cop.onFoot = 0;  // transitioning, no stable seat
         Hit(d);
         cop.onFoot = 1;
         victim.damageTime = frame.gameTime - 251;
@@ -248,12 +248,51 @@ int main() {
         Tick(d);
         assert(retired == 1 && !cancelled && !resumed);
     }
+    {
+        auto d = Start();
+        cop.onFoot = 0;
+        cop.patrolSeat = 1;
+        other.pos.z = 20;
+        Hit(d);
+        assert(grants == 1 && assigned == cop.id.handle);
+        cop.patrolSeat = 0;  // GTA starts the leave-car subtask before confirmation
+        Tick(d);
+        Tick(d, 1200);
+        Hit(d);
+        assert(!retired && grants == 1);  // still reserved during the exit
+        cop.onFoot = 1;
+        Tick(d);
+        suspect.alive = 0;
+        Tick(d);
+        assert(retired == 1 && resumed == 1);
+    }
+    {
+        auto d = Start();
+        cop.onFoot = 0;
+        cop.patrolSeat = 1;
+        loaded = false;
+        Hit(d);
+        assert(requests == 1);
+        cop.patrolSeat = 0;  // another task started the exit before assignment
+        loaded = true;
+        Tick(d);
+        assert(!grants);
+        Tick(d, 1100);
+        cop.patrolSeat = 1;
+        Hit(d);
+        cop.patrolSeat = 0;
+        frame.players[0].wanted = 1;
+        Tick(d);
+        assert(grants == 1 && cancelled == 1);
+    }
     for (bool player : {true, false}) {
         auto observer = Start();
         frame.online = 1;
         frame.players[1] = frame.players[0];
         victim.id.player = player;
         cop.id.owner = 1;
+        cop.onFoot = !player;
+        cop.patrolSeat = player;
         cop.id.netId = 0x2001;
         cop.stateTime = 50000;  // independent officer owner's clock
         suspect.id.owner = player ? 1 : 0;

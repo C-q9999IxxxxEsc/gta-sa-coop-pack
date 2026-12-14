@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "fair-police",
   "name": "Fair Police",
-  "description": "Nearby officers respond when NPCs hurt civilians or players during free roam. Existing police pursuits take priority.",
+  "description": "Nearby officers on foot, in cars or on bikes respond when NPCs hurt civilians or players during free roam. Existing police pursuits take priority.",
   "category": "gameplay",
   "required": false,
   "defaultEnabled": false,

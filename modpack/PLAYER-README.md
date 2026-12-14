@@ -80,7 +80,9 @@ or press **L** (or shoot/harm a pigeon) to provoke an angry dive-bombing flock.
 Customize flock size, damage, and keybinds in `instance/scripts/Pigeons.ini`.
 
 **Fair Police** is off by default. Enable it on both PCs in the launcher. In free roam,
-when an NPC hurts a player or civilian, a nearby officer on foot can intervene.
+when an NPC hurts a player or civilian, nearby officers can respond on foot,
+from patrol cars or from bikes. Drivers stop and get out, riders dismount, and
+passengers can respond when stopped. Officers resume patrol on foot afterward.
 Wanted players and existing pursuits take priority. Remove the old Fair Police CLEO
 script from any local mods before enabling the native version.
 

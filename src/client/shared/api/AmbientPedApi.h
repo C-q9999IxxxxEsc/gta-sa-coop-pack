@@ -32,7 +32,9 @@ struct Ped {
     int32_t source;
     int8_t area, fireType;  // -1: unknown
     uint8_t type, eligible, alive, onFoot, event;
+    uint8_t patrolSeat;  // stable car/bike seat; both mobility flags are false during entry/exit
 };
+static_assert(sizeof(Ped) == 44);  // patrolSeat uses the V1 trailing padding
 struct Task {
     int32_t status, primary, target;
     uint8_t busy, matching;

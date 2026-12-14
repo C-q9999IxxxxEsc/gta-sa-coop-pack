@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <map>
+#include <utility>
 #include "entities/mission/Mission.h"
 #include "entities/ped/Peds.h"
 #include "entities/ped/PedTasks.h"
 #include "entities/player/Players.h"
+#include "entities/vehicle/Vehicles.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/game/Script.h"
 
@@ -25,6 +27,7 @@ struct Issued {
     void* queued;
     void* instance;
     void* patrolDefault;
+    bool cancelAfterExit = false;
 };
 struct Hit {
     int source;
@@ -54,11 +57,7 @@ struct AmbientPeds final : Module {
     void OnPeerLeave(uint8_t) override { Reset(); }
     void OnPeerResync(uint8_t) override { Reset(); }
     void OnPreProcess() override;
-    void OnPostProcess() override {
-        if (excluded.empty()) return;
-        auto now = NowMs();
-        std::erase_if(excluded, [now](auto& e) { return now - e.second >= 500; });
-    }
+    void OnPostProcess() override;
 } g_ambient;
 
 uint8_t Local() { return Net().Online() ? Net().MyId() : 0; }
@@ -150,11 +149,28 @@ int8_t FireType(int item) {
     return info && *info >= 0 && *info <= 5 ? (int8_t)*info : -1;
 }
 
-bool OnFoot(CPed* p) {
-    if (p->InVehicle()) return false;
-    for (int type : {700, 701, 704, 705, 706, 707, 712, 713, 718, 730})
-        if (FindTask(p, type)) return false;
-    return true;
+bool ChangingSeat(CPed* p) {
+    for (int type : {700, 701, 704, 705, 706, 707, 712, 713, 714, 718, 720, 730})
+        if (FindTask(p, type)) return true;
+    return false;
+}
+
+bool PatrolSeat(CPed* p, const PedSyncState* mirror = nullptr) {
+    auto* v = p->VehicleIfIn();
+    if (!IsVehicleValid(v) || !v->IsVehicle() || (v->VehicleClass() != VEHICLE_TYPE_AUTOMOBILE && !v->IsBike()))
+        return false;
+    int seat = PassengerSeatOf(v, p);
+    // Only the driver can stop a moving patrol. A passenger's leave task
+    // otherwise waits for the car to slow down while it drives away.
+    if (seat < -1 || (seat >= 0 && v->MoveSpeed().Length() > 0.01f)) return false;
+    auto* nv = Vehicles::Instance().Find(v);
+    if (nv && (nv->script || nv->apart || nv->handedUntil)) return false;
+    // A mirror is locally mission-created. Check the owner's seat and vehicle instead.
+    if (mirror)
+        return nv && nv->netId == mirror->vehNetId && seat == mirror->seat &&
+               (mirror->flags & PedSyncState::F_IN_VEHICLE) &&
+               !(mirror->flags & (PedSyncState::F_ENTERING | PedSyncState::F_LEAVING));
+    return v->CreatedBy() == 1 && (!nv || nv->owner == Local());
 }
 
 int Snapshot(CPed* p, Ped* out) {
@@ -195,12 +211,16 @@ int Snapshot(CPed* p, Ped* out) {
                              s.type >= PED_TYPE_CIVMALE && s.type < PED_TYPE_SPECIAL;
                 s.alive &= st.health && !(st.flags & PedSyncState::F_DEAD);
                 s.onFoot &= !(st.flags & (PedSyncState::F_ENTERING | PedSyncState::F_LEAVING | PedSyncState::F_IN_VEHICLE));
+                if (s.type == Cop && s.eligible) s.patrolSeat = PatrolSeat(p, &st);
                 s.fireType = FireType(st.weapon);
                 return 1;
             }
         }
         s.eligible = peds.Ambient(p);
-        if (s.type == Cop && s.eligible) s.onFoot = OnFoot(p);
+        if (s.type == Cop && s.eligible) {
+            if (ChangingSeat(p)) s.onFoot = false;
+            else if (!s.onFoot) s.patrolSeat = PatrolSeat(p);
+        }
         if (p->ActiveWeaponSlot() < 13) s.fireType = FireType(p->ActiveWeapon().type);
     }
     // 080E reads the highest priority script event; +764 is the registered *base* entity pointer.
@@ -293,12 +313,14 @@ bool Busy(CPed* p, int primary) {
         if (r.ped == p) return true;
         if (!r.ped && !r.event && !r.task) space = true;
     }
-    // Ambient cops can wander in primary slot 3 above stand-still in default slot 4.
+    // Drivers and riders wander (711) above simple drive (709); passengers can
+    // have just 709. Cop-in-car (1106) is a targeted pursuit, not a patrol.
+    bool driving = p->InVehicle() && (primary == 709 || primary == 711 || primary == 725);
+    if (!space || (!driving && primary != -1 && primary != 203 && primary != 912 && primary != 1104)) return true;
     // Leave all three higher priority response slots alone, including temporary events.
-    if (!space || (primary != -1 && primary != 203 && primary != 912 && primary != 1104)) return true;
     for (int i = 0; i < 3; ++i)
         if (Field<void*>(p->Intelligence(), 4 + 4 * i)) return true;
-    for (int t : {103, 104, 1000, 1001, 1002, 1016, 1017, 1019, 1100, 1101, 1103, 1106})
+    for (int t : {103, 104, 724, 729, 1000, 1001, 1002, 1016, 1017, 1019, 1022, 1100, 1101, 1103, 1105, 1106})
         if (FindTask(p, t)) return true;
     return false;
 }
@@ -335,11 +357,11 @@ uint32_t Assign(uint32_t world, const Identity* cop, const Identity* suspect, ui
     Task task;
     auto* officer = Exact(*cop);
     if (!Snapshot(officer, &c) || !Snapshot(Exact(*suspect), &s) || !c.eligible || !s.eligible ||
-        !c.alive || !s.alive || !c.onFoot || c.area != s.area || s.type == Cop || s.age > 1000 ||
+        !c.alive || !s.alive || (!c.onFoot && !c.patrolSeat) || c.area != s.area || s.type == Cop || s.age > 1000 ||
         s.fireType < 0 || (s.fireType == 1 || s.fireType == 2) != far ||
         !Inspect(cop, 0, &task) || task.busy || task.status != 7) return 0;
-    // 05E2 replaces (and deletes) slot 3. Remember the fallback beneath the patrol,
-    // not the old wander task: GTA owns its lifetime.
+    // 05E2 deletes slot 3. Remember the fallback beneath a foot patrol. For a
+    // seated cop the native exit itself changes default drive (709) to wander (912).
     auto* patrolDefault = task.primary == 912 || task.primary == 1104
         ? Field<void*>(officer->Intelligence(), 0x14) : nullptr;
     Cmd(script::OP_GIVE_WEAPON_TO_CHAR).I(cop->handle).I(far ? 22 : 3).I(far ? 100 : 1).Run();
@@ -353,7 +375,8 @@ uint32_t Assign(uint32_t world, const Identity* cop, const Identity* suspect, ui
     return 0;
 }
 bool CanResumePatrol(const Issued& issued, CPed* p, int slot) {
-    if (!issued.instance || !issued.patrolDefault || !OnFoot(p) || g_ambient.excluded.count(issued.cop.handle)) return false;
+    if (!issued.instance || !issued.patrolDefault || p->InVehicle() || ChangingSeat(p) ||
+        g_ambient.excluded.count(issued.cop.handle)) return false;
     auto* intel = p->Intelligence();
     auto* fallback = Field<void*>(intel, 0x14);
     if (fallback != issued.patrolDefault || CallVirtual<4, int>(fallback) != 203) return false;
@@ -366,10 +389,9 @@ bool CanResumePatrol(const Issued& issued, CPed* p, int slot) {
 }
 
 void Retire(uint32_t token, int mode) {
-    auto it = g_ambient.issued.find(token);
-    if (it == g_ambient.issued.end()) return;
-    auto issued = it->second;
-    g_ambient.issued.erase(it);
+    auto entry = g_ambient.issued.extract(token);
+    if (entry.empty()) return;
+    auto& issued = entry.mapped();
     if (mode == Forget || issued.cop.owner != Local()) return;
     auto* p = Exact(issued.cop);
     if (!p || !p->Intelligence() || !Alive(p) || p->PedType() != Cop || !Peds::Instance().Ambient(p)) return;
@@ -385,6 +407,19 @@ void Retire(uint32_t token, int mode) {
         return;
     }
     int slot = MatchingSlot(issued, p);
+    // SetTask deletes the old chain immediately. Let GTA finish an uninterruptible
+    // exit rather than dropping the officer's door or dismount animation midway.
+    if (slot >= 0) {
+        auto* sub = Field<void*>(issued.instance, 8);
+        if (sub && CallVirtual<4, int>(sub) == 704 &&
+            (issued.cancelAfterExit || !CallVirtual<6, bool>(issued.instance, p, 1, nullptr))) {
+            if (mode == Cancel) {
+                issued.cancelAfterExit = true;
+                g_ambient.issued.insert(std::move(entry));
+            }
+            return;
+        }
+    }
     void* replacement = nullptr;
     if (mode == ResumePatrol && CanResumePatrol(issued, p, slot)) {
         replacement = Call<0x673D00, void*>(p);  // GetWanderTaskByPedType: fresh WanderCop
@@ -393,6 +428,19 @@ void Retire(uint32_t token, int mode) {
     if (slot < 0) return;
     // CTaskManager::SetTask leaves every other primary and secondary task intact.
     CallMethod<0x681AF0>((uint8_t*)p->Intelligence() + 4, replacement, slot, false);
+}
+
+void AmbientPeds::OnPostProcess() {
+    if (!excluded.empty()) {
+        auto now = NowMs();
+        std::erase_if(excluded, [now](auto& e) { return now - e.second >= 500; });
+    }
+    // A wanted/mission takeover or mod unload can happen mid-exit. Revalidate
+    // the exact task on the owner even when the mod has stopped ticking.
+    for (auto it = issued.begin(); it != issued.end();) {
+        auto current = it++;
+        if (current->second.cancelAfterExit) Retire(current->first, Cancel);
+    }
 }
 
 const Api api{sizeof(Api), Version, ReadFrame, Enumerate, Resolve, Network, Spotted, Exclude,

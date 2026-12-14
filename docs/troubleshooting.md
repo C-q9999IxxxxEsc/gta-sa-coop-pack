@@ -28,6 +28,21 @@ Slots 0–2 take priority. A temporary task such as stepping around a pedestrian
 
 In [AmbientPeds.cpp](../src/client/entities/ped/AmbientPeds.cpp), `CanResumePatrol` and `Retire` check that the intervention displaced a patrol, the same default remains and slot 3 is empty or still holds the exact intervention. The owner creates a fresh patrol with `GetWanderTaskByPedType` (`0x673D00`) and installs it with `CTaskManager::SetTask` (`0x681AF0`). This preserves higher-priority responses and avoids clearing unrelated tasks with `0792`.
 
+### When the NPC starts in a vehicle
+
+Check the first **subtask** before adding a separate exit command. In [Fair Police](fair-police.md#dispatch-algorithm), `05E2` says “on foot” but starts with leave-car (`704`) for a seated officer, including a bike rider. The owning client showed this sequence:
+
+| Officer state | Slot 3 | Slot 4 |
+|---|---|---|
+| Driving or riding | Drive-wander (`711`) | Simple drive (`709`) |
+| Getting out | Intervention (`1000`) with child `704` | Simple drive (`709`) |
+| On foot | Same intervention (`1000`) | Wander (`912`) |
+| Response ended | Empty | Wander (`912`) |
+
+An empty slot 3 is healthy here: GTA already supplied a walking patrol in slot 4. Check seat stability when **starting** a task. Once assigned, follow the exact root task and target through the exit. If GTA refuses an abort mid-animation, recheck ownership and task identity before cancelling after the exit.
+
+If `704` stays active while distance to the target grows, log the seat and actual vehicle speed. In testing, a passenger waited for the car to slow down while the driver kept going. Fair Police selects the driver of a moving patrol and allows passengers when stopped.
+
 ## Alt+Tab and background audio (1.0 US)
 
 Trace both the per-frame focus checks and the window messages. Searching only for callers of `IsForegroundApp` (`0x746060`) misses the audio pause in `MainWndProc`. Look for writes to `ForegroundApp` (`0x8D621C`) and inspect the surrounding branches.

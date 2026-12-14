@@ -4,8 +4,8 @@
 [Patrol restoration](troubleshooting.md#npcs-standing-still-after-a-scripted-task-10-us)
 was verified in-game solo and with two local co-op clients.
 
-When an NPC hurts a surviving pedestrian or player, a nearby officer can intervene
-against the NPC. The **victim's game observes the incident and nominates one officer.
+When an NPC hurts a surviving pedestrian or player, a nearby officer on foot,
+in a car or on a bike can intervene. The **victim's game observes the incident and nominates one officer.
 Only the officer's game can give that officer a task.** Players are never suspects.
 The feature neither awards nor removes wanted stars.
 
@@ -114,8 +114,7 @@ wanted logic independent. A greeting alone is not a damage event.
 
 ## Dispatch algorithm
 
-**Proposed co-op rules** below deliberately narrow the original to free-roam,
-on-foot officers and fresh incidents. Durations are initial tuning values.
+The co-op rules narrow the original to free-roam patrols and fresh incidents.
 
 1. **Observe once.** Sample every gameplay frame, independently of the 50 ms
    `Peds::OnPostProcess` scan. Only observe the local player or a locally
@@ -136,8 +135,10 @@ on-foot officers and fresh incidents. Durations are initial tuning values.
    suppress decisions when a relevant peer's state is missing or older than
    1 second. Use `RemotePlayer::state.wanted` and `stateRecvMs`. Never request
    cop ownership or interfere with `ScanOwned`/`QueueGiveAway` wanted handoffs.
-4. **Nominate once.** Build a list of live ambient on-foot cops once per frame
-   with incidents. Exclude entering/leaving vehicles. Rank visible-to-the-client
+4. **Nominate once.** Consider live ambient officers on foot and seated drivers
+   and passengers of cars and bikes. Only drivers can stop a moving patrol, so
+   passengers qualify when stopped. Skip entry, exit and seat changes. A seated
+   mirror must match the synced vehicle and seat. Rank visible-to-the-client
    entities, including streamed mirrors, by the original predicate below. No
    artificial police spawns beyond the stream boundary. The victim owner alone
    breaks ties; other peers never repeat the election.
@@ -166,6 +167,10 @@ on-foot officers and fresh incidents. Durations are initial tuning values.
    Release only this request's streaming claim on success, cancellation or
    timeout. No synchronous `LOAD_ALL_MODELS_NOW` in a crowd. Check for the
    matching native task/target over the next 500 ms; never loop the grant.
+   For seated officers, `05E2` checks the vehicle and in-vehicle flag at
+   `0x62B53E` and starts a leave-car subtask (`704`, constructed at `0x625FCC`).
+   Track the same assignment through the exit, including GTA's timed retry if
+   still seated (`0x62B2CD`). Ped sync already replicates `F_LEAVING`.
    If still queued, keep the cop unavailable until the script record clears.
 7. **Retire safely.** Track world generation, both handles and network identities,
    task instance and target. On completion, replacement, death, despawn or
@@ -175,6 +180,12 @@ on-foot officers and fresh incidents. Durations are initial tuning values.
    slot 3 if it is empty or still holds that response, the same stand-still
    remains, and no other script has taken over. Temporary responses in slots
    0–2 (such as stepping around another pedestrian) finish first.
+   Drivers and riders normally have drive-wander (`711`) above simple drive
+   (`709`); passengers may have only `709`. GTA changes the default to wander
+   (`912`) on exit. Keep that default. If the intervention is still leaving
+   the vehicle, respect its native abort result (`0x625E40`) before removal.
+   If cancellation has to wait for the exit, recheck ownership and the exact
+   task before removing it.
    On wanted/mission takeover or disable, cancel
    pending work; relinquish only a positively identified task still owned by
    this feature. If identity is uncertain, let GTA manage it. Never replay the
@@ -236,7 +247,8 @@ victim/suspect/cop identities and owners, branch, distance, status and outcome.
 | Patrolling officer finishes an intervention; suspect dies before or during script record cleanup | The officer resumes walking on both clients. An unrelated successor task or an officer handed to another peer is left alone. |
 | Host owns victim, guest owns cop; swap suspect ownership and repeat with player victim | Exactly one owner issues `05E2`. Remote cop is never a suspect. Both games show the response; health changes once per real hit. |
 | One star on nearby partner, two-star handoff, distant partner in another interior | Nearby wanted play takes precedence, stock handoff still works, unrelated interior does not veto. Neither player's stars change because of dispatch. |
-| Ped Robbery interaction, recruit, mission, cutscene, cop in car, missing model | Protected tasks survive. No forced exit, blocking model load or delayed assignment after cancellation. |
+| Car driver, stopped passenger and bike rider nearer than a foot patrol | The nearest officer exits or dismounts via GTA, responds once and resumes patrol. No reassignment during the exit. A moving car uses the driver. |
+| Ped Robbery interaction, recruit, mission, cutscene, vehicle entry/exit, pursuit, missing model | Protected tasks survive. No forced exit, blocking model load or delayed assignment after cancellation. |
 | Queue duplicate/stale packet, reuse pool slot, hand off cop, disconnect, reload save/config or disable on one peer | No task on a replacement, no duplicate damage, stale callback or stuck reservation. Existing ped sync stays readable with the new bit. |
 
 Before enabling by default, trace `080E`, source and timestamp on both sides of

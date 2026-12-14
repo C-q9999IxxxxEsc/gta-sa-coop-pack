@@ -12,7 +12,8 @@ float Distance(Position a, Position b) {
     return std::sqrt(x*x + y*y + z*z);
 }
 bool Live(const Ped& p) { return p.alive && p.age <= 1000 && (p.id.player || p.eligible); }
-bool Officer(const Ped& p) { return Live(p) && !p.id.player && p.type == Cop && p.onFoot; }
+bool Officer(const Ped& p) { return Live(p) && !p.id.player && p.type == Cop; }
+bool Candidate(const Ped& p) { return Officer(p) && (p.onFoot || p.patrolSeat); }
 bool Victim(const Ped& p) { return Live(p) && p.type != Cop; }
 bool Suspect(const Ped& p) {
     return Live(p) && !p.id.player && p.type >= 4 && p.type != Cop && p.fireType >= 0;
@@ -58,7 +59,7 @@ bool Dispatch::Validate(Incident& h) const {
     Ped v, s, c;
     if (!api->resolve(h.victim.handle, &v) || !Same(h.victim, v) || !Victim(v) ||
         !api->resolve(h.suspect.handle, &s) || !Same(h.suspect, s) || !Suspect(s) ||
-        !api->resolve(h.cop.handle, &c) || !Same(h.cop, c) || !Officer(c) ||
+        !api->resolve(h.cop.handle, &c) || !Same(h.cop, c) || !Candidate(c) ||
         v.id.handle == s.id.handle || v.area != s.area || LongRange(s) != h.longRange || !Clear(s)) return false;
     h.distance = Distance(c.pos, s.pos);
     return InRange(c, s, h.distance, h.longRange);
@@ -90,7 +91,7 @@ void Dispatch::Observe() {
         }
         if (!ranked) {
             for (const auto& c : pool)
-                if (Officer(c)) cops.push_back(&c);
+                if (Candidate(c)) cops.push_back(&c);
             ranked = true;
         }
         h.distance = 9999.9f;
@@ -175,6 +176,7 @@ bool Dispatch::Update(Job& job) {
         return !job.token;
     }
     Ped c, s;
+    // A seated officer's own 05E2 starts with an exit. Only gate mobility before assignment.
     bool valid = api->resolve(h.cop.handle, &c) && Same(h.cop, c) && Officer(c) &&
                  api->resolve(h.suspect.handle, &s) && Same(h.suspect, s) && s.eligible && s.age <= 1000 &&
                  api->inspect(&h.cop, job.token, &t);

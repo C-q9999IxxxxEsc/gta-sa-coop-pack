@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from typing import Callable
 
-from . import fair_police
+from . import fair_police, gasoline
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class Suite:
 
 SUITES = {
     "fair-police": Suite("synthetic damage", "fair_police", "FairPolice", fair_police.verify),
+    "gasoline": Suite("in-game fuel", "gasoline", "Gasoline", gasoline.verify),
 }
 
 

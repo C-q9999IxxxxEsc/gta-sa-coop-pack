@@ -92,7 +92,7 @@ bool Scenario::FreeRoam() const {
         if (i != frame.local && frame.players[i].present) return false;
     const auto& me = frame.players[frame.local];
     auto* player = game::FindPlayerPed(0);
-    return me.known && me.alive && !me.wanted && player && !player->InVehicle();
+    return me.known && me.alive && !me.wanted && player && (!player->InVehicle() || (index > 0 && AllowInVehicle()));
 }
 
 void Scenario::Setup(const char* name, const char* goal, uint32_t ms, Condition ready) {

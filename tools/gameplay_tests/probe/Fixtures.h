@@ -26,6 +26,7 @@ public:
 
 private:
     int oldArea = 0;
+    int32_t oldMoney = 0;
     game::CVector oldPos;
     bool moved = false;
     bool quiet = false;

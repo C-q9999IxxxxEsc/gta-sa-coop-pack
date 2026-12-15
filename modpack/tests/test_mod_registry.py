@@ -69,6 +69,11 @@ class ModRegistryTests(unittest.TestCase):
         self.assertNotIn("fair-police", registry_mod.resolve_selection(reg, profile="default")[0])
         self.assertIn("fair-police", registry_mod.resolve_selection(reg, profile="full")[0])
 
+        self.assertIn("gasoline", hr_ids)
+        self.assertEqual(targets["gasoline"]["out"], "Gasoline.asi")
+        self.assertNotIn("gasoline", registry_mod.resolve_selection(reg, profile="default")[0])
+        self.assertIn("gasoline", registry_mod.resolve_selection(reg, profile="full")[0])
+
     def test_resolve_selection_dependencies_and_profiles(self):
         reg = registry_mod.load_registry(ROOT)
 

@@ -16,6 +16,7 @@
 
 #include "entities/player/Players.h"
 #include "features/waypoint/Gps.h"
+#include "shared/api/VehicleFuelApi.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
@@ -148,6 +149,7 @@ void __cdecl HookDrawBlips() {
         if (void* tinted = TintedWaypoint(MarkRgba(Cfg().markColour))) sprite = tinted;
     g_origDrawBlips();
     sprite = stock;
+    InvokeFuelRadarOverlay();
     Players::Instance().DrawRadarArrows();
     bool many = Net().Peers().size() > 1;  // more than one partner
     for (auto& [id, w] : g_remote) {

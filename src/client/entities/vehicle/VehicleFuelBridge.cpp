@@ -1,0 +1,400 @@
+#include "shared/api/VehicleFuelApi.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "entities/mission/Mission.h"
+#include "entities/player/Players.h"
+#include "entities/vehicle/Vehicles.h"
+#include "shared/api/net-session/Session.h"
+#include "shared/game/Game.h"
+#include "shared/game/Script.h"
+#include "shared/lib/core/Core.h"
+
+namespace coop {
+namespace {
+
+using namespace game;
+using namespace fuel;
+using script::Cmd;
+
+// Pump model IDs from the original Gasoline Mod:
+// Static building: 3465; Dynamic objects: 1686, 1676, 3465, 1244.
+bool IsPumpObjectModel(uint16_t model) {
+    return model == 1686 || model == 1676 || model == 3465 || model == 1244;
+}
+
+bool IsBigVehicleModel(uint16_t model, int subclass) {
+    if (subclass == VEHICLE_TYPE_MTRUCK) return true;
+    // Buses, coaches, fire trucks, big rigs, combine harvester, dumper, etc.
+    switch (model) {
+        case 403: case 406: case 407: case 408: case 431: case 432: case 433: case 437:
+        case 443: case 444: case 455: case 486: case 514: case 515: case 524: case 532:
+        case 544: case 556: case 557: case 573: case 578:
+            return true;
+        default:
+            return false;
+    }
+}
+
+struct VehicleFuelBridge final : Module {
+    uint32_t world = 1;
+    void(__cdecl* radarCb)() = nullptr;
+
+    VehicleFuelBridge() { core::RegisterModule(this); }
+    const char* Name() const override { return "VehicleFuelBridge"; }
+    void Bump() { ++world; }
+    void OnGameStarted() override { Bump(); }
+    void OnGameShutdown() override { Bump(); }
+    void OnSessionStart() override { Bump(); }
+    void OnSessionEnd() override { Bump(); }
+    void OnPeerLeave(uint8_t) override { Bump(); }
+    void OnPeerResync(uint8_t) override { Bump(); }
+} g_fuel;
+
+uint8_t LocalId() { return Net().Online() ? Net().MyId() : 0; }
+
+bool Ready() {
+    if (core::IsRestarting() || !core::IsPlayerReady() || Net().GetState() == Session::State::Connecting) return false;
+    auto* vpool = VehiclePool();
+    auto* ppool = PedPool();
+    return vpool && vpool->objects && vpool->byteMap && vpool->size > 0 &&
+           ppool && ppool->objects && ppool->byteMap && ppool->size > 0 &&
+           IsPedValid(FindPlayerPed(0));
+}
+
+bool PedAlive(CPed* p) {
+    return p && p->Health() > 0.0f && p->PedState() != 54 && p->PedState() != 55;
+}
+
+CVehicle* CheckedVehicle(int32_t handle) {
+    if (handle < 0 || !Ready()) return nullptr;
+    auto* pool = VehiclePool();
+    if ((handle >> 8) >= pool->size || (handle & 0x80)) return nullptr;
+    CVehicle* v = GetVehicle(handle);
+    return IsVehicleValid(v) && v->IsVehicle() ? v : nullptr;
+}
+
+bool IsElectricEngine(CVehicle* v) {
+    void* handling = Field<void*>(v, 0x384);  // CVehicle::m_pHandlingData
+    if (!handling) return false;
+    // tHandlingData + 0x2C (cTransmission) + 0x49 (m_nEngineType) == 'E' (69)
+    return Field<uint8_t>(handling, 0x75) == 'E';
+}
+
+bool FillVehicleInfo(CVehicle* v, Vehicle* out) {
+    if (!v || !out || !IsVehicleValid(v) || !v->IsVehicle()) return false;
+    *out = {};
+    int32_t handle = GetVehicleRef(v);
+    if (handle < 0) return false;
+
+    out->handle = handle;
+    out->model = v->ModelIndex();
+    out->subclass = v->VehicleSubClass();
+    out->valid = 1;
+    out->wrecked = (v->Status() == 5 || v->Health() <= 250.0f) ? 1 : 0;
+    out->isBig = IsBigVehicleModel(out->model, out->subclass) ? 1 : 0;
+    out->isElectric = IsElectricEngine(v) ? 1 : 0;
+
+    uint8_t flagsByte = static_cast<uint8_t>(v->VehicleFlagsLo() & 0xFFu);
+    out->isGarageSpawn = (flagsByte == 0 || flagsByte == 32) ? 1 : 0;
+    out->engineOn = v->EngineOn() ? 1 : 0;
+
+    CVector vel = v->MoveSpeed();
+    // GTA MoveSpeed is in units per 1/50 s -> * 50 gives m/s (matches opcode 02E3 GET_CAR_SPEED).
+    float speed = vel.Length() * 50.0f;
+    out->speed = speed;
+    out->stopped = (speed < 0.08f) ? 1 : 0;
+    out->gasPedal = v->GasPedal();
+    out->brakePedal = v->BrakePedal();
+    out->health = v->Health();
+    out->rotorSpeed = (out->subclass == VEHICLE_TYPE_HELI) ? Field<float>(v, 0x84C) : 0.0f;
+
+    CVector p = v->GetPosition();
+    out->pos = {p.x, p.y, p.z};
+
+    CPlayerPed* me = FindPlayerPed(0);
+    if (me && me->InVehicle() && me->Vehicle() == v) {
+        if (v->Driver() == me) {
+            out->isDriver = 1;
+        } else {
+            out->isPassenger = 1;
+        }
+    }
+
+    if (Net().Online()) {
+        if (NetVehicle* nv = Vehicles::Instance().Find(v)) {
+            out->netId = nv->netId;
+            out->owner = nv->owner;
+            out->isMirror = Vehicles::Instance().IsMirror(*nv) ? 1 : 0;
+        } else {
+            out->owner = LocalId();
+            out->isMirror = 0;
+        }
+    } else {
+        out->owner = 0;
+        out->isMirror = 0;
+    }
+    return true;
+}
+
+void __cdecl ReadFrame(Frame* f) {
+    if (!f) return;
+    *f = {};
+    f->world = g_fuel.world;
+    f->now = static_cast<uint32_t>(NowMs());
+    f->local = LocalId();
+    f->online = Net().Online() ? 1 : 0;
+    f->isHost = Net().IsHost() ? 1 : 0;
+    f->restarting = core::IsRestarting() ? 1 : 0;
+    f->screenW = ScreenWidth();
+    f->screenH = ScreenHeight();
+    f->menuActive = MenuActive() ? 1 : 0;
+    f->paused = (Ref<uint8_t>(addr::UserPause) || Ref<uint8_t>(addr::CodePause)) ? 1 : 0;
+    f->foreground = IsForeground() ? 1 : 0;
+    f->hudVisible = (Ref<uint8_t>(0xBA6769) != 0 && !cam::WideScreenOn() && !f->menuActive) ? 1 : 0;
+    f->partnerCheats = (!f->online || f->isHost || Net().PartnerCheats()) ? 1 : 0;
+
+    if (!Ready()) return;
+    f->ready = 1;
+    f->gameTime = TimeMs();
+    f->saving = (core::SavingSnapshot() || MenuActive()) ? 1 : 0;
+    f->prologue = core::InPrologue() ? 1 : 0;
+    f->mission = (core::IsOnMission() || RunningMission() || HostMissionRecent(0) || HostReplicating() ||
+                  SideLeading() || SideLeader() != 0xFF)
+                     ? 1
+                     : 0;
+    f->scene = (cam::WideScreenOn() || Ref<uint8_t>(0xB5F851) || HostCutsceneHere() || SceneWatched() ||
+                f->paused)
+                   ? 1
+                   : 0;
+
+    CPlayerPed* me = FindPlayerPed(0);
+    CPlayerInfo* info = PlayerInfo(0);
+    if (info) f->playerMoney = info->money;
+    if (me) {
+        f->playerAlive = PedAlive(me) ? 1 : 0;
+        f->playerArea = TrueArea(me);
+        f->playerOnFoot = (!me->InVehicle() && (!info || !info->remoteVehicle)) ? 1 : 0;
+        f->playerStopped = (me->MoveSpeed().Length() * 50.0f < 0.15f) ? 1 : 0;
+        CPad* pad = GetPad(0);
+        f->playerControllable = (pad && pad->DisablePlayerControls == 0) ? 1 : 0;
+        CVector p = me->GetPosition();
+        f->playerPos = {p.x, p.y, p.z};
+    }
+}
+
+int __cdecl ReadPlayerVehicle(Vehicle* out) {
+    if (!Ready() || !out) return 0;
+    CPlayerPed* me = FindPlayerPed(0);
+    if (!me || !me->InVehicle()) return 0;
+    CVehicle* v = me->Vehicle();
+    return FillVehicleInfo(v, out) ? 1 : 0;
+}
+
+int __cdecl ResolveByHandle(int32_t handle, Vehicle* out) {
+    if (!out) return 0;
+    CVehicle* v = CheckedVehicle(handle);
+    return FillVehicleInfo(v, out) ? 1 : 0;
+}
+
+int __cdecl ResolveByNetId(uint16_t netId, Vehicle* out) {
+    if (!Ready() || !out || netId == 0 || !Net().Online()) return 0;
+    NetVehicle* nv = Vehicles::Instance().Find(netId);
+    if (!nv || !Vehicles::Alive(*nv)) return 0;
+    return FillVehicleInfo(nv->veh, out) ? 1 : 0;
+}
+
+int __cdecl FindNearestVehicle(Position pos, float radius, Vehicle* out) {
+    if (!Ready() || !out || radius <= 0.0f) return 0;
+    CPoolHeader* pool = VehiclePool();
+    CVector origin{pos.x, pos.y, pos.z};
+    float bestDistSq = radius * radius;
+    CVehicle* best = nullptr;
+    for (int i = 0; i < pool->size; ++i) {
+        if (pool->byteMap[i] < 0) continue;
+        auto* v = reinterpret_cast<CVehicle*>(pool->objects + static_cast<size_t>(i) * kVehiclePoolElemSize);
+        if (!v->IsVehicle() || v->Status() == 5 || v->Health() <= 250.0f) continue;
+        CVector d = v->GetPosition() - origin;
+        float dSq = d.x * d.x + d.y * d.y + d.z * d.z;
+        if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            best = v;
+        }
+    }
+    return best && FillVehicleInfo(best, out) ? 1 : 0;
+}
+
+int __cdecl FindNearPump(Position pos, float radius, Position* outPump) {
+    if (!Ready() || radius <= 0.0f) return 0;
+    CVector origin{pos.x, pos.y, pos.z};
+    float bestDistSq = radius * radius;
+    bool found = false;
+    Position bestPos{};
+
+    // 1. Scan buildings (3465), dynamic objects (1686/1676/3465/1244), and untouched map dummies
+    // via CWorld::FindObjectsInRange (0x564A20). Untouched IPL pumps start as CDummy until disturbed.
+    CEntity* ents[256] = {};
+    int16_t count = 0;
+    float queryRadius = std::min(radius + 3.0f, 25.0f);
+    Call<0x564A20>(&origin, queryRadius, false, &count, static_cast<int16_t>(256), ents,
+                   true /* buildings */, false, false, true /* objects */, true /* dummies */);
+    for (int i = 0; i < count; ++i) {
+        CEntity* e = ents[i];
+        if (!e) continue;
+        uint8_t type = e->Type();
+        uint16_t model = e->ModelIndex();
+        if (type == ENTITY_TYPE_BUILDING) {
+            if (model != 3465) continue;
+        } else if (type == ENTITY_TYPE_OBJECT) {
+            if (!IsPumpObjectModel(model)) continue;
+            if (!e->IsVisible() || !(e->Flags() & 1u)) continue;
+            auto* o = static_cast<CObject*>(e);
+            if (IsObjectValid(o)) {
+                int oh = GetObjectRef(o);
+                if (oh >= 0 && Cmd(0x0366).I(oh).Run()) continue;  // HAS_OBJECT_BEEN_DAMAGED
+            }
+        } else if (type == ENTITY_TYPE_DUMMY) {
+            if (!IsPumpObjectModel(model) || !e->IsVisible()) continue;
+        } else {
+            continue;
+        }
+        CVector p = e->GetPosition();
+        CVector d = p - origin;
+        float dSq = d.x * d.x + d.y * d.y + d.z * d.z;
+        if (dSq <= bestDistSq) {
+            bestDistSq = dSq;
+            bestPos = {p.x, p.y, p.z};
+            found = true;
+        }
+    }
+
+    // 2. Fallback scan of ObjectPool in case sector query saturated 256 entities.
+    CPoolHeader* opool = ObjectPool();
+    if (opool && opool->objects && opool->byteMap) {
+        for (int i = 0; i < opool->size; ++i) {
+            if (opool->byteMap[i] < 0) continue;
+            auto* o = reinterpret_cast<CObject*>(opool->objects + static_cast<size_t>(i) * kObjectPoolElemSize);
+            if (!o->IsObject() || !IsPumpObjectModel(o->ModelIndex())) continue;
+            if (!o->IsVisible() || !(o->Flags() & 1u)) continue;
+            CVector p = o->GetPosition();
+            CVector d = p - origin;
+            float dSq = d.x * d.x + d.y * d.y + d.z * d.z;
+            if (dSq > bestDistSq) continue;
+            int oh = GetObjectRef(o);
+            if (oh >= 0 && Cmd(0x0366).I(oh).Run()) continue;  // HAS_OBJECT_BEEN_DAMAGED
+            bestDistSq = dSq;
+            bestPos = {p.x, p.y, p.z};
+            found = true;
+        }
+    }
+
+    if (found && outPump) *outPump = bestPos;
+    return found ? 1 : 0;
+}
+
+int __cdecl SetVehicleEngine(uint32_t worldGen, int32_t handle, uint8_t on, float rotorCap) {
+    if (!Ready() || worldGen != g_fuel.world) return 0;
+    CVehicle* v = CheckedVehicle(handle);
+    if (!v) return 0;
+    // Enforce strict owner authority in multiplayer: never fight ApplyMirror on a remote vehicle.
+    if (Net().Online()) {
+        if (NetVehicle* nv = Vehicles::Instance().Find(v); nv && Vehicles::Instance().IsMirror(*nv)) {
+            return 0;
+        }
+    }
+    if (on) {
+        v->SetEngineOn(true);
+    } else {
+        v->SetEngineOn(false);
+        if (v->VehicleSubClass() == VEHICLE_TYPE_HELI && rotorCap > 0.0f) {
+            float& rotor = Field<float>(v, 0x84C);
+            if (rotor > rotorCap) rotor = rotorCap;
+        }
+    }
+    return 1;
+}
+
+int __cdecl ChargePlayerMoney(uint32_t worldGen, int32_t delta) {
+    if (!Ready() || worldGen != g_fuel.world) return 0;
+    CPlayerInfo* info = PlayerInfo(0);
+    if (!info) return 0;
+    int64_t next = static_cast<int64_t>(info->money) + static_cast<int64_t>(delta);
+    if (next < 0) return 0;
+    if (next > 999999999LL) next = 999999999LL;
+    info->money = static_cast<int32_t>(next);
+    return 1;
+}
+
+int __cdecl ProjectWorldToScreen(Position worldPos, float* sx, float* sy, float* depth) {
+    if (!Ready() || !sx || !sy || !depth) return 0;
+    return WorldToScreen({worldPos.x, worldPos.y, worldPos.z}, *sx, *sy, *depth) ? 1 : 0;
+}
+
+void __cdecl SetRadarCallback(void(__cdecl* cb)()) {
+    g_fuel.radarCb = cb;
+}
+
+void __cdecl DrawRadarBlip(float worldX, float worldY, uint8_t r, uint8_t g, uint8_t b, uint8_t a,
+                           uint8_t shortRange, uint8_t kind) {
+    CVector2D world{worldX, worldY};
+    CVector2D radar{}, screen{};
+    Call<0x583530>(&radar, &world);  // CRadar::TransformRealWorldPointToRadarSpace
+    float dist = Call<0x5832F0, float>(&radar);  // CRadar::LimitRadarPoint
+    bool drawingMap = Ref<uint8_t>(addr::MenuManager + 0x5C) != 0;
+    if (shortRange && !drawingMap && dist > 1.0f) return;
+    Call<0x583480>(&screen, &radar);  // CRadar::TransformRadarPointToScreenSpace
+
+    float sh = static_cast<float>(ScreenHeight());
+    float half = std::clamp(sh / 180.0f, 3.0f, 8.0f);
+    if (kind == BLIP_NEARBY) half *= 1.25f;
+
+    // Dark outline square + colored gas-station square + crisp inner highlight dot.
+    struct Rect { float left, bottom, right, top; };
+    Rect outer{screen.x - half - 1.5f, screen.y + half + 1.5f, screen.x + half + 1.5f, screen.y - half - 1.5f};
+    CRGBA border{10, 10, 12, a};
+    Call<0x727B60>(&outer, &border);  // CSprite2d::DrawRect
+
+    Rect inner{screen.x - half, screen.y + half, screen.x + half, screen.y - half};
+    CRGBA fill{r, g, b, a};
+    Call<0x727B60>(&inner, &fill);
+
+    float dot = std::max(1.5f, half * 0.35f);
+    Rect core{screen.x - dot, screen.y + dot, screen.x + dot, screen.y - dot};
+    CRGBA hi{255, 255, 255, static_cast<uint8_t>(std::min<int>(255, static_cast<int>(a) * 4 / 5))};
+    Call<0x727B60>(&core, &hi);
+}
+
+void __cdecl NoopReportState(int32_t, uint16_t, int32_t, uint8_t, uint8_t, uint8_t) {}
+int __cdecl NoopTestOverride(uint8_t*, uint8_t*, int32_t*, int32_t*) { return 0; }
+
+}  // namespace
+
+void InvokeFuelRadarOverlay() {
+    if (g_fuel.radarCb) g_fuel.radarCb();
+}
+
+// Linked-in test modules can decorate the bridge before the first tick. Mods get a read-only view.
+fuel::Api fuelBridge{
+    sizeof(fuel::Api),
+    fuel::Version,
+    ReadFrame,
+    ReadPlayerVehicle,
+    ResolveByHandle,
+    ResolveByNetId,
+    FindNearestVehicle,
+    FindNearPump,
+    SetVehicleEngine,
+    ChargePlayerMoney,
+    ProjectWorldToScreen,
+    SetRadarCallback,
+    DrawRadarBlip,
+    NoopReportState,
+    NoopTestOverride,
+};
+
+}  // namespace coop
+
+extern "C" __declspec(dllexport) const fuel::Api* __cdecl CoopGetVehicleFuelApiV1(uint32_t size, uint32_t version) {
+    return size == sizeof(fuel::Api) && version == fuel::Version ? &coop::fuelBridge : nullptr;
+}

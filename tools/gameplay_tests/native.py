@@ -65,6 +65,7 @@ def police_binary(replay=False, source=None):
 # test_hot_mod is a fixture DLL, not a standalone executable.
 SUITES = {
     "directory_limits": ("directory-limits", []),
+    "gasoline": ("mods/gasoline", ["config", "stations", "coop_sync", "fuel_sim", "hud", "sound"]),
     "hot_reload": ("hot-reload", ["manager"]),
     "ped_robbery": ("mods/ped-robbery", ["config", "interaction", "hud"]),
     "pigeons": ("mods/pigeons", ["config", "flock", "coop_sync", "render3d", "sound"]),
@@ -85,7 +86,7 @@ def run_suite(name, case=""):
     folder, sources = SUITES[name]
     root = ROOT / "modpack" / folder
     exe = compile_cached(name, [TESTS / f"test_{name}.cpp", *(root / f"{s}.cpp" for s in sources)],
-                         [root, ROOT / "modpack/hot-reload"])
+                         [root, ROOT / "modpack/hot-reload", ROOT / "src/client/shared/api"])
     args = []
     if name == "hot_reload":
         args.append(compile_cached("hot_mod", [TESTS / "test_hot_mod.cpp"], [root], dll=True))

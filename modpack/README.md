@@ -6,7 +6,7 @@
 src/                         Modified SA:COOP client, server and ASI loader
 tools/mod_registry.py        Declarative mod catalog, dependency resolver, and auto-discovery
 tools/build.py               Compiler driver; auto-discovers C++ mod targets from mod.json
-tools/modpack.py             Mod CLI (mods, sync, new-mod, add-mod, remove-mod) & release builder
+tools/modpack.py             Mod CLI (mods, sync, create-instance, new-mod, add-mod, remove-mod) & release builder
 tools/dev.py                 Dev watcher & hot-reload CLI (auto-discovers build.hotReload=true mods)
 modpack/mods/                Custom repo-tracked mods (each folder has its own mod.json)
 modpack/hot-reload/          Dev-only DevHotReload.asi host & C ABI (release=false in mod.json)
@@ -177,7 +177,7 @@ optionally overlays private third-party mods from `local-mods/`.
 Rebuilding or resetting (`Reset-Instance.cmd`) unlinks all directory junctions first via
 `[IO.Directory]::Delete($path, $false)` so neither the base GTA folder nor `local-mods/` can ever be
 modified or deleted. Personal configs (`coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
-`scripts/FairPolice.ini`, `scripts/PedRobbery.ini`, `scripts/Pigeons.ini`) are preserved across rebuilds, and an input fingerprint
+`scripts/FairPolice.ini`, `scripts/Gasoline.ini`, `scripts/PedRobbery.ini`, `scripts/Pigeons.ini`) are preserved across rebuilds, and an input fingerprint
 cache skips rebuilding when nothing changed.
 
 ## Known follow-up work

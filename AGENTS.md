@@ -4,7 +4,7 @@
 - Core co-op code lives in `src/client`, `src/server`, and `src/common`. Optional gameplay mods live in `modpack/mods/`.
 - Run `python tools/build.py client` for client changes or `python tools/build.py` for all targets. Close GTA and the co-op server before running `python -m unittest discover -s modpack/tests`.
 - Treat `build/` and `dist/` as generated output. Test in a managed instance and keep the original GTA installation untouched.
-- Implement larger features on a separate branch and git worktree, and leave a runnable managed test instance under `dist/` with the feature built and enabled for manual testing.
+- Implement larger features on a separate branch and git worktree, and leave a runnable managed test instance under `dist/` (via `python tools/modpack.py create-instance --base ... --out dist/<name>/instance --enable <mod>`) with the feature built and enabled for manual testing.
 - For NPC behavior, trace assignment, interruption, completion and [return to ambient tasks](docs/troubleshooting.md#npcs-standing-still-after-a-scripted-task-10-us). When porting CLEO scripts, identify what their cleanup restores before replacing or omitting it.
 
 ## Where to look first

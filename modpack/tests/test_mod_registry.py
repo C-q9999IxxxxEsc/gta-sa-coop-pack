@@ -329,6 +329,53 @@ class ModpackSyncAndCliTests(unittest.TestCase):
             self.assertNotIn("fancy-car", registry_mod.load_registry(self.repo))
             self.assertFalse((self.repo / ".modpack-cache/dependencies/scripts/FancyCar.asi").exists())
 
+    def test_sync_rejects_missing_stock_vorbis_hooked(self):
+        # Simulate a game folder where vorbisFile.dll is already a third-party loader and vorbisHooked.dll is absent.
+        self._put(self.game, "vorbisFile.dll", b"third-party-asi-loader")
+        with self._patch_modpack_paths(), \
+             mock.patch.object(modpack_mod, "_is_game_running", return_value=False):
+            with self.assertRaisesRegex(ValueError, "Missing stock vorbisHooked.dll"):
+                modpack_mod.sync_game(self.game, no_build=True)
+            # Must fail before clobbering vorbisFile.dll.
+            self.assertEqual((self.game / "vorbisFile.dll").read_bytes(), b"third-party-asi-loader")
+            self.assertFalse((self.game / "vorbisHooked.dll").exists())
+
+    def test_create_instance_handles_split_vorbis_base_game(self):
+        base = Path(self.tmp.name) / "base_gta"
+        out = Path(self.tmp.name) / "out_instance"
+        for d in modpack_mod.BASE_ASSET_DIRS:
+            (base / d).mkdir(parents=True, exist_ok=True)
+        self._put(base, "gta_sa.exe", b"fake-gta")
+        self._put(base, "stream.ini", b"stream")
+        self._put(base, "eax.dll", b"eax")
+        self._put(base, "ogg.dll", b"ogg")
+        self._put(base, "vorbis.dll", b"vorbis")
+        # Base folder already has a split loader + stock vorbisHooked.dll (the exact failure case!).
+        self._put(base, "vorbisFile.dll", b"third-party-loader")
+        self._put(base, "vorbisHooked.dll", b"orig-vorbis")
+
+        with self._patch_modpack_paths(), \
+             mock.patch.object(modpack_mod, "GAME_SHA256", sha256_bytes(b"fake-gta")), \
+             mock.patch.object(modpack_mod, "_is_game_running", return_value=False):
+            try:
+                res = modpack_mod.create_instance(base, out, no_build=True)
+                self.assertEqual(res["selectedMods"], ["core", "dep-mod", "test-mod"])
+                self.assertEqual((out / "vorbisHooked.dll").read_bytes(), b"orig-vorbis")
+                self.assertEqual((out / "vorbisFile.dll").read_bytes(), b"loader-v1")
+                self.assertTrue((out / "instance.json").is_file())
+                # Refreshing an existing junctioned instance is idempotent.
+                res2 = modpack_mod.create_instance(base, out, no_build=True)
+                self.assertEqual(res2["added"], [])
+                # Refuses creating an instance inside the base GTA folder.
+                with self.assertRaises(ValueError):
+                    modpack_mod.create_instance(base, base / "nested", no_build=True)
+            finally:
+                # Detach junctions before TemporaryDirectory cleanup.
+                for d in modpack_mod.BASE_ASSET_DIRS:
+                    link = out / d
+                    if link.exists() or link.is_symlink():
+                        link.rmdir()
+
 
 if __name__ == "__main__":
     unittest.main()

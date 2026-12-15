@@ -741,12 +741,19 @@ def sync_game(
         return summary
 
     # Safely preserve original vorbisFile.dll as vorbisHooked.dll on first install.
+    # Our vorbisFile.dll loader forwards all audio calls to vorbisHooked.dll; never leave it missing.
     vorbis = safe_path(game, "vorbisFile.dll")
     hooked = safe_path(game, "vorbisHooked.dll")
-    if "vorbisFile.dll" in desired and vorbis.is_file() and not hooked.is_file():
-        if sha(vorbis) == VORBIS_SHA256:
+    if "vorbisFile.dll" in desired and not hooked.is_file():
+        if vorbis.is_file() and sha(vorbis) == VORBIS_SHA256:
             atomic_copy(vorbis, hooked)
             print("Backed up original vorbisFile.dll -> vorbisHooked.dll")
+        else:
+            raise ValueError(
+                f"Missing stock vorbisHooked.dll in {game}: vorbisFile.dll is missing or already modified "
+                f"(expected stock SHA-256 {VORBIS_SHA256[:12]}...). Copy the original 64 KB vorbisFile.dll "
+                f"as vorbisHooked.dll or bootstrap a fresh instance with 'python tools/modpack.py create-instance'."
+            )
 
     # Remove files belonging to disabled mods (saving user-modified preserveExisting files).
     modified_backup_root = game / ".gta-sa-coop-pack" / "dev-sync-modified"
@@ -810,6 +817,104 @@ def sync_game(
     if restart or launch:
         _launch_game(game)
         print("Launched GTA San Andreas.")
+    return summary
+
+
+BASE_ASSET_DIRS = ("anim", "audio", "data", "models", "movies", "text")
+BASE_ROOT_FILES = ("gta_sa.exe", "stream.ini", "eax.dll", "ogg.dll", "vorbis.dll")
+
+
+def find_stock_vorbis(base_game: Path) -> Path:
+    """Locate the stock 64 KB GTA SA vorbis audio DLL in either vorbisFile.dll or vorbisHooked.dll."""
+    for name in ("vorbisFile.dll", "vorbisHooked.dll"):
+        candidate = safe_path(base_game, name)
+        if candidate.is_file() and sha(candidate) == VORBIS_SHA256:
+            return candidate
+    raise ValueError(
+        f"Could not find stock GTA SA vorbisFile.dll (SHA-256 {VORBIS_SHA256[:12]}...) in {base_game} "
+        "(checked vorbisFile.dll and vorbisHooked.dll)."
+    )
+
+
+def _link_asset_dir(src: Path, dst: Path) -> None:
+    if dst.exists() or dst.is_symlink():
+        if dst.resolve() == src.resolve():
+            return
+        raise ValueError(f"Asset directory already exists with a different target: {dst}")
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(src), str(dst))
+    else:
+        os.symlink(src, dst, target_is_directory=True)
+
+
+def create_instance(
+    base_game: Path,
+    out_dir: Path,
+    *,
+    profile: str | None = None,
+    mods: list[str] | None = None,
+    enable: list[str] | None = None,
+    disable: list[str] | None = None,
+    debug: bool = False,
+    no_build: bool = False,
+    reset_ini: bool = False,
+    launch: bool = False,
+    archive: Path | None = None,
+    repository: str | None = None,
+) -> dict:
+    """Create or refresh an isolated runnable managed instance from a base GTA SA 1.0 US folder."""
+    base = base_game.resolve()
+    out = out_dir.resolve()
+    if out == base or out.is_relative_to(base):
+        raise ValueError(f"Instance output directory must be outside the base GTA installation: {out}")
+
+    exe = safe_path(base, "gta_sa.exe")
+    if not exe.is_file() or sha(exe) != GAME_SHA256:
+        raise ValueError(f"Expected classic GTA SA 1.0 US gta_sa.exe in {base}")
+    for d in BASE_ASSET_DIRS:
+        if not safe_path(base, d).is_dir():
+            raise ValueError(f"Missing base GTA asset directory: {base / d}")
+    for f in BASE_ROOT_FILES:
+        if not safe_path(base, f).is_file():
+            raise ValueError(f"Missing base GTA root file: {base / f}")
+    stock_vorbis = find_stock_vorbis(base)
+
+    out.mkdir(parents=True, exist_ok=True)
+    for d in BASE_ASSET_DIRS:
+        _link_asset_dir(base / d, out / d)
+    for f in BASE_ROOT_FILES:
+        src = safe_path(base, f)
+        dst = safe_path(out, f)
+        if not dst.is_file() or sha(dst) != sha(src):
+            atomic_copy(src, dst)
+    hooked = safe_path(out, "vorbisHooked.dll")
+    if not hooked.is_file() or sha(hooked) != VORBIS_SHA256:
+        atomic_copy(stock_vorbis, hooked)
+
+    summary = sync_game(
+        out,
+        profile=profile,
+        mods=mods,
+        enable=enable,
+        disable=disable,
+        debug=debug,
+        no_build=no_build,
+        reset_ini=reset_ini,
+        launch=launch,
+        archive=archive,
+        repository=repository,
+    )
+    write_json(
+        out / "instance.json",
+        {
+            "schemaVersion": 2,
+            "baseGame": str(base),
+            "packName": "GTA SA Co-op Pack (dev instance)",
+            "selectedComponents": summary["selectedMods"],
+            "junctions": list(BASE_ASSET_DIRS),
+        },
+    )
     return summary
 
 
@@ -1308,6 +1413,20 @@ def main() -> None:
     p_sync.add_argument("--dependencies", type=Path)
     p_sync.add_argument("--repository")
 
+    p_inst = sub.add_parser("create-instance", help="create or refresh an isolated runnable test instance from a base GTA 1.0 US folder")
+    p_inst.add_argument("--base", type=Path, required=True, help="path to base GTA San Andreas 1.0 US installation")
+    p_inst.add_argument("--out", type=Path, required=True, help="target instance directory (e.g. dist/my-feature/instance)")
+    p_inst.add_argument("--profile", choices=list(mod_registry.PROFILES.keys()), help="named mod profile")
+    p_inst.add_argument("--mods", action="append", help="comma-separated mod IDs to install (core always included)")
+    p_inst.add_argument("--enable", action="append", help="comma-separated mod IDs to enable")
+    p_inst.add_argument("--disable", action="append", help="comma-separated mod IDs to disable")
+    p_inst.add_argument("--debug", action="store_true", help="compile with -O0 debug flags")
+    p_inst.add_argument("--no-build", action="store_true", help="skip compiling C++ targets")
+    p_inst.add_argument("--reset-ini", action="store_true", help="overwrite user-owned INI files with repo defaults")
+    p_inst.add_argument("--launch", action="store_true", help="launch GTA SA after creating the instance")
+    p_inst.add_argument("--dependencies", type=Path)
+    p_inst.add_argument("--repository")
+
     p_new = sub.add_parser("new-mod", help="scaffold a new repo-tracked mod under modpack/mods/<id>/")
     p_new.add_argument("id", help="mod identifier (lowercase letters, digits, '-', '_')")
     p_new.add_argument("--name", help="display name")
@@ -1362,6 +1481,21 @@ def main() -> None:
                 reset_ini=args.reset_ini,
                 dry_run=args.dry_run,
                 restart=args.restart,
+                launch=args.launch,
+                archive=args.dependencies,
+                repository=args.repository,
+            )
+        elif args.command == "create-instance":
+            create_instance(
+                args.base,
+                args.out,
+                profile=args.profile,
+                mods=_parse_csv(args.mods),
+                enable=_parse_csv(args.enable),
+                disable=_parse_csv(args.disable),
+                debug=args.debug,
+                no_build=args.no_build,
+                reset_ini=args.reset_ini,
                 launch=args.launch,
                 archive=args.dependencies,
                 repository=args.repository,

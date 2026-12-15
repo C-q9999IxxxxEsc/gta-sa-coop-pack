@@ -249,11 +249,19 @@ def link_target(t, debug, objs, dep_objs):
     for rc in t.get("rc", []):
         res = BUILD / ("debug" if debug else "release") / "obj" / t["name"] / (Path(rc).stem + ".res.o")
         res.parent.mkdir(parents=True, exist_ok=True)
+        # Always resolve nested resource inputs, but don't force a relink (and a new
+        # binary hash) on every gameplay rerun when the compiled bytes are identical.
+        tmp = res.with_suffix(".tmp")
         r = subprocess.run([str(WINDRES), "-I", str(ROOT / "src"), "-D", f"COOP_FILEVERSION={file_version()}",
-                            str(ROOT / rc), "-O", "coff", "-o", str(res)], cwd=ROOT, capture_output=True, text=True)
+                            str(ROOT / rc), "-O", "coff", "-o", str(tmp)], cwd=ROOT, capture_output=True, text=True)
         if r.returncode != 0:
+            tmp.unlink(missing_ok=True)
             print(r.stdout + r.stderr)
             return False
+        if res.exists() and res.read_bytes() == tmp.read_bytes():
+            tmp.unlink()
+        else:
+            tmp.replace(res)
         res_objs.append(res)
     all_objs = objs + dep_objs + res_objs
     newest = max((o.stat().st_mtime for o in all_objs), default=0)

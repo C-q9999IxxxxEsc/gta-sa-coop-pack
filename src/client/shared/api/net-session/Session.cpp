@@ -318,9 +318,11 @@ void Session::HandleService(uint8_t id, Reader& r) {
     }
 }
 
-namespace {
-
 using CoopModPacketCb = void(__cdecl*)(uint8_t fromPeerId, uint32_t modTag, const void* data, uint32_t len);
+// Optional in-process observer; the registered recipient keeps ownership of the callback.
+CoopModPacketCb modPacketObserver = nullptr;
+
+namespace {
 std::map<uint32_t, CoopModPacketCb> g_modPacketCbs;
 
 void HandleModDataPacket(uint8_t from, Reader& r) {
@@ -329,6 +331,7 @@ void HandleModDataPacket(uint8_t from, Reader& r) {
     if (!r.Ok()) return;
     auto it = g_modPacketCbs.find(modTag);
     if (it != g_modPacketCbs.end() && it->second) {
+        if (modPacketObserver) modPacketObserver(from, modTag, r.Cursor(), static_cast<uint32_t>(r.Remaining()));
         it->second(from, modTag, r.Cursor(), static_cast<uint32_t>(r.Remaining()));
     }
 }

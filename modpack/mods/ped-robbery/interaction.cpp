@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "game_sa.h"
+#include "../../../src/client/shared/api/AmbientPedApi.h"
 
 namespace pedrob {
 
@@ -238,6 +239,7 @@ using CoopRequestPedOwnershipFn = int(__cdecl*)(void*);
 
 CoopGetPedOwnershipFn g_coopGetOwnership = nullptr;
 CoopRequestPedOwnershipFn g_coopRequestOwnership = nullptr;
+const ambient::Api* g_ambient = nullptr;
 bool g_coopResolved = false;
 
 struct PendingCoopAction {
@@ -280,6 +282,7 @@ void EnsureCoopInterop() {
     if (!coop) return;
     g_coopGetOwnership = reinterpret_cast<CoopGetPedOwnershipFn>(GetProcAddress(coop, "CoopGetPedOwnership"));
     g_coopRequestOwnership = reinterpret_cast<CoopRequestPedOwnershipFn>(GetProcAddress(coop, "CoopRequestPedOwnership"));
+    g_ambient = ambient::Bind(reinterpret_cast<ambient::GetApi>(GetProcAddress(coop, "CoopGetAmbientPedApiV1")));
     g_coopResolved = true;
 }
 
@@ -2191,6 +2194,13 @@ void TickInteraction() {
     } else {
         g_hud.visible = false;
         g_hud.alpha = std::max(0.0f, g_hud.alpha - dtSec * 7.0f);
+    }
+
+    // Refresh only while we control the ped. The client expires these after 500 ms, including on mod unload.
+    if (g_ambient) {
+        for (auto& [handle, tp] : g_peds)
+            if (tp.decisionOverridden || tp.handsUp) g_ambient->exclude(handle);
+        if (g_ride.phase != RidePhase::None) g_ambient->exclude(g_ride.driverHandle);
     }
 
     // Update feedback toast fade.

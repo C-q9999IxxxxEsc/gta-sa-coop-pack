@@ -8,6 +8,7 @@
 //  * entering/leaving  - enter/leave car tasks (door and seat animations);
 //  * anything else     - the owner's current action animation (chat, phone, benches, fights, falls).
 #include "entities/ped/Peds.h"
+#include "entities/ped/PedTasks.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +29,8 @@ namespace coop {
 
 using namespace game;
 using game::script::Cmd;
+using pedtasks::FindTask;
+using pedtasks::TaskPending;
 
 Peds& Peds::Instance() {
     static Peds p;
@@ -93,7 +96,8 @@ void ReadState(Reader& r, PedSyncState& s) {
     s.weapon = r.U8();
     // eWeaponType ends with the parachute: past it the weapon info is garbage, unless a limit adjuster's table has a mod's
     // weapon there (#143)
-    if (!WeaponInTable(s.weapon)) s.weapon = 0;
+    bool knownWeapon = WeaponInTable(s.weapon);
+    if (!knownWeapon) s.weapon = 0;
     s.flags = r.U8();
     s.vehNetId = r.U16();
     s.seat = r.I8();
@@ -112,6 +116,7 @@ void ReadState(Reader& r, PedSyncState& s) {
     }
     s.walkGroup = r.U8();
     s.extra = r.U8();
+    if (!knownWeapon) s.extra &= ~PedSyncState::X_AMBIENT;  // zero is a visual fallback, not an observed class
 }
 
 // A walk set whose IFP is in memory (asked for when not): a walk of a block not loaded crashed in CPed::SetMoveAnim
@@ -155,12 +160,6 @@ bool IsPedDead(CPed* p) {
 }
 
 bool IsAlive(const NetPed& np) { return np.ped && IsPedValid(np.ped) && GetPedRef(np.ped) == np.handle; }
-
-// CTaskManager::FindActiveTaskByType: searches the active primary chain and the secondary tasks
-void* FindTask(CPed* ped, int type) {
-    void* intel = ped->Intelligence();
-    return intel ? CallMethod<0x681740, void*>((uint8_t*)intel + 4, type) : nullptr;
-}
 
 // a player getting in at the wheel of this vehicle here, ours or the other one's copy (its enter task's car at +0x0C):
 // the vehicle's own count (CVehicle::m_nNumGettingIn) starts only at the door
@@ -215,7 +214,6 @@ void* FindPlaying(CPed* ped, int block, uint32_t key) {
 // done with it. With all of them taken the game writes the new one in front of the array and crashes later. When
 // that happens, finished records are let go first; failing that, one record goes (a script may then see that ped's
 // task as over) and the log tells which commands hold them.
-constexpr uintptr_t kTaskRecords = 0xC0B1E8;  // 20 bytes each: opcode, event, task, ped, status
 using VacantSlotFn = int(__cdecl*)();
 VacantSlotFn g_origVacantSlot = nullptr;
 int __cdecl HookGetVacantSlot() {
@@ -228,28 +226,18 @@ int __cdecl HookGetVacantSlot() {
         loggedAt = NowMs();
         std::map<int, int> byOpcode;
         int mirrors = 0;
-        for (int k = 0; k < 128; ++k) {
-            uintptr_t r = kTaskRecords + (uintptr_t)k * 20;
-            ++byOpcode[Ref<int32_t>(r)];
-            if (CPed* p = Ref<CPed*>(r + 0x0C); p && Peds::Instance().Find(p) && Peds::Instance().Find(p)->owner != Net().MyId()) ++mirrors;
+        for (auto& r : pedtasks::records) {
+            ++byOpcode[r.opcode];
+            if (CPed* p = r.ped; p && Peds::Instance().Find(p) && Peds::Instance().Find(p)->owner != Net().MyId()) ++mirrors;
         }
         std::string s;
         for (auto& [op, n] : byOpcode) s += Format(" %04X:%d", op & 0xFFFF, n);
         LOGW("All 128 scripted task records are taken (%d by mirrored peds), by opcode:%s", mirrors, s.c_str());
     }
-    CallMethod<0x608350>((void*)kTaskRecords);  // CPedScriptedTaskRecordData::Flush
+    CallMethod<0x608350>(&pedtasks::records[0]);  // CPedScriptedTaskRecordData::Flush
     return 0;
 }
 
-// A task given by script that the ped has not taken up yet: its event waits (a ped this game does not process now,
-// out where its collision is not loaded). Another one would only take another record.
-bool TaskPending(CPed* ped) {
-    for (int k = 0; k < 128; ++k) {
-        uintptr_t r = kTaskRecords + (uintptr_t)k * 20;
-        if (Ref<CPed*>(r + 0x0C) == ped && Ref<void*>(r + 0x04)) return true;  // m_ped, m_event
-    }
-    return false;
-}
 // A mirror replays its owner's full-body action (a fight stance) with no task behind it, so the game's own move
 // animation (CPed::SetMoveAnim) blends its walk or idle over it whenever its move state changes: the stance faded
 // and started over after every punch. While such an action holds the mirror, its move animation stays as it is.
@@ -450,6 +438,16 @@ int Peds::HandleOf(uint16_t netId) {
     return it != m_byId.end() && IsAlive(it->second) ? it->second.handle : -1;
 }
 
+bool Peds::Ambient(CPed* ped) const {
+    int type = ped->PedType(), model = ped->ModelIndex();
+    if (ped->CreatedBy() != 1 || type < PED_TYPE_CIVMALE || type >= PED_TYPE_SPECIAL ||
+        (model >= kSpecialFirst && model <= kSpecialLast) || m_local.count(GetPedRef(ped)) ||
+        (ped->PedFlags3() & ((1u << 12) | (1u << 23) | (1u << 24))) ||  // attack wave, brain, waiting for brain
+        (ped->PedFlags2() & 8) || m_giveAway.count(ped)) return false;
+    void* group = Call<0x5F7E80, void*>(ped);
+    return !group || group != Call<0x5F7E80, void*>(FindPlayerPed(0));
+}
+
 PedSyncState Peds::Capture(NetPed& np) {
     CPed* ped = np.ped;
     uint64_t now = NowMs();
@@ -467,6 +465,7 @@ PedSyncState Peds::Capture(NetPed& np) {
               (ped->PedFlags() & (1u << 29) ? PedSyncState::F_NO_DRAG : 0);  // CPed::bDontDragMeOutCar
     s.walkGroup = (uint8_t)std::clamp(Field<int32_t>(ped, 0x4D4), 0, 0xFE);  // CPed::m_nAnimGroup
     s.extra = ped->PedFlags3() & (1u << 12) ? PedSyncState::X_WAVE : 0;  // CPed::bPartOfAttackWave
+    if (Ambient(ped)) s.extra |= PedSyncState::X_AMBIENT;
 
     // guns: shots show up as the clip emptying (the gun task fires on its own schedule), on foot and out of a car
     CWeapon& w = ped->ActiveWeapon();

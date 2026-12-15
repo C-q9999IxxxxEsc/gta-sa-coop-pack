@@ -2,7 +2,13 @@
 
 Record results for each release; this list is not a claim that gameplay was tested.
 
+List live single-host scenarios with `python tools/test.py --list`. Run one with `python tools/test.py fair-police/bike-response --game`. See [setup, evidence and the known-failing comparison](../docs/gameplay-testing-roadmap.md#run-the-live-regression-milestone-1) or [add a case](../docs/gameplay-test-architecture.md#adding-a-case).
+
+For the [warm edit loop](../docs/gameplay-testing-roadmap.md#fast-edit-and-rerun-loop), append `--keep-open` and use `python tools/test.py --rerun-last` after edits. Before release checks, run `python tools/test.py --close` and `python tools/build.py client` to close the test session and relink without the probe.
+
 ## Automated
+
+For a quick [GTA-free dispatch check](../docs/gameplay-testing-roadmap.md#offline-dispatch-and-replay), use `python tools/test.py --native` or `python tools/test.py --replay modpack/tests/bike-055.fpf`. The full suite below includes every standalone native test and the saved `.fpf` regressions on Windows with llvm-mingw.
 
 ```powershell
 python tools/fsd_check.py

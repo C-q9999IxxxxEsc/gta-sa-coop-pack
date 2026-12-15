@@ -2,6 +2,8 @@
 
 A multiplayer modpack for **classic GTA San Andreas (Windows)**, built on [SA:COOP](https://github.com/Karimov-Akbar/sa-coop).
 
+[Co-op architecture diagrams](docs/coop-architecture.md) · [Gameplay tests and NPC behavior](docs/gameplay-test-architecture.md)
+
 ## Requirements
 
 - A working Windows installation of **GTA San Andreas 1.0 US** (`gta_sa.exe`, `14,383,616` bytes, SHA-256 `a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26`).
@@ -30,6 +32,7 @@ See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and
 - **Modified SA:COOP 0.3.5** (protocol 67): menu mouse input and occupied-seat car-entry fixes, borderless window defaults with automatic monitor resolution.
 - **Core fixes & limits**: SilentPatch, Widescreen Fix and `DirectoryLimits.asi` (lightweight Clothes & Cutscene directory limit adjuster).
 - **Gameplay mods**: `PedRobbery.asi` (aim at pedestrians for `[R]` Rob/Threaten, `[Y]` Greet, `[N]` Antagonize, `[X]` Defuse) and `Pigeons.asi` (feed city pigeons, befriend allies, or provoke a hostile flock).
+- **Fair Police** (optional, off by default): enable it in the launcher on both PCs for nearby officers to respond to NPC attacks in free roam. No CLEO required.
 
 ## Building from Source
 

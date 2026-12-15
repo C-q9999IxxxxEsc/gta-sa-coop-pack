@@ -79,8 +79,15 @@ dive-bomb attackers, obey target commands when you aim and press **K**, cycle
 or press **L** (or shoot/harm a pigeon) to provoke an angry dive-bombing flock.
 Customize flock size, damage, and keybinds in `instance/scripts/Pigeons.ini`.
 
+**Fair Police** is off by default. Enable it on both PCs in the launcher. In free roam,
+when an NPC hurts a player or civilian, nearby officers can respond on foot,
+from patrol cars or from bikes. Drivers stop and get out, riders dismount, and
+passengers can respond when stopped. Officers resume patrol on foot afterward.
+Wanted players and existing pursuits take priority. Remove the old Fair Police CLEO
+script from any local mods before enabling the native version.
+
 Existing `coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
-`scripts/PedRobbery.ini`, and `scripts/Pigeons.ini` inside `instance/` are
+`scripts/FairPolice.ini`, `scripts/PedRobbery.ini`, and `scripts/Pigeons.ini` inside `instance/` are
 preserved automatically across mod toggles and rebuilds.
 
 ## CLI usage (optional)
@@ -122,4 +129,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Instance.ps1 -Reset
 - Shopping loader: `%TEMP%\ShoppingDatCompatibility.log`.
 - Ped robbery mod: `%TEMP%\PedRobbery.log`.
 - Pigeon flock mod: `%TEMP%\Pigeons.log`.
+- Fair Police: set `Debug=1` in `instance/scripts/FairPolice.ini` to log decisions in `instance/scripts/FairPolice.log`.
 - Server progress may live in `%LOCALAPPDATA%\SA-COOP\server-data`.

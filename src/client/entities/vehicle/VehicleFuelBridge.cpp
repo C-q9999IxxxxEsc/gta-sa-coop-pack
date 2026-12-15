@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 #include "entities/mission/Mission.h"
 #include "entities/player/Players.h"
@@ -335,34 +336,111 @@ void __cdecl SetRadarCallback(void(__cdecl* cb)()) {
     g_fuel.radarCb = cb;
 }
 
+constexpr uintptr_t kBlipSprites = 0xBAA250;  // CRadar::RadarBlipSprites[64]
+constexpr uint16_t kTempBlipSlot = 41;        // RADAR_SPRITE_WAYPOINT (restored immediately after call)
+
+std::map<uint32_t, void*> g_pumpIcons;
+
+// Builds a crisp 32x32 GTA-SA-style gas pump radar icon (BGRA 8888 RwTexture*) in memory — no .txd required.
+void* GetPumpRadarTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t kind) {
+    uint32_t key = (static_cast<uint32_t>(kind) << 24) | (static_cast<uint32_t>(r) << 16) |
+                   (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+    if (auto it = g_pumpIcons.find(key); it != g_pumpIcons.end()) return it->second;
+    if (g_pumpIcons.size() >= 16) {
+        for (auto& [k, tex] : g_pumpIcons) {
+            if (tex) Call<0x7F3820>(tex);  // RwTextureDestroy
+        }
+        g_pumpIcons.clear();
+    }
+
+    // 16x16 pixel art template upscaled 2x -> 32x32 with crisp black outline matching GTA SA map icons:
+    // '.' transparent, 'K' black outline, 'F' fill color, 'W' white meter screen, 'H' highlight/ring.
+    static constexpr const char* kPumpArt[16] = {
+        "................",
+        "..KKKKKKKKKK....",
+        ".KFFFFFFFFFFK...",
+        ".KFWWWWWWWWFK...",
+        ".KFWWWWWWWWFK...",
+        ".KFWWWWWWWWFKK..",
+        ".KFFFFFFFFFFKFK.",
+        ".KFFFFFFFFFFK.FK",
+        ".KFFFFFFFFFFK.FK",
+        ".KFFFFFFFFFFK.FK",
+        ".KFFFFFFFFFFK.FK",
+        ".KFFFFFFFFFFKFK.",
+        ".KFFFFFFFFFFKK..",
+        "KFFFFFFFFFFFFK..",
+        "KKKKKKKKKKKKKK..",
+        "................",
+    };
+
+    constexpr int W = 32, H = 32;
+    void* raster = Call<0x7FB230, void*>(W, H, 32, 0x0504);  // RwRasterCreate (TEXTURE | FORMAT8888)
+    if (!raster) return nullptr;
+    auto* pixels = Call<0x7FB2D0, uint8_t*>(raster, static_cast<uint8_t>(0), 1);  // RwRasterLock(WRITE)
+    if (!pixels) {
+        Call<0x7FB020>(raster);  // RwRasterDestroy
+        return nullptr;
+    }
+    int stride = Field<int32_t>(raster, 0x18);
+    for (int y = 0; y < H; ++y) {
+        const char* row = kPumpArt[y / 2];
+        for (int x = 0; x < W; ++x) {
+            char ch = row[x / 2];
+            uint8_t* px = pixels + y * stride + x * 4;  // BGRA
+            if (ch == 'K') {
+                px[0] = 12; px[1] = 12; px[2] = 14; px[3] = 255;
+            } else if (ch == 'F') {
+                px[0] = b; px[1] = g; px[2] = r; px[3] = 255;
+            } else if (ch == 'W') {
+                px[0] = 245; px[1] = 245; px[2] = 245; px[3] = 255;
+            } else {
+                // Subtle bright border glow for low-fuel nearby beacon (BLIP_NEARBY).
+                bool nearRing = false;
+                if (kind == BLIP_NEARBY) {
+                    float dx = (x + 0.5f) - 16.0f, dy = (y + 0.5f) - 16.0f;
+                    float dist = std::sqrt(dx * dx + dy * dy);
+                    nearRing = (dist >= 13.8f && dist <= 15.8f);
+                }
+                if (nearRing) {
+                    px[0] = 40; px[1] = 225; px[2] = 255; px[3] = 245;
+                } else {
+                    px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 0;
+                }
+            }
+        }
+    }
+    Call<0x7FAEC0>(raster);  // RwRasterUnlock
+    void* tex = Call<0x7F37C0, void*>(raster);  // RwTextureCreate
+    if (!tex) {
+        Call<0x7FB020>(raster);
+        return nullptr;
+    }
+    // Linear filter, clamp addressing (no mipmaps).
+    Field<uint32_t>(tex, 0x50) = 0x00001102u;
+    g_pumpIcons[key] = tex;
+    return tex;
+}
+
 void __cdecl DrawRadarBlip(float worldX, float worldY, uint8_t r, uint8_t g, uint8_t b, uint8_t a,
                            uint8_t shortRange, uint8_t kind) {
     CVector2D world{worldX, worldY};
     CVector2D radar{}, screen{};
     Call<0x583530>(&radar, &world);  // CRadar::TransformRealWorldPointToRadarSpace
     float dist = Call<0x5832F0, float>(&radar);  // CRadar::LimitRadarPoint
-    bool drawingMap = Ref<uint8_t>(addr::MenuManager + 0x5C) != 0;
+    bool drawingMap = Ref<uint8_t>(addr::MenuManager + 0x59) != 0;  // m_bDrawingMap
     if (shortRange && !drawingMap && dist > 1.0f) return;
     Call<0x583480>(&screen, &radar);  // CRadar::TransformRadarPointToScreenSpace
 
-    float sh = static_cast<float>(ScreenHeight());
-    float half = std::clamp(sh / 180.0f, 3.0f, 8.0f);
-    if (kind == BLIP_NEARBY) half *= 1.25f;
-
-    // Dark outline square + colored gas-station square + crisp inner highlight dot.
-    struct Rect { float left, bottom, right, top; };
-    Rect outer{screen.x - half - 1.5f, screen.y + half + 1.5f, screen.x + half + 1.5f, screen.y - half - 1.5f};
-    CRGBA border{10, 10, 12, a};
-    Call<0x727B60>(&outer, &border);  // CSprite2d::DrawRect
-
-    Rect inner{screen.x - half, screen.y + half, screen.x + half, screen.y - half};
-    CRGBA fill{r, g, b, a};
-    Call<0x727B60>(&inner, &fill);
-
-    float dot = std::max(1.5f, half * 0.35f);
-    Rect core{screen.x - dot, screen.y + dot, screen.x + dot, screen.y - dot};
-    CRGBA hi{255, 255, 255, static_cast<uint8_t>(std::min<int>(255, static_cast<int>(a) * 4 / 5))};
-    Call<0x727B60>(&core, &hi);
+    // CRadar::DrawRadarSprite (0x585FF0) handles m_bDrawingMap 640x448 -> screen scaling,
+    // pause-map viewport clipping, and Widescreen Fix radar sprite sizing automatically.
+    void* icon = GetPumpRadarTexture(r, g, b, kind);
+    if (!icon) return;
+    void*& sprite = Ref<void*>(kBlipSprites + kTempBlipSlot * 4);
+    void* prev = sprite;
+    sprite = icon;
+    Call<0x585FF0>(kTempBlipSlot, screen.x, screen.y, a);
+    sprite = prev;
 }
 
 void __cdecl NoopReportState(int32_t, uint16_t, int32_t, uint8_t, uint8_t, uint8_t) {}

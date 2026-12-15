@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "gasoline",
+  "name": "Gasoline Mod",
+  "description": "Co-op vehicle fuel consumption, engine stalling, gas stations, marine/airport refueling, portable fuel canisters, and radar blips. Owner-simulated and synced across peers.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": false,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "gasoline",
+    "kind": "dll",
+    "out": "Gasoline.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:modpack/hot-reload", "repo:src/client/shared/api"],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32", "-lwinmm"],
+    "hotReload": true
+  },
+  "install": [
+    {"from": "build:Gasoline.asi", "to": "scripts/Gasoline.asi"}
+  ],
+  "configs": [
+    {"from": "Gasoline.ini", "to": "scripts/Gasoline.ini", "preserveExisting": true}
+  ]
+}

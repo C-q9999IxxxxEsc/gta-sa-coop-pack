@@ -25,6 +25,7 @@ void Fixtures::Begin(uint32_t generation) {
     player = GetPedRef(me);
     oldPos = me->GetPosition();
     oldArea = me->AreaCode();
+    if (auto* info = PlayerInfo(0)) oldMoney = info->money;
 }
 
 void Fixtures::Teleport(CVector to, int area) {
@@ -100,6 +101,13 @@ bool Fixtures::Restore(const ambient::Frame& frame) {
         CarDensity() = oldCars;
     }
     if (player < 0 || !frame.ready) return false;
+    auto* me = FindPlayerPed(0);
+    if (!me || GetPed(player) != me) return false;
+    if (me->InVehicle()) {
+        CVector p = me->GetPosition();
+        Cmd(OP_WARP_CHAR_FROM_CAR_TO_COORD).I(player).F(p.x).F(p.y).F(p.z + 1.5f).Run();
+    }
+    if (auto* info = PlayerInfo(0)) info->money = oldMoney;
     bool clean = true;
     for (int h : peds) {
         if (GetPed(h)) Cmd(OP_DELETE_CHAR).I(h).Run();
@@ -110,8 +118,7 @@ bool Fixtures::Restore(const ambient::Frame& frame) {
         clean &= !GetVehicle(h);
     }
     if (!moved) return clean;
-    auto* me = FindPlayerPed(0);
-    if (!me || GetPed(player) != me || me->InVehicle()) return false;
+    if (me->InVehicle()) return false;
     Teleport(oldPos, oldArea);
     return clean && me->AreaCode() == oldArea && (me->GetPosition() - oldPos).Length() < 1.f;
 }

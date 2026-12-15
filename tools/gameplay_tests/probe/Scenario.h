@@ -25,6 +25,7 @@ protected:
     Fixtures fixture;
     ambient::Frame frame{};
     virtual void Plan() = 0;
+    virtual bool AllowInVehicle() const { return false; }
     virtual void Observe() {}  // once per frame, before testing the active condition
     virtual void Reset() {}
     virtual void Details(std::ostream& out) const {}

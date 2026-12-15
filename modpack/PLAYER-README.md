@@ -86,9 +86,19 @@ passengers can respond when stopped. Officers resume patrol on foot afterward.
 Wanted players and existing pursuits take priority. Remove the old Fair Police CLEO
 script from any local mods before enabling the native version.
 
+**Gasoline Mod** is off by default. Enable it on both PCs in the launcher for co-op
+vehicle fuel consumption, engine stalling when empty, ground/marine/airport refueling,
+and portable fuel canisters (**E** on foot near a gas pump to buy a canister for `$150`,
+hold **E** for 2 seconds while stopped in or beside a vehicle to refill). Discovered
+gas stations appear on the pause map with hover pop-ups and bottom-right labels, and
+nearby stations show on the radar. Remove the old CLEO Gasoline Mod scripts before
+enabling the native version. Customize burn rates, prices, HUD style, and keys in
+`instance/scripts/Gasoline.ini`.
+
 Existing `coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
-`scripts/FairPolice.ini`, `scripts/PedRobbery.ini`, and `scripts/Pigeons.ini` inside `instance/` are
-preserved automatically across mod toggles and rebuilds.
+`scripts/FairPolice.ini`, `scripts/Gasoline.ini`, `scripts/PedRobbery.ini`, and
+`scripts/Pigeons.ini` inside `instance/` are preserved automatically across mod toggles
+and rebuilds.
 
 ## CLI usage (optional)
 
@@ -130,4 +140,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Instance.ps1 -Reset
 - Ped robbery mod: `%TEMP%\PedRobbery.log`.
 - Pigeon flock mod: `%TEMP%\Pigeons.log`.
 - Fair Police: set `Debug=1` in `instance/scripts/FairPolice.ini` to log decisions in `instance/scripts/FairPolice.log`.
+- Gasoline Mod: `instance/scripts/Gasoline.log` (set `Debug=1` in `instance/scripts/Gasoline.ini` for verbose logging).
 - Server progress may live in `%LOCALAPPDATA%\SA-COOP\server-data`.

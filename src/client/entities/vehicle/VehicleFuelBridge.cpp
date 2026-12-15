@@ -539,7 +539,7 @@ void __cdecl DrawRadarBlip(float worldX, float worldY, uint8_t r, uint8_t g, uin
         float sh = static_cast<float>(ScreenHeight());
         float px = screen.x * (sw / 640.0f);
         float py = screen.y * (sh / 448.0f);
-        Call<0x583360>(&px, &py);  // CRadar::LimitToMap
+        Call<0x583350>(&px, &py);  // CRadar::LimitToMap (verified at 0x58602E)
         float mx = 0.0f, my = 0.0f;
         float hoverR = std::clamp((sh / 448.0f) * 10.5f, 12.0f, 30.0f);
         if (ReadMapCursorPixels(sw, sh, mx, my) && std::hypot(mx - px, my - py) <= hoverR) {

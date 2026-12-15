@@ -11,18 +11,40 @@ ColorRGBA ComputeFuelBarColor(const Config& cfg, int32_t fuelVal) {
     uint8_t alpha = static_cast<uint8_t>(std::clamp(cfg.lineAlpha, 0, 255));
     if (cfg.lineStaticColor) {
         switch (cfg.lineColor) {
-            case 1: return {255, 0, 0, alpha};
+            case 1: return {220, 50, 40, alpha};
             case 2: return {0, 255, 0, alpha};
-            case 3: return {0, 0, 255, alpha};
-            case 4: return {255, 255, 0, alpha};
-            case 5: return {255, 255, 255, alpha};
-            case 6: return {0, 0, 0, alpha};
-            default: return {255, 255, 255, alpha};
+            case 3: return {55, 135, 235, alpha};
+            case 4: return {240, 200, 45, alpha};
+            case 5: return {240, 240, 240, alpha};
+            case 6: return {25, 25, 28, alpha};
+            default: return {240, 240, 240, alpha};
         }
     }
-    int g = std::clamp(fuelVal / 4, 15, 255);
-    int r = 255 - g;
-    return {static_cast<uint8_t>(r), static_cast<uint8_t>(g), 0, alpha};
+    // Tasteful GTA SA dashboard gradient: crimson reserve (<25%) -> amber (50%) -> sleek emerald (100%).
+    float t = std::clamp(static_cast<float>(fuelVal) / 1000.0f, 0.0f, 1.0f);
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    if (t < 0.25f) {
+        float u = t / 0.25f;
+        r = 215.0f + 15.0f * u;
+        g = 42.0f + 58.0f * u;
+        b = 34.0f + 6.0f * u;
+    } else if (t < 0.55f) {
+        float u = (t - 0.25f) / 0.30f;
+        r = 230.0f - 8.0f * u;
+        g = 100.0f + 95.0f * u;
+        b = 40.0f + 12.0f * u;
+    } else {
+        float u = (t - 0.55f) / 0.45f;
+        r = 222.0f - 152.0f * u;
+        g = 195.0f + 10.0f * u;
+        b = 52.0f + 36.0f * u;
+    }
+    return {
+        static_cast<uint8_t>(std::clamp(std::lround(r), 0L, 255L)),
+        static_cast<uint8_t>(std::clamp(std::lround(g), 0L, 255L)),
+        static_cast<uint8_t>(std::clamp(std::lround(b), 0L, 255L)),
+        alpha,
+    };
 }
 
 #ifndef GASOLINE_UNIT_TEST
@@ -37,6 +59,10 @@ struct CRGBA {
     uint8_t r, g, b, a;
 };
 
+struct CSprite2d {
+    void* texture = nullptr;
+};
+
 template <typename T>
 inline T& Ref(uintptr_t addr) {
     return *reinterpret_cast<T*>(addr);
@@ -47,14 +73,157 @@ inline R Call(Args... args) {
     return reinterpret_cast<R(__cdecl*)(Args...)>(A)(args...);
 }
 
+template <uintptr_t A, typename R = void, typename C, typename... Args>
+inline R CallMethod(C* self, Args... args) {
+    return reinterpret_cast<R(__thiscall*)(C*, Args...)>(A)(self, args...);
+}
+
 constexpr uintptr_t kFontStatics = 0xC71A60;
 constexpr size_t kFontStaticsSize = 0x70;
 constexpr float kCellAspect = 0.54f;
+
+// 16x16 white-with-black-outline pixel templates upscaled to 32x32 RwTexture* (tinted via CRGBA).
+// '.' transparent, 'K' black outline, 'W' bright tintable white, 'S' soft gray shading.
+static constexpr const char* kPumpArt[16] = {
+    "................",
+    "..KKKKKKKKKK....",
+    ".KWWWWWWWWWWK...",
+    ".KWKKKKKKKKWK...",
+    ".KWKSSSSSSKWK...",
+    ".KWKSSSSSSKWKK..",
+    ".KWKKKKKKKKWK.K.",
+    ".KWWWWWWWWWWK.WK",
+    ".KWWWWWWWWWWK.WK",
+    ".KWWWWWWWWWWK.WK",
+    ".KWWWWWWWWWWK.WK",
+    ".KWWWWWWWWWWKKW.",
+    ".KWWWWWWWWWWKK..",
+    "KWWWWWWWWWWWWK..",
+    "KKKKKKKKKKKKKK..",
+    "................",
+};
+
+static constexpr const char* kBatteryArt[16] = {
+    "................",
+    "................",
+    "...KKK....KKK...",
+    "..KWWWK..KWWWK..",
+    ".KKKKKKKKKKKKKK.",
+    ".KWWWWWWWWWWWWK.",
+    ".KWSSSSSSSSSSWK.",
+    ".KWSKKKSSSKKKWK.",
+    ".KWSSKSSSSSKKWK.",
+    ".KWSKKKSSSKKKWK.",
+    ".KWSSSSSSSSSSWK.",
+    ".KWWWWWWWWWWWWK.",
+    ".KKKKKKKKKKKKKK.",
+    "................",
+    "................",
+    "................",
+};
+
+static constexpr const char* kArrowUpArt[16] = {
+    "................",
+    ".......KK.......",
+    "......KWWK......",
+    ".....KWWWWK.....",
+    "....KWWWWWWK....",
+    "...KWWWWWWWWK...",
+    "..KWWWWWWWWWWK..",
+    "..KKKKWWWWKKKK..",
+    ".....KWWWWK.....",
+    ".....KWWWWK.....",
+    ".....KWWWWK.....",
+    ".....KWWWWK.....",
+    ".....KWWWWK.....",
+    ".....KKKKKK.....",
+    "................",
+    "................",
+};
+
+static constexpr const char* kCanisterArt[16] = {
+    "................",
+    "........KKKKK...",
+    "....KKKKWKKKWK..",
+    "...KWWWWWKKKWK..",
+    "..KWWWWWWWWWWK..",
+    "..KWWWWWWWWWWK..",
+    "..KWWKWWWWKWWK..",
+    "..KWWWKWWKWWWK..",
+    "..KWWWWKKWWWWK..",
+    "..KWWWKWWKWWWK..",
+    "..KWWKWWWWKWWK..",
+    "..KWWWWWWWWWWK..",
+    "..KWWWWWWWWWWK..",
+    "..KKKKKKKKKKKK..",
+    "................",
+    "................",
+};
+
+struct HudIcons {
+    void* pump = nullptr;
+    void* battery = nullptr;
+    void* arrowUp = nullptr;
+    void* canister = nullptr;
+    bool attempted = false;
+} g_icons;
+
+void* BuildIconTexture(const char* const art[16]) {
+    constexpr int W = 32, H = 32;
+    void* raster = Call<0x7FB230, void*>(W, H, 32, 0x0504);  // RwRasterCreate (TEXTURE | FORMAT8888)
+    if (!raster) return nullptr;
+    auto* pixels = Call<0x7FB2D0, uint8_t*>(raster, static_cast<uint8_t>(0), 1);  // RwRasterLock(WRITE)
+    if (!pixels) {
+        Call<0x7FB020>(raster);
+        return nullptr;
+    }
+    int stride = *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(raster) + 0x18);
+    for (int y = 0; y < H; ++y) {
+        const char* row = art[y / 2];
+        for (int x = 0; x < W; ++x) {
+            char ch = row[x / 2];
+            uint8_t* px = pixels + y * stride + x * 4;  // BGRA
+            if (ch == 'K') {
+                px[0] = 10; px[1] = 10; px[2] = 12; px[3] = 240;
+            } else if (ch == 'W') {
+                px[0] = 255; px[1] = 255; px[2] = 255; px[3] = 255;
+            } else if (ch == 'S') {
+                px[0] = 55; px[1] = 58; px[2] = 62; px[3] = 220;
+            } else {
+                px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 0;
+            }
+        }
+    }
+    Call<0x7FAEC0>(raster);  // RwRasterUnlock
+    void* tex = Call<0x7F37C0, void*>(raster);  // RwTextureCreate
+    if (!tex) {
+        Call<0x7FB020>(raster);
+        return nullptr;
+    }
+    *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(tex) + 0x50) = 0x00001102u;  // linear, clamp
+    return tex;
+}
+
+void EnsureIcons() {
+    if (g_icons.attempted) return;
+    g_icons.attempted = true;
+    g_icons.pump = BuildIconTexture(kPumpArt);
+    g_icons.battery = BuildIconTexture(kBatteryArt);
+    g_icons.arrowUp = BuildIconTexture(kArrowUpArt);
+    g_icons.canister = BuildIconTexture(kCanisterArt);
+}
 
 void DrawBox(float x, float y, float w, float h, CRGBA col) {
     if (col.a == 0 || w <= 0.0f || h <= 0.0f) return;
     CRect rect{x, y + h, x + w, y};
     Call<0x727B60>(&rect, &col);  // CSprite2d::DrawRect
+}
+
+void DrawIcon(void* tex, float x, float y, float w, float h, CRGBA col) {
+    if (!tex || col.a == 0 || w <= 0.0f || h <= 0.0f) return;
+    CSprite2d sprite{tex};
+    CRect rect{x, y + h, x + w, y};
+    CallMethod<0x728350>(&sprite, &rect, &col);  // CSprite2d::Draw(const CRect&, const CRGBA&)
 }
 
 void SetupFont(short style, float pixelHeight, CRGBA color, short outline, uint8_t dropAlpha) {
@@ -84,7 +253,7 @@ void PrintText(float x, float y, short style, float pixelHeight, const std::stri
                CRGBA color, short outline = 1) {
     if (text.empty() || color.a == 0) return;
     std::string buf = text;
-    uint8_t dropA = outline > 0 ? static_cast<uint8_t>((static_cast<int>(color.a) * 200) / 255) : 0;
+    uint8_t dropA = outline > 0 ? static_cast<uint8_t>((static_cast<int>(color.a) * 210) / 255) : 0;
     SetupFont(style, pixelHeight, color, outline, dropA);
     Call<0x71A700>(x, y, buf.data());  // CFont::PrintString
     Call<0x71A210>();                  // CFont::DrawFonts
@@ -100,6 +269,20 @@ CRGBA RgbToRgba(uint32_t rgb, uint8_t a) {
 }
 
 }  // namespace
+
+void ShutdownHud() {
+    auto destroy = [](void*& tex) {
+        if (tex) {
+            Call<0x7F3820>(tex);  // RwTextureDestroy
+            tex = nullptr;
+        }
+    };
+    destroy(g_icons.pump);
+    destroy(g_icons.battery);
+    destroy(g_icons.arrowUp);
+    destroy(g_icons.canister);
+    g_icons.attempted = false;
+}
 
 void RenderHud(const Config& cfg, const HudState& hud, const fuel::Api* api) {
     if (!cfg.enabled) return;
@@ -119,9 +302,12 @@ void RenderHud(const Config& cfg, const HudState& hud, const fuel::Api* api) {
     const bool drawMarkers = !hud.markers3D.empty() && api && api->worldToScreen;
     if (!drawGauge && !drawPrompt && !drawToast && !drawMarkers) return;
 
+    EnsureIcons();
+
     uint8_t savedFont[kFontStaticsSize];
     std::memcpy(savedFont, reinterpret_cast<void*>(kFontStatics), sizeof(savedFont));
 
+    // Uniform vertical-referenced scale keeps icons square and bars sleek on 16:9 widescreen.
     const float sxScale = sw / 640.0f;
     const float syScale = sh / 448.0f;
     const float uiScale = std::clamp(sh / 1080.0f, 0.58f, 2.2f);
@@ -133,113 +319,165 @@ void RenderHud(const Config& cfg, const HudState& hud, const fuel::Api* api) {
             if (!api->worldToScreen(m.pos, &sx, &sy, &depth) || depth <= 0.5f) continue;
             float maxDist = (m.kind == fuel::BLIP_AIR) ? 200.0f : 100.0f;
             float t = std::clamp(1.0f - (m.distance / maxDist), 0.0f, 1.0f);
-            uint8_t alpha = static_cast<uint8_t>(std::clamp(static_cast<int>(t * 210.0f), 30, 210));
-            float boxH = 20.0f * uiScale;
-            const std::string tag = (m.kind == fuel::BLIP_AIR) ? "AIR FUEL" : "DOCK FUEL";
-            float tw = MeasureText(2, 14.0f * uiScale, tag);
-            float boxW = tw + 14.0f * uiScale;
-            CRGBA accent = (m.kind == fuel::BLIP_AIR) ? CRGBA{255, 210, 60, alpha} : CRGBA{60, 185, 255, alpha};
-            DrawBox(sx - boxW * 0.5f, sy - boxH * 0.5f, boxW, boxH, CRGBA{12, 14, 18, static_cast<uint8_t>(alpha * 3 / 4)});
-            DrawBox(sx - boxW * 0.5f, sy + boxH * 0.5f - 2.0f * uiScale, boxW, 2.0f * uiScale, accent);
-            PrintText(sx - tw * 0.5f, sy - 7.5f * uiScale, 2, 14.0f * uiScale, tag, accent, 1);
+            uint8_t alpha = static_cast<uint8_t>(std::clamp(static_cast<int>(t * 215.0f), 35, 215));
+            float iconSz = 24.0f * uiScale;
+            CRGBA accent = (m.kind == fuel::BLIP_AIR) ? CRGBA{255, 210, 60, alpha} : CRGBA{75, 195, 255, alpha};
+            DrawIcon(g_icons.pump, sx - iconSz * 0.5f, sy - iconSz * 0.5f, iconSz, iconSz, accent);
         }
     }
 
-    // 2. Main fuel gauge (horizontal or vertical, classic filled bar or pointer mode).
+    // 2. Main fuel gauge — sleek GTA SA dashboard bar with real gas-pump icon and E / | | | / F markings.
     if (drawGauge) {
         ColorRGBA bar = ComputeFuelBarColor(cfg, hud.fuel);
         uint8_t frameA = static_cast<uint8_t>(std::clamp(cfg.lineFrameAlpha, 0, 255));
+        const bool vertical = (cfg.mode == 2);
+
+        // Anchor using INI virtual position; size proportionally to syScale so 16:9 never stretches the gauge.
         float cx = cfg.linePosX * sxScale;
         float cy = cfg.linePosY * syScale;
-        const bool vertical = (cfg.mode == 2);
-        float bw = (vertical ? cfg.lineSizeY : cfg.lineSizeX) * sxScale;
-        float bh = (vertical ? cfg.lineSizeX : cfg.lineSizeY) * syScale;
+        // Original GSMOD 'line' texture has ~42% opaque bar thickness inside lineSizeY; match GTA SA health bar height.
+        float longPx = cfg.lineSizeX * syScale * 0.98f;
+        float thickPx = std::clamp(cfg.lineSizeY * syScale * 0.34f, 6.0f * uiScale, 18.0f * uiScale);
+        float bw = vertical ? thickPx : longPx;
+        float bh = vertical ? longPx : thickPx;
         float bx = cx - bw * 0.5f;
         float by = cy - bh * 0.5f;
-        float border = std::max(1.5f, 2.0f * uiScale);
+        float border = std::max(2.0f, 2.5f * uiScale);
 
-        // Outer frame + dark trough background.
+        // Outer crisp GTA black border + dark dashboard trough.
         DrawBox(bx - border, by - border, bw + border * 2.0f, bh + border * 2.0f, CRGBA{0, 0, 0, frameA});
-        DrawBox(bx, by, bw, bh, CRGBA{32, 34, 38, static_cast<uint8_t>(std::min<int>(210, frameA))});
+        DrawBox(bx, by, bw, bh, CRGBA{22, 24, 28, static_cast<uint8_t>(std::min<int>(220, frameA))});
+
+        // Subtle red reserve zone (bottom 25%) visible inside the empty trough.
+        if (vertical) {
+            float resH = bh * 0.25f;
+            DrawBox(bx, by + bh - resH, bw, resH, CRGBA{110, 24, 20, 115});
+        } else {
+            float resW = bw * 0.25f;
+            DrawBox(bx, by, resW, bh, CRGBA{110, 24, 20, 115});
+        }
 
         if (cfg.classicStyle) {
             if (vertical) {
                 float fillH = bh * hud.fraction;
-                DrawBox(bx, by + (bh - fillH), bw, fillH, CRGBA{bar.r, bar.g, bar.b, bar.a});
+                float fy = by + (bh - fillH);
+                DrawBox(bx, fy, bw, fillH, CRGBA{bar.r, bar.g, bar.b, bar.a});
+                // Subtle left sheen strip.
+                DrawBox(bx, fy, std::max(1.5f, bw * 0.22f), fillH,
+                        CRGBA{255, 255, 255, static_cast<uint8_t>(bar.a / 5)});
             } else {
                 float fillW = bw * hud.fraction;
                 DrawBox(bx, by, fillW, bh, CRGBA{bar.r, bar.g, bar.b, bar.a});
+                // Subtle top sheen + bottom shade (gives a crisp metallic GTA HUD bar look).
+                DrawBox(bx, by, fillW, std::max(1.5f, bh * 0.28f),
+                        CRGBA{255, 255, 255, static_cast<uint8_t>(bar.a / 5)});
+                DrawBox(bx, by + bh - std::max(1.5f, bh * 0.24f), fillW, std::max(1.5f, bh * 0.24f),
+                        CRGBA{0, 0, 0, static_cast<uint8_t>(bar.a / 4)});
             }
         } else {
-            // Arrow/pointer gauge style.
-            DrawBox(bx, by, bw, bh, CRGBA{bar.r, bar.g, bar.b, static_cast<uint8_t>(bar.a * 2 / 3)});
+            // Pointer / needle gauge style.
+            DrawBox(bx, by, bw, bh, CRGBA{bar.r, bar.g, bar.b, static_cast<uint8_t>(bar.a * 3 / 5)});
             uint8_t arrA = static_cast<uint8_t>(std::clamp(cfg.arrowAlpha, 0, 255));
-            float ptrThickness = std::max(2.5f, 3.5f * uiScale);
+            float needle = std::max(2.5f, 3.0f * uiScale);
             if (vertical) {
                 float py = by + bh * (1.0f - hud.fraction);
-                DrawBox(bx - 2.0f, py - ptrThickness * 0.5f, bw + 4.0f, ptrThickness, CRGBA{15, 15, 18, arrA});
+                DrawBox(bx - 2.5f, py - needle * 0.5f, bw + 5.0f, needle, CRGBA{245, 245, 245, arrA});
             } else {
                 float px = bx + bw * hud.fraction;
-                DrawBox(px - ptrThickness * 0.5f, by - 2.0f, ptrThickness, bh + 4.0f, CRGBA{15, 15, 18, arrA});
+                DrawBox(px - needle * 0.5f, by - 2.5f, needle, bh + 5.0f, CRGBA{245, 245, 245, arrA});
             }
         }
 
-        // Low-fuel threshold tick mark at 25%.
-        if (vertical) {
-            float ty = by + bh * 0.75f;
-            DrawBox(bx, ty, bw, std::max(1.0f, uiScale), CRGBA{0, 0, 0, 140});
-        } else {
-            float tx = bx + bw * 0.25f;
-            DrawBox(tx, by, std::max(1.0f, uiScale), bh, CRGBA{0, 0, 0, 140});
+        // Clean dashboard quarter-tank notch ticks (25%, 50%, 75%).
+        float tickThick = std::max(1.0f, 1.4f * uiScale);
+        for (int q = 1; q <= 3; ++q) {
+            float frac = 0.25f * static_cast<float>(q);
+            float notchScale = (q == 2) ? 0.55f : 0.38f;
+            if (vertical) {
+                float ty = by + bh * (1.0f - frac);
+                float tw = bw * notchScale;
+                DrawBox(bx + bw - tw, ty - tickThick * 0.5f, tw, tickThick, CRGBA{0, 0, 0, 175});
+            } else {
+                float tx = bx + bw * frac;
+                float th = bh * notchScale;
+                DrawBox(tx - tickThick * 0.5f, by + bh - th, tickThick, th, CRGBA{0, 0, 0, 175});
+            }
         }
 
         if (cfg.showIcon) {
-            float labelH = std::max(11.0f, cfg.iconSize * syScale * 1.15f);
-            float iy = (cfg.iconPosition == 2) ? (by + bh + 3.0f * uiScale) : (by - labelH - 3.0f * uiScale);
-            float ix = (cfg.iconPosition == 3) ? (bx - labelH * 1.4f) : bx;
+            float iconPx = std::clamp(cfg.iconSize * syScale * 0.92f, 14.0f * uiScale, 28.0f * uiScale);
+            float markH = std::clamp(13.0f * uiScale, 10.0f, 22.0f);
+            void* mainIcon = hud.isElectric ? g_icons.battery : g_icons.pump;
 
-            // Left badge: FUEL / BAT (blinks red when < 25%).
-            CRGBA iconCol{215, 215, 215, 185};
-            if (hud.lowFuel) {
-                iconCol = hud.lowFuelBlinkOn ? CRGBA{255, 55, 35, 255} : CRGBA{200, 200, 200, 100};
+            // Pump/battery icon color: clean light silver normally, pulsing amber-red on low fuel, green when refueling.
+            CRGBA iconCol{230, 232, 235, 235};
+            if (hud.refueling) {
+                iconCol = hud.refuelBlinkOn ? CRGBA{100, 235, 130, 255} : CRGBA{210, 235, 215, 200};
+            } else if (hud.lowFuel) {
+                iconCol = hud.lowFuelBlinkOn ? CRGBA{245, 68, 45, 255} : CRGBA{195, 195, 195, 110};
             }
-            std::string badge = hud.isElectric ? "BAT" : "FUEL";
-            PrintText(ix, iy, 2, labelH, badge, iconCol, 1);
 
-            // Right badge: F (full indicator, blinks when >= 996) or status (+ / $ / EMPTY).
-            std::string status;
-            CRGBA stCol{200, 200, 200, static_cast<uint8_t>(hud.fullBlinkOn ? 250 : 120)};
-            if (hud.noMoneyWarning) {
-                status = "$0";
-                stCol = CRGBA{255, 55, 30, 235};
-            } else if (hud.refueling) {
-                status = hud.refuelBlinkOn ? "+FUEL" : "FUEL";
-                stCol = CRGBA{90, 235, 120, 240};
-            } else if (hud.stalledByFuel) {
-                status = "EMPTY";
-                stCol = CRGBA{255, 65, 45, 255};
+            if (vertical) {
+                float ix = (cfg.iconPosition == 3) ? (bx - border - iconPx - 3.0f * uiScale)
+                                                   : (bx + bw + border + 3.0f * uiScale);
+                float iy = by + bh - iconPx;
+                DrawIcon(mainIcon, ix, iy, iconPx, iconPx, iconCol);
+                PrintText(ix + iconPx * 0.25f, by - 2.0f * uiScale, 2, markH, "F",
+                          CRGBA{235, 235, 235, static_cast<uint8_t>(hud.fullBlinkOn ? 255 : 155)}, 1);
             } else {
-                status = "F";
+                // Horizontal dashboard layout:
+                // [PumpIcon]  E                     (up-arrow / $ / EMPTY)                     F
+                //             [==================|=========|=========|=========]
+                float rowY = (cfg.iconPosition == 2) ? (by + bh + border + 2.0f * uiScale)
+                                                     : (by - border - iconPx - 1.0f * uiScale);
+                float textY = (cfg.iconPosition == 2) ? (by + bh + border + 2.0f * uiScale)
+                                                      : (by - border - markH - 2.0f * uiScale);
+
+                if (cfg.iconPosition == 3) {
+                    // Icon seated cleanly to the left of the bar.
+                    DrawIcon(mainIcon, bx - border - iconPx - 4.0f * uiScale, by + (bh - iconPx) * 0.5f,
+                             iconPx, iconPx, iconCol);
+                } else {
+                    DrawIcon(mainIcon, bx, rowY, iconPx, iconPx, iconCol);
+                }
+
+                // 'E' beside the pump icon (or left edge) and 'F' at the right edge.
+                CRGBA eCol = hud.lowFuel ? CRGBA{245, 72, 50, 245} : CRGBA{210, 212, 216, 185};
+                float eX = (cfg.iconPosition == 3) ? bx : (bx + iconPx + 3.0f * uiScale);
+                PrintText(eX, textY, 2, markH, "E", eCol, 1);
+
+                float fW = MeasureText(2, markH, "F");
+                CRGBA fCol{230, 232, 235, static_cast<uint8_t>(hud.fullBlinkOn ? 255 : 175)};
+                PrintText(bx + bw - fW, textY, 2, markH, "F", fCol, 1);
+
+                // Center status cue (only one at a time, never duplicate text!).
+                if (hud.noMoneyWarning) {
+                    float w = MeasureText(2, markH, "$");
+                    PrintText(cx - w * 0.5f, textY, 2, markH, "$", CRGBA{245, 65, 45, 250}, 1);
+                } else if (hud.refueling && hud.refuelBlinkOn) {
+                    float arrSz = iconPx * 0.85f;
+                    DrawIcon(g_icons.arrowUp, cx - arrSz * 0.5f, rowY + (iconPx - arrSz) * 0.5f,
+                             arrSz, arrSz, CRGBA{95, 235, 125, 245});
+                } else if (hud.stalledByFuel) {
+                    float w = MeasureText(2, markH, "EMPTY");
+                    PrintText(cx - w * 0.5f, textY, 2, markH, "EMPTY",
+                              CRGBA{245, 68, 48, static_cast<uint8_t>(hud.lowFuelBlinkOn ? 255 : 170)}, 1);
+                }
             }
-            float stW = MeasureText(2, labelH, status);
-            PrintText(bx + bw - stW, iy, 2, labelH, status, stCol, 1);
         }
 
         // Fuel canister icon + hold progress while driving.
         if (hud.showCanisterIcon) {
-            float canSize = std::max(14.0f, cfg.canisterIconSize * syScale * 1.2f);
-            float canX = cfg.canisterIconX * sxScale - canSize * 0.5f;
-            float canY = cfg.canisterIconY * syScale - canSize * 0.5f;
-            bool activeHold = hud.canisterHoldProgress > 0.01f;
-            CRGBA bg = activeHold ? CRGBA{210, 45, 30, 230} : CRGBA{30, 34, 40, 175};
-            DrawBox(canX - 1.5f, canY - 1.5f, canSize + 3.0f, canSize + 3.0f, CRGBA{0, 0, 0, 200});
-            DrawBox(canX, canY, canSize, canSize, bg);
-            float cw = MeasureText(2, canSize * 0.65f, "CAN");
-            PrintText(canX + (canSize - cw) * 0.5f, canY + canSize * 0.18f, 2, canSize * 0.65f, "CAN",
-                      CRGBA{245, 235, 210, 240}, 1);
-            if (activeHold) {
-                DrawBox(canX, canY + canSize + 2.0f, canSize * hud.canisterHoldProgress, 3.0f * uiScale,
-                        CRGBA{95, 235, 115, 245});
+            float canSz = std::clamp(cfg.canisterIconSize * syScale * 0.78f, 18.0f * uiScale, 34.0f * uiScale);
+            float canX = cfg.canisterIconX * sxScale - canSz * 0.5f;
+            float canY = cfg.canisterIconY * syScale - canSz * 0.5f;
+            bool holding = hud.canisterHoldProgress > 0.01f;
+            CRGBA tint = holding ? CRGBA{245, 85, 50, 255} : CRGBA{235, 175, 55, 225};
+            DrawIcon(g_icons.canister, canX, canY, canSz, canSz, tint);
+            if (holding) {
+                float pbh = 3.5f * uiScale;
+                DrawBox(canX - 1.0f, canY + canSz + 2.0f, canSz + 2.0f, pbh + 2.0f, CRGBA{0, 0, 0, 210});
+                DrawBox(canX, canY + canSz + 3.0f, canSz * hud.canisterHoldProgress, pbh, CRGBA{95, 235, 120, 245});
             }
         }
     }
@@ -283,6 +521,7 @@ void RenderHud(const Config& cfg, const HudState& hud, const fuel::Api* api) {
 
 #else
 
+void ShutdownHud() {}
 void RenderHud(const Config&, const HudState&, const fuel::Api*) {}
 
 #endif  // GASOLINE_UNIT_TEST

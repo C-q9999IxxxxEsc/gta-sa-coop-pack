@@ -66,6 +66,7 @@ void UnbindApi() {
 void Shutdown() {
     UnbindApi();
     g_sim.Stop();
+    gasoline::ShutdownHud();
     if (g_audioStarted) {
         gasoline::ShutdownFuelAudio();
         g_audioStarted = false;

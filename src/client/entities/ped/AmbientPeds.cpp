@@ -443,11 +443,13 @@ void AmbientPeds::OnPostProcess() {
     }
 }
 
-const Api api{sizeof(Api), Version, ReadFrame, Enumerate, Resolve, Network, Spotted, Exclude,
-              Inspect, Loaded, Request, Assign, Retire};
 }  // namespace
+
+// Linked-in test modules can decorate the bridge before the first tick. Mods get a read-only view.
+ambient::Api ambientBridge{sizeof(ambient::Api), ambient::Version, ReadFrame, Enumerate, Resolve, Network,
+                           Spotted, Exclude, Inspect, Loaded, Request, Assign, Retire};
 }  // namespace coop
 
 extern "C" __declspec(dllexport) const ambient::Api* __cdecl CoopGetAmbientPedApiV1(uint32_t size, uint32_t version) {
-    return size == sizeof(ambient::Api) && version == ambient::Version ? &coop::api : nullptr;
+    return size == sizeof(ambient::Api) && version == ambient::Version ? &coop::ambientBridge : nullptr;
 }

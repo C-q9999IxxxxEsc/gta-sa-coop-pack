@@ -1,6 +1,7 @@
 #include "dispatch.h"
 #include <algorithm>
 #include <cassert>
+#include <cstdio>
 #include <cstring>
 
 using namespace ambient;
@@ -84,10 +85,62 @@ Dispatch Start() {
     Tick(d);
     return d;
 }
+
+// Virtual time isolates dispatch deadlines from ENet retries and frame scheduling.
+void DelayedNomination() {
+    for (uint32_t announceAfter : {100u, 101u}) {
+        auto observer = Start();
+        frame.online = 1;
+        frame.players[1] = frame.players[0];
+        victim.id.player = 1;
+        cop.id = {cop.id.handle, 0x2001, 1, 0};
+        cop.stateTime = 50000;
+        Hit(observer);
+        assert(!sends && !grants);  // suspect not announced yet
+        suspect.id.netId = 0x1002;
+        Tick(observer, announceAfter);
+        assert(sends == (announceAfter == 100 ? 1 : 0));
+        Tick(observer, 50);
+        assert(sends == (announceAfter == 100 ? 1 : 0) && !grants);
+    }
+
+    for (uint32_t age : {1000u, 1001u}) {
+        auto observer = Start();
+        frame.online = 1;
+        frame.players[1] = frame.players[0];
+        victim.id.player = 1;
+        suspect.id.netId = 0x1002;
+        cop.id = {cop.id.handle, 0x2001, 1, 0};
+        cop.onFoot = 0;
+        cop.patrolSeat = 1;
+        cop.stateTime = 50000;  // echoed owner timestamp, not the observer's clock
+        Hit(observer);
+        assert(sends == 1 && !grants);
+
+        Dispatch owner;
+        frame.local = 1;
+        frame.now = cop.stateTime;
+        Tick(owner, 0);
+        owner.Receive(0, packet.data(), packet.size());
+        Tick(owner, age);
+        assert(grants == (age == 1000 ? 1 : 0));
+    }
+}
 }  // namespace
 
-int main() {
-    for (int type : {0, 1, 2, 3}) {
+int main(int argc, char** argv) {
+    const char* filter = argc > 1 ? argv[1] : "";
+    bool list = !std::strcmp(filter, "--list");
+    int count = 0;
+    auto run = [&](const char* name) {
+        if (!list && !std::strstr(name, filter)) return false;
+        std::puts(name);
+        std::fflush(stdout);
+        ++count;
+        return !list;
+    };
+    if (run("delayed-nomination")) DelayedNomination();
+    if (run("range-boundaries")) for (int type : {0, 1, 2, 3}) {
         auto d = Start();
         suspect.fireType = type;
         cop.pos.z = type == 1 || type == 2 ? 200.f : 50.f;
@@ -97,7 +150,7 @@ int main() {
         Hit(d);
         assert(grants == 1 && assigned == cop.id.handle);
     }
-    {
+    if (run("nearest-busy-and-reserved")) {
         auto d = Start();
         cop.pos.z = other.pos.z = 100;
         spotted = true;
@@ -121,7 +174,7 @@ int main() {
         Tick(d);
         assert(grants == 1);
     }
-    {
+    if (run("eligibility-and-player-gates")) {
         auto d = Start();
         victim.id.player = 1;
         victim.type = 0;
@@ -159,7 +212,7 @@ int main() {
         Tick(d);
         assert(grants == 1 && cancelled == 1);
     }
-    {
+    if (run("streaming-and-reused-slot")) {
         auto d = Start();
         loaded = false;
         Hit(d);
@@ -181,7 +234,7 @@ int main() {
         Hit(d);
         assert(grants == 1);  // pending script record still holds the cop
     }
-    {
+    if (run("rollover-and-successor")) {
         auto d = Start();
         suspect.eligible = 0;  // scripted ped or a legacy mirror without X_AMBIENT
         Hit(d);
@@ -207,7 +260,7 @@ int main() {
         d.Stop();
         assert(grants == 1 && retired == 1 && !cancelled && !resumed);
     }
-    for (bool alreadyFinished : {true, false}) {
+    if (run("foot-patrol-resume")) for (bool alreadyFinished : {true, false}) {
         auto d = Start();
         Hit(d);
         Tick(d);  // confirmed intervention
@@ -222,7 +275,7 @@ int main() {
         Hit(d);
         assert(grants == 2);  // available for the next incident
     }
-    {
+    if (run("unconfirmed-retirement")) {
         auto d = Start();
         confirmed = false;
         Hit(d);
@@ -230,7 +283,7 @@ int main() {
         Tick(d);
         assert(cancelled == 1 && !resumed);  // still queued: no patrol displaced
     }
-    {
+    if (run("mission-takeover")) {
         auto d = Start();
         Hit(d);
         Tick(d);
@@ -239,7 +292,7 @@ int main() {
         Tick(d);
         assert(cancelled == 1 && !resumed);
     }
-    {
+    if (run("ownership-change")) {
         auto d = Start();
         Hit(d);
         Tick(d);
@@ -248,7 +301,7 @@ int main() {
         Tick(d);
         assert(retired == 1 && !cancelled && !resumed);
     }
-    {
+    if (run("driver-exit")) {
         auto d = Start();
         cop.onFoot = 0;
         cop.patrolSeat = 1;
@@ -266,7 +319,7 @@ int main() {
         Tick(d);
         assert(retired == 1 && resumed == 1);
     }
-    {
+    if (run("interrupted-exit")) {
         auto d = Start();
         cop.onFoot = 0;
         cop.patrolSeat = 1;
@@ -285,7 +338,25 @@ int main() {
         Tick(d);
         assert(grants == 1 && cancelled == 1);
     }
-    for (bool player : {true, false}) {
+    if (run("passenger-mobility")) {
+        auto d = Start();
+        cop.onFoot = 0;
+        Hit(d);
+        assert(!grants);  // moving passenger: bridge reports no stable seat
+        cop.patrolSeat = 1;
+        Hit(d);
+        assert(grants == 1 && assigned == cop.id.handle);
+    }
+    if (run("suspect-disappears")) {
+        auto d = Start();
+        Hit(d);
+        Tick(d);
+        ++suspect.id.handle;
+        Tick(d);
+        Tick(d);
+        assert(grants == 1 && retired == 1 && !cancelled && !resumed);
+    }
+    if (run("cross-owner-relay")) for (bool player : {true, false}) {
         auto observer = Start();
         frame.online = 1;
         frame.players[1] = frame.players[0];
@@ -316,7 +387,10 @@ int main() {
         Tick(owner);
         assert(grants == 1);  // stale echo
     }
-    {
+    if (run("inbox-wire-and-dedup")) {
+        Start();
+        frame.online = 1;
+        frame.players[1] = frame.players[0];
         Inbox q;
         frame.local = 1;
         Nomination n{0, 1, 0x12345678, 0, 0x1002, 0x2001, 0xabcdef10, 0, 1};
@@ -334,4 +408,6 @@ int main() {
         assert(q.Receive(frame, 0, b.data(), 18));
         assert(!q.Receive(frame, 0, b.data(), 18));
     }
+    if (!count) std::fprintf(stderr, "No dispatch case matches '%s'\n", filter);
+    return count ? 0 : 2;
 }

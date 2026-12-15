@@ -4,19 +4,29 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
 
-
+@unittest.skipUnless(os.name == "nt", "uses the pack's Windows toolchain")
 class FairPoliceTests(unittest.TestCase):
-    @unittest.skipUnless(os.name == "nt", "uses the pack's Windows toolchain")
-    def test_dispatch_and_relay(self):
+    def setUp(self):
         from tools.build import CXX
         if not CXX.exists():
             self.skipTest("llvm-mingw not installed")
-        mod = ROOT / "modpack/mods/fair-police"
+        from tools.gameplay_tests import native
+        self.native = native
+
+    def test_dispatch_and_relay(self):
+        self.assertEqual(self.native.run_suite("fair_police"), 0)
+
+    def test_saved_driver_regressions(self):
+        self.assertEqual(self.native.run_suite("replay"), 0)
+
+    def test_invalid_capture_never_becomes_a_gameplay_failure(self):
+        exe = self.native.police_binary(True)
+        data = (self.native.TESTS / "bike-055.fpf").read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "dispatch.exe"
-            subprocess.run([CXX, "-std=c++20", "-static", "-I", mod, "-I", ROOT / "src/client/shared/api",
-                            mod / "dispatch.cpp", mod / "coop_sync.cpp", Path(__file__).with_suffix(".cpp"),
-                            "-o", exe], check=True)
-            subprocess.run([exe], check=True, timeout=15)
+            path = Path(tmp) / "bad.fpf"
+            for bad in (data[:-1], data + b"x", data[:56] + b"\1" + data[57:]):
+                path.write_bytes(bad)
+                result = subprocess.run([exe, path], capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"SETUP_ERROR", result.stderr)

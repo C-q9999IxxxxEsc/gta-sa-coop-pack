@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstring>
 #include <map>
-#include <string>
 
 #include "entities/mission/Mission.h"
 #include "entities/player/Players.h"
@@ -362,11 +361,17 @@ void __cdecl SetRadarCallback(void(__cdecl* cb)()) {
     g_fuel.radarCb = cb;
 }
 
-constexpr uintptr_t kBlipSprites = 0xBAA250;  // CRadar::RadarBlipSprites[64]
-constexpr uintptr_t kLegendCount = 0xBA8478;  // CRadar::MapLegendCounter
-constexpr uintptr_t kFontStatics = 0xC71A60;
-constexpr size_t kFontStaticsSize = 0x70;
-constexpr uint16_t kTempBlipSlot = 41;        // RADAR_SPRITE_WAYPOINT (restored immediately after call)
+constexpr uintptr_t kBlipSprites = 0xBAA250;    // CRadar::RadarBlipSprites[64]
+constexpr uintptr_t kLegendCount = 0xBA8478;    // CRadar::MapLegendCounter
+constexpr uintptr_t kZonesRevealed = 0xBA372C;  // CTheZones::ZonesRevealed
+constexpr uint16_t kTempBlipSlot = 41;          // RADAR_SPRITE_WAYPOINT (restored immediately after call)
+
+bool IsMapZoneDiscovered(float worldX, float worldY) {
+    // CMenuManager::DrawMap (0x5759E4) clears all map fog once >= 80 of the 100 grid cells are visited.
+    if (Ref<int32_t>(kZonesRevealed) >= 80) return true;
+    if (worldX < -3000.0f || worldX >= 3000.0f || worldY < -3000.0f || worldY >= 3000.0f) return false;
+    return Call<0x572130, uint8_t>(worldX, worldY) != 0;  // CTheZones::GetZoneVisited
+}
 
 std::map<uint32_t, void*> g_pumpIcons;
 
@@ -499,11 +504,13 @@ void* GetPumpRadarTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t kind) {
 
 void __cdecl DrawRadarBlip(float worldX, float worldY, uint8_t r, uint8_t g, uint8_t b, uint8_t a,
                            uint8_t shortRange, uint8_t kind) {
+    bool drawingMap = Ref<uint8_t>(addr::MenuManager + 0x59) != 0;  // m_bDrawingMap
+    if (drawingMap && !IsMapZoneDiscovered(worldX, worldY)) return;
+
     CVector2D world{worldX, worldY};
     CVector2D radar{}, screen{};
     Call<0x583530>(&radar, &world);  // CRadar::TransformRealWorldPointToRadarSpace
     float dist = Call<0x5832F0, float>(&radar);  // CRadar::LimitRadarPoint
-    bool drawingMap = Ref<uint8_t>(addr::MenuManager + 0x59) != 0;  // m_bDrawingMap
     if (shortRange && !drawingMap && dist > 1.0f) return;
     Call<0x583480>(&screen, &radar);  // CRadar::TransformRadarPointToScreenSpace
 

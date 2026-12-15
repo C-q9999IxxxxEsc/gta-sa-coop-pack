@@ -1,8 +1,12 @@
 #include "shared/api/VehicleFuelApi.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <map>
+#include <string>
 
 #include "entities/mission/Mission.h"
 #include "entities/player/Players.h"
@@ -337,9 +341,102 @@ void __cdecl SetRadarCallback(void(__cdecl* cb)()) {
 }
 
 constexpr uintptr_t kBlipSprites = 0xBAA250;  // CRadar::RadarBlipSprites[64]
+constexpr uintptr_t kLegendCount = 0xBA8478;  // CRadar::MapLegendCounter
+constexpr uintptr_t kFontStatics = 0xC71A60;
+constexpr size_t kFontStaticsSize = 0x70;
 constexpr uint16_t kTempBlipSlot = 41;        // RADAR_SPRITE_WAYPOINT (restored immediately after call)
 
 std::map<uint32_t, void*> g_pumpIcons;
+
+struct HoveredMapBlip {
+    bool active = false;
+    float px = 0.0f;
+    float py = 0.0f;
+    uint8_t a = 255;
+    uint8_t kind = BLIP_GROUND;
+    void* icon = nullptr;
+} g_hoveredBlip;
+
+bool ReadMapCursorPixels(float sw, float sh, float& mx, float& my) {
+    HWND hwnd = static_cast<HWND>(GameWindow());
+    if (!hwnd) return false;
+    POINT pt{};
+    if (!GetCursorPos(&pt) || !ScreenToClient(hwnd, &pt)) return false;
+    RECT rc{};
+    if (!GetClientRect(hwnd, &rc)) return false;
+    int cw = rc.right - rc.left;
+    int ch = rc.bottom - rc.top;
+    if (cw <= 0 || ch <= 0) return false;
+    mx = static_cast<float>(pt.x) * (sw / static_cast<float>(cw));
+    my = static_cast<float>(pt.y) * (sh / static_cast<float>(ch));
+    return true;
+}
+
+void DrawHoveredMapBlip() {
+    if (!g_hoveredBlip.active || !g_hoveredBlip.icon) return;
+    float sw = static_cast<float>(ScreenWidth());
+    float sh = static_cast<float>(ScreenHeight());
+    if (sw < 320.0f || sh < 240.0f) return;
+
+    // 1. Pop-up hovered gas pump icon (~1.38x native map sprite size).
+    float half = std::clamp((sh / 448.0f) * 11.2f, 10.0f, 32.0f);
+    struct Rect { float left, bottom, right, top; };
+    struct Sprite2d { void* texture; };
+    Sprite2d sp{g_hoveredBlip.icon};
+    Rect iconRect{g_hoveredBlip.px - half, g_hoveredBlip.py + half,
+                  g_hoveredBlip.px + half, g_hoveredBlip.py - half};
+    CRGBA white{255, 255, 255, g_hoveredBlip.a};
+    CallMethod<0x728350>(&sp, &iconRect, &white);  // CSprite2d::Draw
+
+    // 2. Crisp GTA SA-style hover label above the icon (preserving CFont statics).
+    const char* label = "GAS STATION";
+    if (g_hoveredBlip.kind == BLIP_BOAT) label = "BOAT FUEL";
+    else if (g_hoveredBlip.kind == BLIP_AIR) label = "AIRPORT FUEL";
+
+    uint8_t savedFont[kFontStaticsSize];
+    std::memcpy(savedFont, reinterpret_cast<void*>(kFontStatics), sizeof(savedFont));
+
+    float uiScale = std::clamp(sh / 1080.0f, 0.58f, 2.2f);
+    float fontH = 16.0f * uiScale;
+    float sy = fontH / 16.0f;
+    std::string buf(label);
+    auto setupFont = [&](CRGBA col, short outline) {
+        Call<0x719490>(static_cast<short>(2));           // CFont::SetFontStyle (FONT_MENU)
+        Call<0x719380>(sy * 0.54f, sy);                  // CFont::SetScale
+        Call<0x719430>(col);                             // CFont::SetColor
+        Call<0x719510>(CRGBA{0, 0, 0, 220});             // CFont::SetDropColor
+        Call<0x719570>(static_cast<short>(0));           // CFont::SetDropShadowPosition
+        Call<0x719590>(outline);                         // CFont::SetOutlinePosition
+        Call<0x7195B0>(true);                            // CFont::SetProportional
+        Call<0x7195C0>(false, false);                    // CFont::SetBackground
+        Call<0x719610>(static_cast<uint8_t>(1));         // ALIGN_LEFT
+        Call<0x7194D0>(100000.0f);                       // SetWrapx
+        Call<0x719420>(0.0f);                            // SetSlant
+        Call<0x719500>(255.0f);                          // SetAlphaFade
+    };
+    setupFont(CRGBA{255, 255, 255, 255}, 0);
+    float tw = Call<0x71A0E0, float>(buf.data(), true, false);  // CFont::GetStringWidth
+
+    float padX = 8.0f * uiScale;
+    float boxW = tw + padX * 2.0f;
+    float boxH = 22.0f * uiScale;
+    float bx = std::clamp(g_hoveredBlip.px - boxW * 0.5f, 8.0f, sw - boxW - 8.0f);
+    float by = std::max(8.0f, g_hoveredBlip.py - half - boxH - 5.0f * uiScale);
+
+    Rect borderR{bx - 1.5f, by + boxH + 1.5f, bx + boxW + 1.5f, by - 1.5f};
+    CRGBA borderC{0, 0, 0, 220};
+    Call<0x727B60>(&borderR, &borderC);
+
+    Rect bgR{bx, by + boxH, bx + boxW, by};
+    CRGBA bgC{16, 18, 22, 215};
+    Call<0x727B60>(&bgR, &bgC);
+
+    setupFont(CRGBA{245, 240, 225, 255}, 1);
+    Call<0x71A700>(bx + padX, by + (boxH - fontH) * 0.42f, buf.data());  // CFont::PrintString
+    Call<0x71A210>();                                                     // CFont::DrawFonts
+
+    std::memcpy(reinterpret_cast<void*>(kFontStatics), savedFont, sizeof(savedFont));
+}
 
 // Builds a crisp 32x32 GTA-SA-style gas pump radar icon (BGRA 8888 RwTexture*) in memory — no .txd required.
 void* GetPumpRadarTexture(uint8_t r, uint8_t g, uint8_t b, uint8_t kind) {
@@ -436,11 +533,29 @@ void __cdecl DrawRadarBlip(float worldX, float worldY, uint8_t r, uint8_t g, uin
     // pause-map viewport clipping, and Widescreen Fix radar sprite sizing automatically.
     void* icon = GetPumpRadarTexture(r, g, b, kind);
     if (!icon) return;
+
+    if (drawingMap) {
+        float sw = static_cast<float>(ScreenWidth());
+        float sh = static_cast<float>(ScreenHeight());
+        float px = screen.x * (sw / 640.0f);
+        float py = screen.y * (sh / 448.0f);
+        Call<0x583360>(&px, &py);  // CRadar::LimitToMap
+        float mx = 0.0f, my = 0.0f;
+        float hoverR = std::clamp((sh / 448.0f) * 10.5f, 12.0f, 30.0f);
+        if (ReadMapCursorPixels(sw, sh, mx, my) && std::hypot(mx - px, my - py) <= hoverR) {
+            // Defer drawing the popped-up icon + label until after all regular blips so it sits on top.
+            g_hoveredBlip = {true, px, py, a, kind, icon};
+            return;
+        }
+    }
+
+    uint16_t savedLegend = Ref<uint16_t>(kLegendCount);
     void*& sprite = Ref<void*>(kBlipSprites + kTempBlipSlot * 4);
     void* prev = sprite;
     sprite = icon;
     Call<0x585FF0>(kTempBlipSlot, screen.x, screen.y, a);
     sprite = prev;
+    Ref<uint16_t>(kLegendCount) = savedLegend;
 }
 
 void __cdecl NoopReportState(int32_t, uint16_t, int32_t, uint8_t, uint8_t, uint8_t) {}
@@ -449,7 +564,12 @@ int __cdecl NoopTestOverride(uint8_t*, uint8_t*, int32_t*, int32_t*) { return 0;
 }  // namespace
 
 void InvokeFuelRadarOverlay() {
+    g_hoveredBlip = {};
     if (g_fuel.radarCb) g_fuel.radarCb();
+    if (g_hoveredBlip.active) {
+        DrawHoveredMapBlip();
+        g_hoveredBlip = {};
+    }
 }
 
 // Linked-in test modules can decorate the bridge before the first tick. Mods get a read-only view.

@@ -54,3 +54,16 @@ Trace both the per-frame focus checks and the window messages. Searching only fo
 - The stock music buffer flags at `0x4F2367` (`0x182A8`) already include `DSBCAPS_GLOBALFOCUS`. If audio stops only on return, check the separate `WM_SETFOCUS` menu request at `0x748063` in `src/client/shared/ui/input/Input.cpp`.
 
 Test a playing station through focus loss and return. Check whether the track advances while away and whether the pause menu opens on return. Compare solo and co-op: the focus menu hook is session-dependent.
+
+## World prop scans and ground raycasts (1.0 US)
+
+Interactive map props placed by binary IPLs in `gta3.img` (such as gas pumps `1676` at Idlewood in `lae_stream1.ipl`) stream in as `CDummy` (`ENTITY_TYPE_DUMMY = 5`), not `CObject`. GTA converts them into `ObjectPool` entries only after something disturbs or collides with them.
+
+- Scanning only `ObjectPool` or calling `CWorld::FindObjectsInRange` (`0x564A20`) with `dummies = false` misses untouched props. Pass `buildings`, `objects` and `dummies` as needed, with a buffer large enough for dense city blocks (256+ entries; 64 saturates in Los Santos), and run `HAS_OBJECT_BEEN_DAMAGED` (`0x0366`) only on validated `CObject` handles.
+- Under canopies, overhangs or bridges, `FindGroundZFor3DCoord` (`0x5696C0`) started at `z + 3.5f` (such as `Fixtures::Ground`) hits the roof instead of the pavement. Cast from `z + 1.0f` when placing vehicles or peds under structures (see `GroundUnderCanopy` in [GasolineFixture.cpp](../tools/gameplay_tests/probe/GasolineFixture.cpp)).
+
+## Vehicle state and custom mod sync (1.0 US)
+
+- CLEO scripts often store custom per-vehicle fields in `CVehicle + 0x8/+0x9` (`CPlaceable::m_placement`). In co-op, keep mod state in external maps keyed by `(worldGen, netId)` or validated local handle so reused pool slots never inherit stale values.
+- `Vehicles::ApplyMirror` overwrites `CVehicle::EngineOn` (`+0x428` bit 4) from `VehicleState::F_ENGINE` every frame and does not replicate `CHeli::m_fHeliRotorSpeed` (`+0x84C`). Mutate engine state on the owner only; for helicopter cutoffs, clear `EngineOn` as well as capping `+0x84C` so mirrors stay consistent.
+- `G_MOD_DATA` packets can arrive via callback before a plugin's first game tick observes the initial `world` generation (`0 -> N`). Clear queued packets only when switching between live worlds (`prevWorld != 0`), not on initial bind.

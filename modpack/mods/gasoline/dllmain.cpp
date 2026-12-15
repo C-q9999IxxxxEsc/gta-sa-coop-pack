@@ -29,6 +29,7 @@ std::wstring g_iniPath;
 bool g_enabled = false;
 bool g_debug = false;
 bool g_warned = false;
+bool g_audioStarted = false;
 bool g_prevBuyDown = false;
 std::string g_cheatBuf;
 bool g_prevAlphaDown[26] = {};
@@ -65,7 +66,10 @@ void UnbindApi() {
 void Shutdown() {
     UnbindApi();
     g_sim.Stop();
-    gasoline::ShutdownFuelAudio();
+    if (g_audioStarted) {
+        gasoline::ShutdownFuelAudio();
+        g_audioStarted = false;
+    }
     g_enabled = false;
     g_prevBuyDown = false;
     g_cheatBuf.clear();
@@ -81,9 +85,6 @@ void Configure(const std::wstring& dir) {
         Shutdown();
     }
     g_enabled = cfg.enabled;
-    if (g_enabled) {
-        gasoline::InitFuelAudio();
-    }
 }
 
 bool PollCheatBuffer(const char* target) {
@@ -105,6 +106,11 @@ bool PollCheatBuffer(const char* target) {
 
 void Tick() {
     if (!g_enabled) return;
+    // Never call waveOutOpen or spawn threads inside DllMain (Windows loader lock deadlock).
+    if (!g_audioStarted) {
+        gasoline::InitFuelAudio();
+        g_audioStarted = true;
+    }
     if (!g_api) {
         HMODULE mod = GetModuleHandleW(L"coop.asi");
         if (!mod) mod = GetModuleHandleW(L"coop.dll");

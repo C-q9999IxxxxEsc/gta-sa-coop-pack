@@ -388,52 +388,36 @@ void DrawHoveredMapBlip() {
     CRGBA white{255, 255, 255, g_hoveredBlip.a};
     CallMethod<0x728350>(&sp, &iconRect, &white);  // CSprite2d::Draw
 
-    // 2. Crisp GTA SA-style hover label above the icon (preserving CFont statics).
-    const char* label = "GAS STATION";
-    if (g_hoveredBlip.kind == BLIP_BOAT) label = "BOAT FUEL";
-    else if (g_hoveredBlip.kind == BLIP_AIR) label = "AIRPORT FUEL";
+    // 2. Native GTA SA map text style (matches 0x575E68..0x575F89: FONT_PRICEDOWN, #E1E1E1, outline 2, no box).
+    const char* label = "Gas Station";
+    if (g_hoveredBlip.kind == BLIP_BOAT) label = "Boat Fuel";
+    else if (g_hoveredBlip.kind == BLIP_AIR) label = "Airport Fuel";
 
     uint8_t savedFont[kFontStaticsSize];
     std::memcpy(savedFont, reinterpret_cast<void*>(kFontStatics), sizeof(savedFont));
 
     float uiScale = std::clamp(sh / 1080.0f, 0.58f, 2.2f);
-    float fontH = 16.0f * uiScale;
+    float fontH = 22.0f * uiScale;
     float sy = fontH / 16.0f;
     std::string buf(label);
-    auto setupFont = [&](CRGBA col, short outline) {
-        Call<0x719490>(static_cast<short>(2));           // CFont::SetFontStyle (FONT_MENU)
-        Call<0x719380>(sy * 0.54f, sy);                  // CFont::SetScale
-        Call<0x719430>(col);                             // CFont::SetColor
-        Call<0x719510>(CRGBA{0, 0, 0, 220});             // CFont::SetDropColor
-        Call<0x719570>(static_cast<short>(0));           // CFont::SetDropShadowPosition
-        Call<0x719590>(outline);                         // CFont::SetOutlinePosition
-        Call<0x7195B0>(true);                            // CFont::SetProportional
-        Call<0x7195C0>(false, false);                    // CFont::SetBackground
-        Call<0x719610>(static_cast<uint8_t>(1));         // ALIGN_LEFT
-        Call<0x7194D0>(100000.0f);                       // SetWrapx
-        Call<0x719420>(0.0f);                            // SetSlant
-        Call<0x719500>(255.0f);                          // SetAlphaFade
-    };
-    setupFont(CRGBA{255, 255, 255, 255}, 0);
-    float tw = Call<0x71A0E0, float>(buf.data(), true, false);  // CFont::GetStringWidth
 
-    float padX = 8.0f * uiScale;
-    float boxW = tw + padX * 2.0f;
-    float boxH = 22.0f * uiScale;
-    float bx = std::clamp(g_hoveredBlip.px - boxW * 0.5f, 8.0f, sw - boxW - 8.0f);
-    float by = std::max(8.0f, g_hoveredBlip.py - half - boxH - 5.0f * uiScale);
+    Call<0x719490>(static_cast<short>(3));                 // CFont::SetFontStyle (FONT_PRICEDOWN)
+    Call<0x719380>(sy * 0.56f, sy);                        // CFont::SetScale
+    Call<0x719430>(CRGBA{225, 225, 225, 255});             // CFont::SetColor (0xE1E1E1)
+    Call<0x719510>(CRGBA{0, 0, 0, 255});                   // CFont::SetDropColor
+    Call<0x719570>(static_cast<short>(0));                 // CFont::SetDropShadowPosition
+    Call<0x719590>(static_cast<short>(2));                 // CFont::SetOutlinePosition (2px black outline)
+    Call<0x7195B0>(true);                                  // CFont::SetProportional
+    Call<0x7195C0>(false, false);                          // CFont::SetBackground (none)
+    Call<0x719610>(static_cast<uint8_t>(0));               // CFont::SetAlignment (ALIGN_CENTER)
+    Call<0x7194D0>(sw);                                    // CFont::SetWrapx
+    Call<0x719420>(0.0f);                                  // CFont::SetSlant
+    Call<0x719500>(255.0f);                                // CFont::SetAlphaFade
 
-    Rect borderR{bx - 1.5f, by + boxH + 1.5f, bx + boxW + 1.5f, by - 1.5f};
-    CRGBA borderC{0, 0, 0, 220};
-    Call<0x727B60>(&borderR, &borderC);
-
-    Rect bgR{bx, by + boxH, bx + boxW, by};
-    CRGBA bgC{16, 18, 22, 215};
-    Call<0x727B60>(&bgR, &bgC);
-
-    setupFont(CRGBA{245, 240, 225, 255}, 1);
-    Call<0x71A700>(bx + padX, by + (boxH - fontH) * 0.42f, buf.data());  // CFont::PrintString
-    Call<0x71A210>();                                                     // CFont::DrawFonts
+    float tx = std::clamp(g_hoveredBlip.px, sw * 0.08f, sw * 0.92f);
+    float ty = std::max(8.0f, g_hoveredBlip.py - half - fontH - 6.0f * uiScale);
+    Call<0x71A700>(tx, ty, buf.data());                    // CFont::PrintString
+    Call<0x71A210>();                                      // CFont::DrawFonts
 
     std::memcpy(reinterpret_cast<void*>(kFontStatics), savedFont, sizeof(savedFont));
 }

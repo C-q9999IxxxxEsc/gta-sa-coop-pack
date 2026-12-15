@@ -9,6 +9,8 @@ in a car or on a bike can intervene. The **victim's game observes the incident a
 Only the officer's game can give that officer a task.** Players are never suspects.
 The feature neither awards nor removes wanted stars.
 
+See [NPC ownership and the live bike regression](gameplay-test-architecture.md#2-who-controls-an-npc) for sequence and task diagrams.
+
 ## What Fair Police v1.2 actually does
 
 Reference: Junior_Djjr (MixMods), `Fair Police/cleo/Fair Police (Junior_Djjr).cs`,

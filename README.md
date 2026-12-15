@@ -2,6 +2,8 @@
 
 A multiplayer modpack for **classic GTA San Andreas (Windows)**, built on [SA:COOP](https://github.com/Karimov-Akbar/sa-coop).
 
+[Co-op architecture diagrams](docs/coop-architecture.md) · [Gameplay tests and NPC behavior](docs/gameplay-test-architecture.md)
+
 ## Requirements
 
 - A working Windows installation of **GTA San Andreas 1.0 US** (`gta_sa.exe`, `14,383,616` bytes, SHA-256 `a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26`).

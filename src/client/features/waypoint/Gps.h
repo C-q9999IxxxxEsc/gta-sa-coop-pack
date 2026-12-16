@@ -1,5 +1,6 @@
 #pragma once
 // The road route to the map target on the radar while driving (Gps.cpp).
+#include <cstddef>
 #include <cstdint>
 #include <map>
 
@@ -7,9 +8,27 @@
 
 namespace coop::gps {
 
-// Waypoints' hook of CRadar::DrawBlips calls it before the blips, so the route lies under them. remote: the other
+struct RouteState {
+    bool active = false;
+    size_t nodes = 0;
+    game::CVector2D target{};
+    game::CRGBA colour{};
+    uint32_t drawnFrames = 0;
+};
+
+struct State {
+    RouteState quest;
+    RouteState waypoint;
+    uint32_t bothDrawnFrames = 0;
+};
+
+// Waypoints' hook of CRadar::DrawBlips calls it before the blips, so the routes lie under them. The map waypoint route
+// (own, else the partner's latest) and the active quest/mission route coexist when both are set. remote: the other
 // players' waypoint the route goes to when this player has none of its own (the one set last), null for none;
 // remoteColour: the colour its player chose for its mark, null for none (a red route).
 void DrawRoute(const game::CVector2D* remote, const game::CRGBA* remoteColour);
+
+// Read-only snapshot of active GPS routes and draw counters (for gameplay tests and diagnostics).
+State DebugState();
 
 }  // namespace coop::gps

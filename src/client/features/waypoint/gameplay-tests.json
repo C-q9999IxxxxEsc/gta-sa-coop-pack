@@ -1,0 +1,51 @@
+{
+  "name": "waypoint_gps",
+  "native": {
+    "sources": ["GpsLogic.cpp"],
+    "named": true,
+    "mutations": {
+      "skip-target-blip-guard": {
+        "source": "GpsLogic.cpp",
+        "case": "property-quest-excludes-waypoint-blip",
+        "assertion": "quest-excludes-target-blip",
+        "before": "if (targetBlipHandle && (targetBlipHandle & 0xFFFF) == t.index &&",
+        "after": "if (false && targetBlipHandle && (targetBlipHandle & 0xFFFF) == t.index &&"
+      },
+      "drop-empty-route-urgency": {
+        "source": "GpsLogic.cpp",
+        "case": "property-empty-route-retry",
+        "assertion": "empty-route-urgent",
+        "before": "if (!slot.on || slot.nodes.size() < 2) return true;",
+        "after": "if (!slot.on) return true;"
+      },
+      "overwrite-script-node-request": {
+        "source": "GpsLogic.cpp",
+        "case": "property-script-request-protection",
+        "assertion": "preserve-script-request",
+        "before": "return ourRequested && RectEqual(engineRect, ourRect);",
+        "after": "return true;"
+      },
+      "single-target-request-rect": {
+        "source": "GpsLogic.cpp",
+        "case": "property-union-request-rect",
+        "assertion": "covers-all-clamped-targets",
+        "before": "    float minX = from.x, maxX = from.x, minY = from.y, maxY = from.y;\n    for (size_t i = 0; i < count; ++i) {",
+        "after": "    float minX = from.x, maxX = from.x, minY = from.y, maxY = from.y;\n    for (size_t i = 0; i < (count ? 1u : 0u); ++i) {"
+      },
+      "starve-quest-route": {
+        "source": "GpsLogic.cpp",
+        "case": "property-scheduler-fairness",
+        "assertion": "alternates-without-starvation",
+        "before": "return waypoint.searchMs <= quest.searchMs ? SlotKind::Waypoint : SlotKind::Quest;",
+        "after": "return SlotKind::Waypoint;"
+      },
+      "same-width-overlap": {
+        "source": "GpsLogic.cpp",
+        "case": "property-dual-draw-plan",
+        "assertion": "quest-wider-than-waypoint",
+        "before": "if (hasQuestNodes && hasWpNodes) return {true, true, baseWidth * 1.2f, baseWidth * 0.75f};",
+        "after": "if (hasQuestNodes && hasWpNodes) return {true, true, baseWidth, baseWidth};"
+      }
+    }
+  }
+}

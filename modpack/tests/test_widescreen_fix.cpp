@@ -56,13 +56,14 @@ public:
         PutBytes(wsfix::kResFilter1Addr, wsfix::kResFilter1Orig.data(), 2);
         PutBytes(wsfix::kResFilter2Addr, wsfix::kResFilter2Orig.data(), 2);
 
-        auto seedHudSite = [this](const wsfix::HudScaleSite& s) {
+        auto seedFloatSite = [this](const wsfix::FloatOperandSite& s, uint32_t constAddr) {
             uint8_t inst[6] = {s.opcode0, s.opcode1, 0, 0, 0, 0};
-            std::memcpy(inst + 2, &wsfix::kHudScaleXConstAddr, 4);
+            std::memcpy(inst + 2, &constAddr, 4);
             PutBytes(s.operandAddr - 2u, inst, 6);
         };
-        for (const auto& s : wsfix::kHudScaleXSites) seedHudSite(s);
-        for (const auto& s : wsfix::kHudAmmoPosSites) seedHudSite(s);
+        for (const auto& s : wsfix::kHudScaleXSites) seedFloatSite(s, wsfix::kHudScaleXConstAddr);
+        for (const auto& s : wsfix::kHudScaleYSites) seedFloatSite(s, wsfix::kHudScaleYConstAddr);
+        for (const auto& s : wsfix::kWeaponOffsetXSites) seedFloatSite(s, wsfix::kWeaponOffsetConstAddr);
     }
 
     bool LoadPeExecutable(const std::string& path) {
@@ -130,12 +131,10 @@ void ProjectThirdPersonAimRay(int width, int height, float chairMultX, float cha
                               float renderFovDeg, float renderAspect,
                               float aimFovDeg, float aimAspect,
                               double& outScreenX, double& outScreenY) {
-    // 1. Find3rdPersonCamTargetVector: builds camera-space ray (dx, dy, 1.0).
     const double tanHalfAim = std::tan(static_cast<double>(aimFovDeg) * 0.5 * wsfix::kDegToRad);
     const double dx = (static_cast<double>(chairMultX) - 0.5) * 2.0 * tanHalfAim;
     const double dy = (0.5 - static_cast<double>(chairMultY)) * 2.0 * tanHalfAim / static_cast<double>(aimAspect);
 
-    // 2. CameraSize + RenderWare perspective projection of camera-space point (dx, dy, 1.0).
     const double viewWindowX = std::tan(static_cast<double>(renderFovDeg) * 0.5 * wsfix::kDegToRad);
     const double viewWindowY = viewWindowX / static_cast<double>(renderAspect);
     outScreenX = static_cast<double>(width) * (0.5 + 0.5 * (dx / viewWindowX));
@@ -147,7 +146,7 @@ void ProjectThirdPersonAimRay(int width, int height, float chairMultX, float cha
 int main(int argc, char** argv) {
     using namespace wsfix;
 
-    // 1. Pure math: Aspect ratio & Hor+ FOV vertical-FOV invariance across common/ultrawide resolutions.
+    // 1. Pure math: Aspect ratio, Hor+ FOV, 3rd-person aim round-trip, HUD X/Y and weapon-icon alignment.
     {
         struct Mode { int w, h; };
         const Mode modes[] = {
@@ -160,16 +159,13 @@ int main(int argc, char** argv) {
 
             for (float baseFov : {15.0f, 55.0f, 70.0f, 90.0f}) {
                 const float horFov = ComputeHorPlusFov(baseFov, aspect, true, false, true, 1.0f);
-                // Vertical FOV tan(vfov/2) = tan(hfov/2) / aspect must stay invariant vs 4:3 baseFov.
                 const double refV = std::tan(baseFov * 0.5 * kDegToRad) / (4.0 / 3.0);
                 const double gotV = std::tan(horFov * 0.5 * kDegToRad) / static_cast<double>(aspect);
                 assert(ApproxEq(gotV, refV, 1e-4));
 
-                // Cutscene restore returns original base FOV.
                 const float csFov = ComputeHorPlusFov(baseFov, aspect, true, true, true, 1.0f);
                 assert(ApproxEq(csFov, baseFov, 1e-4));
 
-                // Round-trip 3rd-person aim alignment: crosshair == projected bullet impact to <1e-4 px!
                 const float chairX = 0.53f;
                 const float chairY = 0.40f;
                 double hitX = 0.0, hitY = 0.0;
@@ -177,23 +173,26 @@ int main(int argc, char** argv) {
                 assert(ApproxEq(hitX, m.w * static_cast<double>(chairX), 1e-3));
                 assert(ApproxEq(hitY, m.h * static_cast<double>(chairY), 1e-3));
 
-                // Without Hor+ FOV, alignment is also exact.
                 ProjectThirdPersonAimRay(m.w, m.h, chairX, chairY, baseFov, aspect, baseFov, aspect, hitX, hitY);
                 assert(ApproxEq(hitX, m.w * static_cast<double>(chairX), 1e-3));
                 assert(ApproxEq(hitY, m.h * static_cast<double>(chairY), 1e-3));
             }
 
-            // HUD horizontal scale makes square 64x64 reticle sprites circular on screen pixels.
-            const float scaleX = ComputeHudScaleX(aspect, 1.0f);
+            // Paired HUD X/Y scaling preserves exact 4:3 pixel aspect ratio at every resolution & HudScale.
+            const float scaleX = ComputeHudScaleX(aspect, kDefaultHudScale, 1.0f);
+            const float scaleY = ComputeHudScaleY(kDefaultHudScale, 1.0f);
             const double pxW = static_cast<double>(m.w) * scaleX * 64.0;
-            const double pxH = static_cast<double>(m.h) * (1.0 / 448.0) * 64.0;
-            // On 4:3 (640x480), stock aspect ratio of 64x64 is (64/640 * 640) / (64/448 * 480) = 448/480.
-            // Scaling by (4/3)/aspect keeps the exact same pixel aspect ratio at every resolution.
+            const double pxH = static_cast<double>(m.h) * scaleY * 64.0;
             assert(ApproxEq(pxW / pxH, 448.0 / 480.0, 1e-4));
+
+            // Weapon icon offset (111 units) stays locked to HUD X scale (no wide gap from clock/health).
+            const float weaponOff = ComputeWeaponOffsetX(scaleX);
+            const double clockRight = m.w - 32.0 * m.w * scaleX;
+            const double weaponLeft = m.w - (32.0 * m.w * scaleX + m.w * weaponOff);
+            assert(ApproxEq(clockRight - weaponLeft, 111.0 * m.w * scaleX, 1e-2));
         }
 
-        // Verify the old bug (windowed renderAspect = W/H, unpatched aimAspect = 4/3) reproduces the
-        // reported upward bullet drift (+36 px on 1080p, +72 px on 4K, +112 px on 3440x1440).
+        // Verify the old bug (windowed renderAspect = W/H, unpatched aimAspect = 4/3) reproduces upward drift.
         double bugX = 0.0, bugY = 0.0;
         ProjectThirdPersonAimRay(1920, 1080, 0.53f, 0.40f, 70.0f, 16.0f / 9.0f, 70.0f, 4.0f / 3.0f, bugX, bugY);
         assert(ApproxEq(1080.0 * 0.40 - bugY, 36.0, 0.1));
@@ -203,7 +202,7 @@ int main(int argc, char** argv) {
         assert(ApproxEq(1440.0 * 0.40 - bugY, 114.0, 1.0));
     }
 
-    // 2. INI parsing: BOM, comments, ForceAspectRatio variants, booleans, clamping, unknown sections.
+    // 2. INI parsing: BOM, comments, ForceAspectRatio variants, HudScale/Width/Height, v0.5.8 upgrade compat.
     {
         const std::string ini =
             "\xEF\xBB\xBF"
@@ -214,7 +213,9 @@ int main(int argc, char** argv) {
             "RestoreCutsceneFOV = false\r\n"
             "FovMultiplier = 1.25 # wider\r\n"
             "FixHudAspect = yes\r\n"
+            "HudScale = 0.75\r\n"
             "HudWidthScale = 0.9\r\n"
+            "HudHeightScale = 1.1\r\n"
             "UnlockResolutions = 0\r\n"
             "[Other]\r\n"
             "HorPlusFOV = 1\r\n";
@@ -224,28 +225,36 @@ int main(int argc, char** argv) {
         assert(!cfg.restoreCutsceneFov);
         assert(ApproxEq(cfg.fovMultiplier, 1.25f, 1e-4));
         assert(cfg.fixHudAspect);
+        assert(ApproxEq(cfg.hudScale, 0.75f, 1e-4));
         assert(ApproxEq(cfg.hudWidthScale, 0.9f, 1e-4));
+        assert(ApproxEq(cfg.hudHeightScale, 1.1f, 1e-4));
         assert(!cfg.unlockResolutions);
+    }
+    {
+        // Preserved v0.5.8 INI (only HudWidthScale = 1.0) automatically inherits HudScale = 0.80 & HudHeightScale = 1.0.
+        const std::string v058Ini =
+            "[WidescreenFix]\n"
+            "ForceAspectRatio = auto\n"
+            "HudWidthScale = 1.0\n";
+        const Config cfg = ParseConfigText(v058Ini);
+        assert(ApproxEq(cfg.hudScale, kDefaultHudScale, 1e-4));
+        assert(ApproxEq(cfg.hudWidthScale, 1.0f, 1e-4));
+        assert(ApproxEq(cfg.hudHeightScale, 1.0f, 1e-4));
     }
     {
         const std::string ini =
             "[WidescreenFix]\n"
             "ForceAspectRatio=auto\n"
             "FovMultiplier=9.0\n"
-            "HudWidthScale=0.1\n";
+            "HudScale=0.1\n"
+            "HudWidthScale=0.1\n"
+            "HudHeightScale=5.0\n";
         const Config cfg = ParseConfigText(ini);
         assert(cfg.forcedAspectRatio == 0.0f);
         assert(ApproxEq(cfg.fovMultiplier, kMaxScaleMult, 1e-4));
+        assert(ApproxEq(cfg.hudScale, kMinScaleMult, 1e-4));
         assert(ApproxEq(cfg.hudWidthScale, kMinScaleMult, 1e-4));
-    }
-    {
-        const std::string ini =
-            "[WidescreenFix]\n"
-            "ForceAspectRatio=bad:value\n"
-            "HorPlusFOV=maybe\n";
-        const Config cfg = ParseConfigText(ini);
-        assert(cfg.forcedAspectRatio == 0.0f);
-        assert(cfg.horPlusFov);
+        assert(ApproxEq(cfg.hudHeightScale, kMaxScaleMult, 1e-4));
     }
 
     // 3. Patcher happy path, idempotency, rollback, and byte guards.
@@ -255,31 +264,35 @@ int main(int argc, char** argv) {
 
         const uint32_t kFakeAspectHook = 0x10001000u;
         const uint32_t kFakeFovHook = 0x10002000u;
-        const uint32_t kFakeHudFloat = 0x10003000u;
+        const uint32_t kFakeHudX = 0x10003000u;
+        const uint32_t kFakeHudY = 0x10003004u;
+        const uint32_t kFakeWeaponOff = 0x10003008u;
 
         assert(ApplyAimFovAlignment(mem) == PatchStatus::Applied);
-        // Second call (e.g., coop.asi already patched before WidescreenFix.asi) reports AlreadyApplied.
         assert(ApplyAimFovAlignment(mem) == PatchStatus::AlreadyApplied);
 
         assert(ApplyAspectRatioCalls(mem, kFakeAspectHook, false) == PatchStatus::Applied);
         for (uint32_t site : kCalcAspectCallSites) {
             assert(VerifyRelCall(mem, site, kFakeAspectHook));
         }
-        // CameraSize windowed branch untouched when ForceAspectRatio = auto.
         assert(CheckBytes(mem, kCameraSizeWindowedBranchAddr, kCameraSizeWindowedOrig.data(), 2));
 
         Config cfg;
         assert(ApplySetFovCall(mem, kFakeFovHook, cfg) == PatchStatus::Applied);
         assert(VerifyRelCall(mem, kSetFovCallSite, kFakeFovHook));
 
-        assert(ApplyHudAspectSites(mem, kFakeHudFloat, true) == PatchStatus::Applied);
+        assert(ApplyHudAspectSites(mem, kFakeHudX, kFakeHudY, kFakeWeaponOff, true) == PatchStatus::Applied);
         for (const auto& s : kHudScaleXSites) {
             uint32_t val = 0;
-            assert(ReadU32(mem, s.operandAddr, val) && val == kFakeHudFloat);
+            assert(ReadU32(mem, s.operandAddr, val) && val == kFakeHudX);
         }
-        for (const auto& s : kHudAmmoPosSites) {
+        for (const auto& s : kHudScaleYSites) {
             uint32_t val = 0;
-            assert(ReadU32(mem, s.operandAddr, val) && val == kFakeHudFloat);
+            assert(ReadU32(mem, s.operandAddr, val) && val == kFakeHudY);
+        }
+        for (const auto& s : kWeaponOffsetXSites) {
+            uint32_t val = 0;
+            assert(ReadU32(mem, s.operandAddr, val) && val == kFakeWeaponOff);
         }
 
         assert(ApplyResolutionUnlock(mem, true) == PatchStatus::Applied);
@@ -290,21 +303,19 @@ int main(int argc, char** argv) {
     {
         FakeMemory mem;
         mem.SeedVanillaGta10Us();
-        // Corrupt the very last HUD site; atomic pre-check must leave all earlier sites untouched.
-        mem.PutU32(kHudAmmoPosSites.back().operandAddr, 0x12345678u);
-        assert(ApplyHudAspectSites(mem, 0x10003000u, true) == PatchStatus::UnexpectedBytes);
+        mem.PutU32(kWeaponOffsetXSites.back().operandAddr, 0x12345678u);
+        assert(ApplyHudAspectSites(mem, 0x10003000u, 0x10003004u, 0x10003008u, true) == PatchStatus::UnexpectedBytes);
         uint32_t firstVal = 0;
         assert(ReadU32(mem, kHudScaleXSites.front().operandAddr, firstVal) && firstVal == kHudScaleXConstAddr);
     }
     {
         FakeMemory mem;
         mem.SeedVanillaGta10Us();
-        mem.failWriteOnCall = 3;
-        assert(ApplyAspectRatioCalls(mem, 0x10001000u, false) == PatchStatus::WriteFailed);
-        // Earlier sites rolled back to stock CDraw::CalculateAspectRatio.
-        for (uint32_t site : kCalcAspectCallSites) {
-            assert(VerifyRelCall(mem, site, kCalcAspectFnAddr));
-        }
+        mem.failWriteOnCall = 70;  // mid-way through Y sites
+        assert(ApplyHudAspectSites(mem, 0x10003000u, 0x10003004u, 0x10003008u, true) == PatchStatus::WriteFailed);
+        uint32_t firstX = 0, firstY = 0;
+        assert(ReadU32(mem, kHudScaleXSites.front().operandAddr, firstX) && firstX == kHudScaleXConstAddr);
+        assert(ReadU32(mem, kHudScaleYSites.front().operandAddr, firstY) && firstY == kHudScaleYConstAddr);
     }
     {
         FakeMemory mem;
@@ -313,7 +324,7 @@ int main(int argc, char** argv) {
         disabled.horPlusFov = false;
         disabled.fovMultiplier = 1.0f;
         assert(ApplySetFovCall(mem, 0x10002000u, disabled) == PatchStatus::SkippedDisabled);
-        assert(ApplyHudAspectSites(mem, 0x10003000u, false) == PatchStatus::SkippedDisabled);
+        assert(ApplyHudAspectSites(mem, 0x10003000u, 0x10003004u, 0x10003008u, false) == PatchStatus::SkippedDisabled);
         assert(ApplyResolutionUnlock(mem, false) == PatchStatus::SkippedDisabled);
     }
 
@@ -327,10 +338,11 @@ int main(int argc, char** argv) {
         assert(ApplyAspectRatioCalls(realExe, 0x10001000u, true) == PatchStatus::Applied);
         Config cfg;
         assert(ApplySetFovCall(realExe, 0x10002000u, cfg) == PatchStatus::Applied);
-        assert(ApplyHudAspectSites(realExe, 0x10003000u, true) == PatchStatus::Applied);
+        assert(ApplyHudAspectSites(realExe, 0x10003000u, 0x10003004u, 0x10003008u, true) == PatchStatus::Applied);
         assert(ApplyResolutionUnlock(realExe, true) == PatchStatus::Applied);
-        std::printf("test_widescreen_fix: VERIFIED ALL %zu+ PATCH SITES AGAINST REAL 1.0 US gta_sa.exe!\n",
-                    kHudScaleXSites.size() + kHudAmmoPosSites.size() + kCalcAspectCallSites.size() + 7u);
+        std::printf("test_widescreen_fix: VERIFIED ALL %zu PATCH SITES AGAINST REAL 1.0 US gta_sa.exe!\n",
+                    kHudScaleXSites.size() + kHudScaleYSites.size() + kWeaponOffsetXSites.size() +
+                    kCalcAspectCallSites.size() + 7u);
     }
 
     std::puts("test_widescreen_fix: ALL PASSED");

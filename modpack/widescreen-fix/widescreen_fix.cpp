@@ -1,5 +1,5 @@
 // WidescreenFix.asi — native GTA SA 1.0 US widescreen, Hor+ FOV, third-person aim alignment,
-// unstretched HUD/radar/crosshair, and widescreen resolution unlock.
+// unstretched HUD/radar/crosshair/text scaling, and widescreen resolution unlock.
 // Replaces the archived third-party GTASA.WidescreenFix.asi (gtasa-wshps), which deadlocked
 // waiting for Wesser's wshps.asi.
 #ifndef WIN32_LEAN_AND_MEAN
@@ -16,7 +16,9 @@
 namespace {
 
 wsfix::Config g_cfg{};
-float g_hudScaleX = wsfix::kBaseHudScaleX;
+float g_hudScaleX = wsfix::kBaseHudScaleX * wsfix::kDefaultHudScale;
+float g_hudScaleY = wsfix::kBaseHudScaleY * wsfix::kDefaultHudScale;
+float g_weaponOffsetX = wsfix::ComputeWeaponOffsetX(wsfix::kBaseHudScaleX * wsfix::kDefaultHudScale);
 
 bool IsSupportedGtaExecutable() {
     auto* game = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
@@ -101,7 +103,9 @@ float __cdecl HookCalculateAspectRatio() {
     const float aspect = wsfix::ComputeAspectRatio(w, h, g_cfg.forcedAspectRatio);
     *reinterpret_cast<float*>(static_cast<uintptr_t>(wsfix::kDrawAspectRatioAddr)) = aspect;
     if (g_cfg.fixHudAspect) {
-        g_hudScaleX = wsfix::ComputeHudScaleX(aspect, g_cfg.hudWidthScale);
+        g_hudScaleX = wsfix::ComputeHudScaleX(aspect, g_cfg.hudScale, g_cfg.hudWidthScale);
+        g_hudScaleY = wsfix::ComputeHudScaleY(g_cfg.hudScale, g_cfg.hudHeightScale);
+        g_weaponOffsetX = wsfix::ComputeWeaponOffsetX(g_hudScaleX);
     }
     return aspect;
 }
@@ -135,6 +139,9 @@ void ApplyWidescreenFix(HMODULE self) {
 
     const std::string iniText = ReadSiblingIni(self);
     g_cfg = iniText.empty() ? wsfix::Config{} : wsfix::ParseConfigText(iniText);
+    g_hudScaleX = wsfix::ComputeHudScaleX(wsfix::kBaseAspect43, g_cfg.hudScale, g_cfg.hudWidthScale);
+    g_hudScaleY = wsfix::ComputeHudScaleY(g_cfg.hudScale, g_cfg.hudHeightScale);
+    g_weaponOffsetX = wsfix::ComputeWeaponOffsetX(g_hudScaleX);
 
     ProcessMemoryOps mem;
     const wsfix::PatchStatus aimStatus = wsfix::ApplyAimFovAlignment(mem);
@@ -149,22 +156,24 @@ void ApplyWidescreenFix(HMODULE self) {
     const wsfix::PatchStatus hudStatus = wsfix::ApplyHudAspectSites(
         mem,
         static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&g_hudScaleX)),
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&g_hudScaleY)),
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&g_weaponOffsetX)),
         g_cfg.fixHudAspect);
     const wsfix::PatchStatus resStatus = wsfix::ApplyResolutionUnlock(mem, g_cfg.unlockResolutions);
 
     if (log) {
         std::fprintf(log, "Executable: GTA SA 1.0 US verified\n");
         std::fprintf(log, "Config source: %s\n", iniText.empty() ? "defaults" : "WidescreenFix.ini");
-        std::fprintf(log, "Options: ForceAspectRatio=%.4f HorPlusFOV=%d RestoreCutsceneFOV=%d FovMultiplier=%.3f FixHudAspect=%d HudWidthScale=%.3f UnlockResolutions=%d\n",
+        std::fprintf(log, "Options: ForceAspectRatio=%.4f HorPlusFOV=%d RestoreCutsceneFOV=%d FovMultiplier=%.3f FixHudAspect=%d HudScale=%.3f HudWidthScale=%.3f HudHeightScale=%.3f UnlockResolutions=%d\n",
                      g_cfg.forcedAspectRatio, g_cfg.horPlusFov ? 1 : 0, g_cfg.restoreCutsceneFov ? 1 : 0,
-                     g_cfg.fovMultiplier, g_cfg.fixHudAspect ? 1 : 0, g_cfg.hudWidthScale,
-                     g_cfg.unlockResolutions ? 1 : 0);
+                     g_cfg.fovMultiplier, g_cfg.fixHudAspect ? 1 : 0, g_cfg.hudScale,
+                     g_cfg.hudWidthScale, g_cfg.hudHeightScale, g_cfg.unlockResolutions ? 1 : 0);
         std::fprintf(log, "AimFovAlignment: %s\n", wsfix::StatusName(aimStatus));
         std::fprintf(log, "AspectRatioCalls: %s\n", wsfix::StatusName(aspectStatus));
         std::fprintf(log, "HorPlusSetFov: %s\n", wsfix::StatusName(fovStatus));
-        std::fprintf(log, "HudAspectSites (%zu sites): %s\n",
-                     wsfix::kHudScaleXSites.size() + wsfix::kHudAmmoPosSites.size(),
-                     wsfix::StatusName(hudStatus));
+        std::fprintf(log, "HudAspectSites (X=%zu, Y=%zu, WeaponOffset=%zu): %s\n",
+                     wsfix::kHudScaleXSites.size(), wsfix::kHudScaleYSites.size(),
+                     wsfix::kWeaponOffsetXSites.size(), wsfix::StatusName(hudStatus));
         std::fprintf(log, "ResolutionUnlock: %s\n", wsfix::StatusName(resStatus));
         std::fclose(log);
     }

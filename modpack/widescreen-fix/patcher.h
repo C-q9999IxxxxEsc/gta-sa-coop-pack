@@ -24,6 +24,8 @@ constexpr uint32_t kDrawFovAddr = 0x008D5038u;          // CDraw::ms_fFOV (float
 constexpr uint32_t kDrawAspectRatioAddr = 0x00C3EFA4u;  // CDraw::ms_fAspectRatio (float)
 constexpr uint32_t kCutsceneRunningAddr = 0x00B5F851u;  // CCutsceneMgr::ms_running (uint8)
 constexpr uint32_t kHudScaleXConstAddr = 0x00859520u;   // 1.0f / 640.0f constant in .rdata
+constexpr uint32_t kHudScaleYConstAddr = 0x00859524u;   // 1.0f / 448.0f constant in .rdata
+constexpr uint32_t kWeaponOffsetConstAddr = 0x00866C84u;// Constant-folded 111.0f / 640.0f in .rdata
 
 // Verified GTA SA 1.0 US function addresses and call sites.
 constexpr uint32_t kSetFovFnAddr = 0x006FF410u;         // CDraw::SetFOV(float)
@@ -59,17 +61,20 @@ constexpr std::array<uint8_t, 2> kResFilter1Orig = {0x7Au, 0x71u};
 constexpr uint32_t kResFilter2Addr = 0x00745BC9u;
 constexpr std::array<uint8_t, 2> kResFilter2Orig = {0x7Au, 0x6Du};
 
-// Verified GTA SA 1.0 US HUD / Radar / Crosshair sites referencing 0x859520 (1.0f / 640.0f).
-// Each entry points to the 4-byte memory operand of `fmuls 0x859520` (D8 0D) or `flds 0x859520` (D9 05).
-// Menu, pause-map positioning, fullscreen fades, and centered text wraps keep stock 0x859520 intact.
-struct HudScaleSite {
+// Each entry points to the 4-byte memory operand of `fmuls <addr>` (D8 0D) or `flds <addr>` (D9 05).
+// Menu, pause-map positioning, fullscreen fades, and centered text wraps keep stock constants intact.
+struct FloatOperandSite {
     uint32_t operandAddr;
     uint8_t opcode0;
     uint8_t opcode1;
 };
 
-constexpr std::array<HudScaleSite, 50> kHudScaleXSites = {{
-    // Crosshairs (CHud::DrawCrossHairs): keep reticles circular while center stays screen-relative
+// 60 verified GTA SA 1.0 US HUD / Radar / Crosshair / Text sites referencing 0x859520 (1/640).
+constexpr std::array<FloatOperandSite, 60> kHudScaleXSites = {{
+    // Radio station HUD banner
+    {0x004E9F32u, 0xD8u, 0x0Du},  // CAERadioTrackManager::DisplayRadioStationName font scale X
+
+    // Crosshairs (CHud::DrawCrossHairs): circular reticles while center stays screen-relative
     {0x0058E2FCu, 0xD8u, 0x0Du},  // 3rd-person reticle horizontal size
     {0x0058E4EFu, 0xD8u, 0x0Du},  // 1st-person crosshair (M16/rocket/camera) horizontal size
     {0x0058E75Du, 0xD8u, 0x0Du},  // Rocket launcher lock-on reticle horizontal size
@@ -99,6 +104,15 @@ constexpr std::array<HudScaleSite, 50> kHudScaleXSites = {{
     {0x0058A8E1u, 0xD8u, 0x0Du},  // CRadar::DrawRadarMap radar ring quadrant 3 X
     {0x0058A984u, 0xD8u, 0x0Du},  // CRadar::DrawRadarMap radar ring quadrant 4 X
 
+    // Area name, vehicle name, and subtitle font horizontal scales
+    {0x0058AD3Cu, 0xD8u, 0x0Du},  // CHud::DrawAreaName font scale X
+    {0x0058AD67u, 0xD8u, 0x0Du},  // CHud::DrawAreaName right-justify wrap margin
+    {0x0058AE4Cu, 0xD8u, 0x0Du},  // CHud::DrawAreaName right-aligned X
+    {0x0058B0A1u, 0xD8u, 0x0Du},  // CHud::DrawVehicleName font scale X
+    {0x0058B141u, 0xD9u, 0x05u},  // CHud::DrawVehicleName right-aligned X (flds)
+    {0x0058C397u, 0xD8u, 0x0Du},  // CHud::DrawSubtitles cutscene subtitle font scale X
+    {0x0058C41Fu, 0xD8u, 0x0Du},  // CHud::DrawSubtitles gameplay subtitle font scale X
+
     // Top-right HUD (CHud): right-anchored positions, bars, icons, and font horizontal scale
     {0x00589157u, 0xD8u, 0x0Du},  // CHud::DrawArmourBar width
     {0x0058922Fu, 0xD8u, 0x0Du},  // CHud::DrawBreathBar width
@@ -124,17 +138,96 @@ constexpr std::array<HudScaleSite, 50> kHudScaleXSites = {{
     {0x0058F5F6u, 0xD8u, 0x0Du},  // CHud::DrawCash right-aligned X
     {0x0058F91Eu, 0xD9u, 0x05u},  // CHud::DrawWeaponIcon P1 right-aligned X (flds)
     {0x0058F995u, 0xD8u, 0x0Du},  // CHud::DrawWeaponIcon P2 right-aligned X
-}};
-
-// Additional two sites in CHud::DrawWeaponAmmo caller (separate array keeps total crisp and verifiable).
-constexpr std::array<HudScaleSite, 2> kHudAmmoPosSites = {{
     {0x0058F9D2u, 0xD8u, 0x0Du},  // CHud::DrawWeaponAmmo P1 right-aligned X
     {0x0058FA5Fu, 0xD8u, 0x0Du},  // CHud::DrawWeaponAmmo P2 right-aligned X
+}};
+
+// 59 verified GTA SA 1.0 US paired vertical HUD / Radar / Crosshair sites referencing 0x859524 (1/448).
+constexpr std::array<FloatOperandSite, 59> kHudScaleYSites = {{
+    // Radio station HUD banner
+    {0x004E9F1Cu, 0xD8u, 0x0Du},  // CAERadioTrackManager::DisplayRadioStationName font scale Y
+    {0x004E9FCDu, 0xD8u, 0x0Du},  // CAERadioTrackManager::DisplayRadioStationName top Y position
+
+    // Crosshairs (CHud::DrawCrossHairs)
+    {0x0058E31Bu, 0xD8u, 0x0Du},  // 3rd-person reticle vertical size
+    {0x0058E529u, 0xD8u, 0x0Du},  // 1st-person crosshair vertical size
+    {0x0058E775u, 0xD8u, 0x0Du},  // Rocket launcher lock-on reticle vertical size
+
+    // In-game radar (CRadar)
+    {0x005834EEu, 0xD9u, 0x05u},  // CRadar::TransformRadarPointToScreenSpace (in-game branch, flds)
+    {0x0058412Du, 0xD8u, 0x0Du},  // CRadar::ShowRadarTraceWithHeight square blip outline height
+    {0x005841B2u, 0xD8u, 0x0Du},  // CRadar::ShowRadarTraceWithHeight square blip fill height
+    {0x00584209u, 0xD8u, 0x0Du},  // CRadar::ShowRadarTraceWithHeight up-triangle outline height
+    {0x005842C8u, 0xD8u, 0x0Du},  // CRadar::ShowRadarTraceWithHeight up-triangle fill height
+    {0x00584348u, 0xD8u, 0x0Du},  // CRadar::ShowRadarTraceWithHeight down-triangle outline height
+    {0x0058440Eu, 0xD8u, 0x0Du},  // CRadar::ShowRadarTraceWithHeight down-triangle fill height
+    {0x0058605Au, 0xD8u, 0x0Du},  // CRadar::DrawRadarSprite blip half-height
+    {0x005876BEu, 0xD8u, 0x0Du},  // CRadar::DrawBlips centre arrow height (map)
+    {0x00587735u, 0xD8u, 0x0Du},  // CRadar::DrawBlips centre arrow height (radar)
+    {0x00587918u, 0xD8u, 0x0Du},  // CRadar::DrawBlips airstrip sprite height
+    {0x00587A04u, 0xD8u, 0x0Du},  // CRadar::DrawBlips north/rotating sprite height (map)
+    {0x00587A94u, 0xD8u, 0x0Du},  // CRadar::DrawBlips north/rotating sprite height (radar)
+    {0x0058A475u, 0xD9u, 0x05u},  // CRadar::DrawRadarMap radar disc height (flds)
+    {0x0058A602u, 0xD9u, 0x05u},  // CRadar::DrawRadarMap altimeter background Y (flds)
+    {0x0058A6A0u, 0xD8u, 0x0Du},  // CRadar::DrawRadarMap altimeter bar height
+    {0x0058A706u, 0xD9u, 0x05u},  // CRadar::DrawRadarMap altimeter bar Y (flds)
+    {0x0058A7BBu, 0xD9u, 0x05u},  // CRadar::DrawRadarMap radar ring quadrant 1 Y (flds)
+    {0x0058A85Cu, 0xD9u, 0x05u},  // CRadar::DrawRadarMap radar ring quadrant 2 Y (flds)
+    {0x0058A90Bu, 0xD9u, 0x05u},  // CRadar::DrawRadarMap radar ring quadrant 3 Y (flds)
+    {0x0058A9BFu, 0xD9u, 0x05u},  // CRadar::DrawRadarMap radar ring quadrant 4 Y (flds)
+
+    // Area name, vehicle name, and subtitle font vertical scales
+    {0x0058AD26u, 0xD8u, 0x0Du},  // CHud::DrawAreaName font scale Y
+    {0x0058AE0Fu, 0xD9u, 0x05u},  // CHud::DrawAreaName bottom-aligned Y (flds)
+    {0x0058B08Bu, 0xD8u, 0x0Du},  // CHud::DrawVehicleName font scale Y
+    {0x0058B12Fu, 0xD8u, 0x0Du},  // CHud::DrawVehicleName bottom-aligned Y
+    {0x0058C381u, 0xD8u, 0x0Du},  // CHud::DrawSubtitles cutscene subtitle font scale Y
+    {0x0058C409u, 0xD8u, 0x0Du},  // CHud::DrawSubtitles gameplay subtitle font scale Y
+
+    // Top-right HUD (CHud)
+    {0x00588B9Eu, 0xD8u, 0x0Du},  // CHud::GetYPosBasedOnHealth vertical shift
+    {0x00589140u, 0xD8u, 0x0Du},  // CHud::DrawArmourBar height
+    {0x00589218u, 0xD8u, 0x0Du},  // CHud::DrawBreathBar height
+    {0x00589348u, 0xD8u, 0x0Du},  // CHud::DrawHealthBar height
+    {0x005894B1u, 0xD8u, 0x0Du},  // CHud::DrawWeaponAmmo font scale Y
+    {0x0058D884u, 0xD8u, 0x0Du},  // CHud::DrawWeaponIcon weapon icon height
+    {0x0058D947u, 0xD8u, 0x0Du},  // CHud::DrawWeaponIcon fist icon height
+    {0x0058DCA4u, 0xD8u, 0x0Du},  // CHud::DrawWanted base star font scale Y
+    {0x0058DD6Au, 0xD8u, 0x0Du},  // CHud::DrawWanted active star font scale Y
+    {0x0058DDF6u, 0xD8u, 0x0Du},  // CHud::DrawWanted active star Y
+    {0x0058DEE6u, 0xD8u, 0x0Du},  // CHud::DrawWanted flashing star Y
+    {0x0058DF57u, 0xD8u, 0x0Du},  // CHud::DrawWanted shadow star font scale Y
+    {0x0058DF9Du, 0xD8u, 0x0Du},  // CHud::DrawWanted shadow star Y
+    {0x0058EB2Bu, 0xD8u, 0x0Du},  // CHud::DrawClock font scale Y
+    {0x0058EBFBu, 0xD8u, 0x0Du},  // CHud::DrawClock top Y
+    {0x0058EE62u, 0xD8u, 0x0Du},  // CHud::DrawHealth P1 top Y
+    {0x0058EECAu, 0xD8u, 0x0Du},  // CHud::DrawHealth P2 top Y
+    {0x0058EF34u, 0xD8u, 0x0Du},  // CHud::DrawArmour P1 top Y
+    {0x0058EF9Bu, 0xD8u, 0x0Du},  // CHud::DrawArmour P2 top Y
+    {0x0058F0FAu, 0xD8u, 0x0Du},  // CHud::DrawBreath P1 top Y
+    {0x0058F16Au, 0xD8u, 0x0Du},  // CHud::DrawBreath P2 top Y
+    {0x0058F548u, 0xD8u, 0x0Du},  // CHud::DrawCash font scale Y
+    {0x0058F5D0u, 0xD8u, 0x0Du},  // CHud::DrawCash top Y
+    {0x0058F90Du, 0xD8u, 0x0Du},  // CHud::DrawWeaponIcon P1 top Y
+    {0x0058F974u, 0xD8u, 0x0Du},  // CHud::DrawWeaponIcon P2 top Y
+    {0x0058F9C2u, 0xD8u, 0x0Du},  // CHud::DrawWeaponAmmo P1 top Y
+    {0x0058FA4Cu, 0xD8u, 0x0Du},  // CHud::DrawWeaponAmmo P2 top Y
+}};
+
+// 3 verified sites where MSVC constant-folded `111.0f / 640.0f` into 0x866C84 (`0.1734305f`).
+// Without redirecting these, the weapon icon and ammo text drift far left of the clock/health bar.
+constexpr std::array<FloatOperandSite, 3> kWeaponOffsetXSites = {{
+    {0x0058F92Fu, 0xD8u, 0x0Du},  // CHud::DrawWeaponIcon P1 X offset from right
+    {0x0058F9F7u, 0xD8u, 0x0Du},  // CHud::DrawWeaponAmmo P1 X offset from right
+    {0x0058FA90u, 0xD8u, 0x0Du},  // CHud::DrawWeaponAmmo P2 X offset from right
 }};
 
 // Math constants.
 constexpr float kBaseAspect43 = 4.0f / 3.0f;
 constexpr float kBaseHudScaleX = 1.0f / 640.0f;
+constexpr float kBaseHudScaleY = 1.0f / 448.0f;
+constexpr float kWeaponOffsetUnits = 111.0f;
+constexpr float kDefaultHudScale = 0.80f;
 constexpr float kMinAspectRatio = 0.5f;
 constexpr float kMaxAspectRatio = 6.0f;
 constexpr float kMinFovDeg = 5.0f;
@@ -149,7 +242,9 @@ struct Config {
     bool restoreCutsceneFov = true;
     float fovMultiplier = 1.0f;
     bool fixHudAspect = true;
+    float hudScale = kDefaultHudScale;
     float hudWidthScale = 1.0f;
+    float hudHeightScale = 1.0f;
     bool unlockResolutions = true;
 };
 
@@ -210,11 +305,24 @@ inline float ComputeHorPlusFov(float baseFovDeg, float aspect, bool horPlusEnabl
     return std::clamp(static_cast<float>(horPlusDeg), kMinFovDeg, kMaxFovDeg);
 }
 
-// Horizontal HUD scale factor replacing 1/640 so widths stay unstretched relative to 4:3 height.
-inline float ComputeHudScaleX(float aspect, float hudWidthScale) {
+// Horizontal HUD scale replacing 1/640 so widths stay unstretched relative to height.
+inline float ComputeHudScaleX(float aspect, float hudScale, float hudWidthScale = 1.0f) {
     const float clampedAspect = std::clamp(aspect, kMinAspectRatio, kMaxAspectRatio);
+    const float clampedScale = std::clamp(hudScale, kMinScaleMult, kMaxScaleMult);
     const float clampedMult = std::clamp(hudWidthScale, kMinScaleMult, kMaxScaleMult);
-    return kBaseHudScaleX * (kBaseAspect43 / clampedAspect) * clampedMult;
+    return kBaseHudScaleX * (kBaseAspect43 / clampedAspect) * clampedScale * clampedMult;
+}
+
+// Vertical HUD scale replacing 1/448 so HUD scales cleanly on large high-res displays.
+inline float ComputeHudScaleY(float hudScale, float hudHeightScale = 1.0f) {
+    const float clampedScale = std::clamp(hudScale, kMinScaleMult, kMaxScaleMult);
+    const float clampedMult = std::clamp(hudHeightScale, kMinScaleMult, kMaxScaleMult);
+    return kBaseHudScaleY * clampedScale * clampedMult;
+}
+
+// Weapon icon / ammo horizontal offset replacing constant-folded 111/640 at 0x866C84.
+inline float ComputeWeaponOffsetX(float hudScaleX) {
+    return kWeaponOffsetUnits * hudScaleX;
 }
 
 // ---------------------------------------------------------------- INI parsing
@@ -332,9 +440,15 @@ inline Config ParseConfigText(const std::string& text) {
         } else if (key == "fixhudaspect") {
             bool b = false;
             if (ParseBool(valStr, b)) cfg.fixHudAspect = b;
+        } else if (key == "hudscale") {
+            float f = kDefaultHudScale;
+            if (ParseFloat(valStr, f)) cfg.hudScale = std::clamp(f, kMinScaleMult, kMaxScaleMult);
         } else if (key == "hudwidthscale") {
             float f = 1.0f;
             if (ParseFloat(valStr, f)) cfg.hudWidthScale = std::clamp(f, kMinScaleMult, kMaxScaleMult);
+        } else if (key == "hudheightscale") {
+            float f = 1.0f;
+            if (ParseFloat(valStr, f)) cfg.hudHeightScale = std::clamp(f, kMinScaleMult, kMaxScaleMult);
         } else if (key == "unlockresolutions") {
             bool b = false;
             if (ParseBool(valStr, b)) cfg.unlockResolutions = b;
@@ -457,32 +571,40 @@ inline PatchStatus ApplySetFovCall(MemoryOps& mem, uint32_t hookFnAddr, const Co
     return PatchStatus::Applied;
 }
 
-// 4. Redirect verified HUD / radar / crosshair horizontal scale operand sites to &g_hudScaleX.
-inline PatchStatus ApplyHudAspectSites(MemoryOps& mem, uint32_t hudScaleFloatAddr, bool enabled) {
+// 4. Redirect verified HUD / radar / crosshair X, Y, and weapon-offset operand sites atomically.
+inline PatchStatus ApplyHudAspectSites(MemoryOps& mem, uint32_t hudScaleXAddr, uint32_t hudScaleYAddr,
+                                       uint32_t weaponOffsetXAddr, bool enabled) {
     if (!enabled) return PatchStatus::SkippedDisabled;
 
-    std::vector<HudScaleSite> allSites;
-    allSites.reserve(kHudScaleXSites.size() + kHudAmmoPosSites.size());
-    allSites.insert(allSites.end(), kHudScaleXSites.begin(), kHudScaleXSites.end());
-    allSites.insert(allSites.end(), kHudAmmoPosSites.begin(), kHudAmmoPosSites.end());
+    struct PatchEntry {
+        FloatOperandSite site;
+        uint32_t expectedConstAddr;
+        uint32_t replacementAddr;
+    };
+
+    std::vector<PatchEntry> entries;
+    entries.reserve(kHudScaleXSites.size() + kHudScaleYSites.size() + kWeaponOffsetXSites.size());
+    for (const auto& s : kHudScaleXSites) entries.push_back({s, kHudScaleXConstAddr, hudScaleXAddr});
+    for (const auto& s : kHudScaleYSites) entries.push_back({s, kHudScaleYConstAddr, hudScaleYAddr});
+    for (const auto& s : kWeaponOffsetXSites) entries.push_back({s, kWeaponOffsetConstAddr, weaponOffsetXAddr});
 
     // Atomic pre-check of every instruction before writing any.
-    for (const auto& site : allSites) {
+    for (const auto& e : entries) {
         uint8_t inst[6] = {};
-        if (!mem.ReadBytes(site.operandAddr - 2u, inst, 6)) {
+        if (!mem.ReadBytes(e.site.operandAddr - 2u, inst, 6)) {
             return PatchStatus::UnexpectedBytes;
         }
         uint32_t addrImm = 0;
         std::memcpy(&addrImm, inst + 2, 4);
-        if (inst[0] != site.opcode0 || inst[1] != site.opcode1 || addrImm != kHudScaleXConstAddr) {
+        if (inst[0] != e.site.opcode0 || inst[1] != e.site.opcode1 || addrImm != e.expectedConstAddr) {
             return PatchStatus::UnexpectedBytes;
         }
     }
 
-    for (size_t i = 0; i < allSites.size(); ++i) {
-        if (!WriteU32(mem, allSites[i].operandAddr, hudScaleFloatAddr)) {
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (!WriteU32(mem, entries[i].site.operandAddr, entries[i].replacementAddr)) {
             for (size_t j = i; j > 0; --j) {
-                WriteU32(mem, allSites[j - 1].operandAddr, kHudScaleXConstAddr);
+                WriteU32(mem, entries[j - 1].site.operandAddr, entries[j - 1].expectedConstAddr);
             }
             return PatchStatus::WriteFailed;
         }

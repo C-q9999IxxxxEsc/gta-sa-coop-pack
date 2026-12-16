@@ -65,7 +65,9 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(cfg.getint("WidescreenFix", "RestoreCutsceneFOV"), 1)
         self.assertAlmostEqual(cfg.getfloat("WidescreenFix", "FovMultiplier"), 1.0)
         self.assertEqual(cfg.getint("WidescreenFix", "FixHudAspect"), 1)
+        self.assertAlmostEqual(cfg.getfloat("WidescreenFix", "HudScale"), 0.80)
         self.assertAlmostEqual(cfg.getfloat("WidescreenFix", "HudWidthScale"), 1.0)
+        self.assertAlmostEqual(cfg.getfloat("WidescreenFix", "HudHeightScale"), 1.0)
         self.assertEqual(cfg.getint("WidescreenFix", "UnlockResolutions"), 1)
 
     def test_default_pigeons_ini_is_valid(self):

@@ -307,10 +307,18 @@ void RenderHud(const Config& cfg, const HudState& hud, const fuel::Api* api) {
     uint8_t savedFont[kFontStaticsSize];
     std::memcpy(savedFont, reinterpret_cast<void*>(kFontStatics), sizeof(savedFont));
 
-    // Uniform vertical-referenced scale keeps icons square and bars sleek on 16:9 widescreen.
-    const float sxScale = sw / 640.0f;
-    const float syScale = sh / 448.0f;
-    const float uiScale = std::clamp(sh / 1080.0f, 0.58f, 2.2f);
+    // Match live radar HUD scales (WidescreenFix redirects 0x5834BC / 0x5834EE to its live scale floats).
+    const float* radarScaleXPtr = Ref<const float*>(0x5834BC);
+    const float* radarScaleYPtr = Ref<const float*>(0x5834EE);
+    const float hudScaleX = (radarScaleXPtr && *radarScaleXPtr > 0.0001f && *radarScaleXPtr < 0.01f)
+                                ? *radarScaleXPtr
+                                : (1.0f / 640.0f);
+    const float hudScaleY = (radarScaleYPtr && *radarScaleYPtr > 0.0001f && *radarScaleYPtr < 0.01f)
+                                ? *radarScaleYPtr
+                                : (1.0f / 448.0f);
+    const float sxScale = sw * hudScaleX;
+    const float syScale = sh * hudScaleY;
+    const float uiScale = std::clamp((syScale * 448.0f) / 1080.0f, 0.50f, 2.2f);
 
     // 1. 3D floating markers for marine / airport refueling zones.
     if (drawMarkers) {
@@ -332,15 +340,18 @@ void RenderHud(const Config& cfg, const HudState& hud, const fuel::Api* api) {
         uint8_t frameA = static_cast<uint8_t>(std::clamp(cfg.lineFrameAlpha, 0, 255));
         const bool vertical = (cfg.mode == 2);
 
-        // Anchor using INI virtual position; size proportionally to syScale so 16:9 never stretches the gauge.
-        float cx = cfg.linePosX * sxScale;
-        float cy = cfg.linePosY * syScale;
         // Original GSMOD 'line' texture has ~42% opaque bar thickness inside lineSizeY; match GTA SA health bar height.
         float longPx = cfg.lineSizeX * syScale * 0.98f;
         float thickPx = std::clamp(cfg.lineSizeY * syScale * 0.34f, 6.0f * uiScale, 18.0f * uiScale);
         float bw = vertical ? thickPx : longPx;
         float bh = vertical ? longPx : thickPx;
-        float bx = cx - bw * 0.5f;
+        // Anchor near the bottom-left radar using live HUD scales so widescreen/ultrawide never leaves a wide gap.
+        const float radarRight = (40.0f + 94.0f) * sxScale;
+        const bool radarAdjacent = (cfg.linePosX >= 134.0f && cfg.linePosX <= 200.0f && cfg.linePosY >= 350.0f);
+        float bx = radarAdjacent ? (radarRight + (cfg.linePosX - 134.0f) * sxScale)
+                                 : (cfg.linePosX * (sw / 640.0f) - bw * 0.5f);
+        float cx = bx + bw * 0.5f;
+        float cy = (cfg.linePosY >= 350.0f) ? (sh - (448.0f - cfg.linePosY) * syScale) : (cfg.linePosY * syScale);
         float by = cy - bh * 0.5f;
         float border = std::max(2.0f, 2.5f * uiScale);
 
@@ -470,7 +481,8 @@ void RenderHud(const Config& cfg, const HudState& hud, const fuel::Api* api) {
         if (hud.showCanisterIcon) {
             float canSz = std::clamp(cfg.canisterIconSize * syScale * 0.78f, 18.0f * uiScale, 34.0f * uiScale);
             float canX = cfg.canisterIconX * sxScale - canSz * 0.5f;
-            float canY = cfg.canisterIconY * syScale - canSz * 0.5f;
+            float canY = ((cfg.canisterIconY >= 350.0f) ? (sh - (448.0f - cfg.canisterIconY) * syScale)
+                                                        : (cfg.canisterIconY * syScale)) - canSz * 0.5f;
             bool holding = hud.canisterHoldProgress > 0.01f;
             CRGBA tint = holding ? CRGBA{245, 85, 50, 255} : CRGBA{235, 175, 55, 225};
             DrawIcon(g_icons.canister, canX, canY, canSz, canSz, tint);

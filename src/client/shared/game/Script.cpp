@@ -127,6 +127,9 @@ bool ArgValue(const uint8_t* a, int32_t& value) {
 
 bool Running() { return g_depth > 0; }
 
+int g_sharedByMod = 0;
+bool SharedByMod() { return g_sharedByMod > 0; }
+
 bool g_asMission = false;
 void AsMission(bool on) { g_asMission = on; }
 
@@ -190,3 +193,16 @@ std::vector<void*> MadeObjects() {
 }
 
 }  // namespace game::script
+
+extern "C" {
+
+// Interop for standalone ASI mods whose scripted people and cars live in one client only and should be seen by the
+// other players (e.g. RandomEvents.asi: the client near the event runs it). Between on=1 and on=0 the CREATE_CHAR and
+// CREATE_CAR of the mod's own commands are replicated like the game's people and cars. Without it they stay in the game
+// that made them, as another mod's script's do (each game runs such a script for itself). Calls nest; game thread only.
+__declspec(dllexport) void __cdecl CoopShareScriptEntities(int on) {
+    if (on) ++game::script::g_sharedByMod;
+    else if (game::script::g_sharedByMod > 0) --game::script::g_sharedByMod;
+}
+
+}  // extern "C"

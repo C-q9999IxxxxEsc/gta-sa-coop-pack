@@ -298,7 +298,8 @@ void __fastcall HookSetCharCreatedBy(CPed* ped, void* edx, uint8_t by) {
     if (by == 2 && !(Net().IsHost() ? HostReplicating() : HostMissionRecent(0)) &&
         CallMethod<0x598240, void*>((void*)0xBAF670, ped))  // InteriorManager_c::GetPedsInteriorGroup (g_interiorMan)
         Peds::Instance().MarkLocal(ped, false);
-    else if (by == 2 /* PED_MISSION */ && s && !game::script::Running() && !StoryMission(s) && !CourierThread(s))
+    else if (by == 2 /* PED_MISSION */ && s && !game::script::Running() && !game::script::SharedByMod() &&
+             !StoryMission(s) && !CourierThread(s))
         Peds::Instance().MarkLocal(ped, Field<uint8_t>(s, 0xDC) != 0, !_strnicmp((const char*)s + 0x08, "gf", 2));  // m_bIsMission: a side job's
 }
 

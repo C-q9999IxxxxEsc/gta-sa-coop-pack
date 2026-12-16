@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "random-events",
+  "name": "Random Events",
+  "description": "Random street events with choices: hitchhikers, broken-down cars, fights, thieves, gang shakedowns, street races, drunks and thrown car keys. In co-op the nearest player's game runs each event and the others see it.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": false,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "random_events",
+    "kind": "dll",
+    "out": "RandomEvents.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:modpack/hot-reload", "repo:src/client/shared/api"],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32"],
+    "hotReload": true
+  },
+  "install": [
+    {"from": "build:RandomEvents.asi", "to": "scripts/RandomEvents.asi"}
+  ],
+  "configs": [
+    {"from": "RandomEvents.ini", "to": "scripts/RandomEvents.ini", "preserveExisting": true}
+  ]
+}

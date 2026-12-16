@@ -1,0 +1,7 @@
+{
+  "live": {
+    "trigger": "forced event",
+    "verifier": "random_events"
+  },
+  "native": {"sources": ["config.cpp", "catalog.cpp", "coop_sync.cpp", "texts.cpp"]}
+}

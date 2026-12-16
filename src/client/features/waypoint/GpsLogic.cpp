@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <queue>
 
 namespace coop::gps::logic {
 
@@ -119,6 +120,405 @@ DrawPlan PlanDraw(bool hasQuestNodes, bool hasWpNodes, float baseWidth) {
     if (hasQuestNodes) return {true, false, baseWidth, 0.0f};
     if (hasWpNodes) return {false, true, 0.0f, baseWidth};
     return {};
+}
+
+bool StepWaypointArrival(ArrivalTracker& tracker, const ArrivalInput& in) {
+    if (!in.hasLocalWaypoint || in.localBlipHandle == 0) {
+        tracker.Reset();
+        return false;
+    }
+
+    bool changed = !tracker.tracking || tracker.handle != in.localBlipHandle || Dist(tracker.wpPos, in.wpPos) > 2.0f;
+    if (changed) {
+        tracker.Reset();
+        tracker.tracking = true;
+        tracker.handle = in.localBlipHandle;
+        tracker.wpPos = in.wpPos;
+    }
+
+    if (in.menuActive || in.inCutscene || in.inInterior) return false;
+
+    float radius = in.inVehicle ? kDrivingArrivalRadius : kOnFootArrivalRadius;
+    float dist = Dist(in.playerPos, in.wpPos);
+
+    if (!tracker.hasUnpaused) {
+        tracker.hasUnpaused = true;
+        tracker.unpausedMs = in.nowMs;
+        tracker.anchorPos = in.playerPos;
+        tracker.startDist = dist;
+        tracker.armed = dist >= radius;
+        return false;
+    }
+
+    bool gracePassed = in.nowMs >= tracker.unpausedMs && (in.nowMs - tracker.unpausedMs) >= kArrivalGraceMs;
+
+    if (!tracker.armed) {
+        if (dist >= radius + kRearmMargin) {
+            tracker.armed = true;
+            return false;
+        }
+        if (tracker.startDist > kImmediatePinRadius) {
+            bool movedEnough = Dist(in.playerPos, tracker.anchorPos) >= kNearbyMoveMin;
+            bool reachedCloser = dist <= std::min(radius, tracker.startDist * 0.5f);
+            if (gracePassed && movedEnough && reachedCloser) {
+                tracker.Reset();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (gracePassed && dist <= radius) {
+        tracker.Reset();
+        return true;
+    }
+    return false;
+}
+
+bool IsParkingNode(uint32_t flags) {
+    return ((flags >> node_flags::kBehaviourShift) & node_flags::kBehaviourMask) == node_flags::kBehaviourParking;
+}
+
+bool IsDeadEndNode(uint32_t flags) {
+    return (flags & node_flags::kDeadEnd) != 0 || (flags & node_flags::kNumLinksMask) < 2u;
+}
+
+bool IsSwitchedOffNode(uint32_t flags) { return (flags & node_flags::kSwitchedOff) != 0; }
+
+bool IsValidRoadNode(uint32_t area, uint32_t flags) {
+    if (area >= node_flags::kExteriorAreaCount) return false;
+    if ((flags & node_flags::kNumLinksMask) == 0u) return false;
+    if ((flags & node_flags::kWaterNode) != 0u) return false;
+    if ((flags & node_flags::kDisabled) != 0u) return false;
+    if ((flags & node_flags::kRoadBlock) != 0u) return false;
+    if (((flags >> node_flags::kTrafficLevelShift) & node_flags::kTrafficLevelMask) == 0u) return false;
+    if (IsParkingNode(flags)) return false;
+    return true;
+}
+
+bool IsPreferredRoadNode(uint32_t area, uint32_t flags) {
+    return IsValidRoadNode(area, flags) && !IsDeadEndNode(flags) && !IsSwitchedOffNode(flags);
+}
+
+float RoadEdgeCostMultiplier(uint32_t toFlags) {
+    if (IsParkingNode(toFlags)) return 8.0f;
+    if (IsDeadEndNode(toFlags)) return 4.0f;
+    if (IsSwitchedOffNode(toFlags)) return 2.5f;
+    uint32_t trafficLevel = (toFlags >> node_flags::kTrafficLevelShift) & node_flags::kTrafficLevelMask;
+    if (trafficLevel == node_flags::kTrafficLevelHighway) return 0.9f;
+    return 1.0f;
+}
+
+uint32_t SelectStartRoadNode(const IRoadGraph& graph, const game::CVector& from) {
+    struct Ctx {
+        game::CVector from;
+        uint32_t mainClean = kNoNode, mainDrivable = kNoNode, mainAny = kNoNode, fallbackAny = kNoNode;
+        float mainCleanD = 1e30f, mainDrivableD = 1e30f, mainAnyD = 1e30f, fallbackAnyD = 1e30f;
+    } ctx{from};
+
+    graph.ForEachLoadedNode(
+        [](const RoadNodeInfo& node, void* raw) {
+            auto& c = *static_cast<Ctx*>(raw);
+            uint32_t area = node.addr & 0xFFFFu;
+            if (!IsValidRoadNode(area, node.flags)) return;
+            float d = std::hypot(node.pos.x - c.from.x, node.pos.y - c.from.y) +
+                      3.0f * std::fabs(node.pos.z - c.from.z);
+            if (node.floodFill == node_flags::kMainRoadFloodFill) {
+                if (!IsDeadEndNode(node.flags) && !IsSwitchedOffNode(node.flags) && d < c.mainCleanD) {
+                    c.mainCleanD = d;
+                    c.mainClean = node.addr;
+                }
+                if (!IsDeadEndNode(node.flags) && d < c.mainDrivableD) {
+                    c.mainDrivableD = d;
+                    c.mainDrivable = node.addr;
+                }
+                if (d < c.mainAnyD) {
+                    c.mainAnyD = d;
+                    c.mainAny = node.addr;
+                }
+            }
+            if (d < c.fallbackAnyD) {
+                c.fallbackAnyD = d;
+                c.fallbackAny = node.addr;
+            }
+        },
+        &ctx);
+
+    if (ctx.mainDrivable != kNoNode && ctx.mainDrivableD <= 500.0f) {
+        if (ctx.mainClean != kNoNode && ctx.mainCleanD <= ctx.mainDrivableD + 20.0f) return ctx.mainClean;
+        return ctx.mainDrivable;
+    }
+    if (ctx.mainAny != kNoNode && ctx.mainAnyD <= 500.0f) return ctx.mainAny;
+    if (ctx.mainClean != kNoNode) return ctx.mainClean;
+    if (ctx.mainDrivable != kNoNode) return ctx.mainDrivable;
+    if (ctx.mainAny != kNoNode) return ctx.mainAny;
+    return ctx.fallbackAny;
+}
+
+uint32_t SelectTargetRoadNode(const IRoadGraph& graph, game::CVector2D to, uint8_t floodFill, float* outDist) {
+    struct Ctx {
+        game::CVector2D to;
+        uint8_t fill;
+        uint32_t pref = kNoNode, driv = kNoNode, any = kNoNode;
+        float prefD = 1e30f, drivD = 1e30f, anyD = 1e30f;
+    } ctx{to, floodFill};
+
+    graph.ForEachLoadedNode(
+        [](const RoadNodeInfo& node, void* raw) {
+            auto& c = *static_cast<Ctx*>(raw);
+            uint32_t area = node.addr & 0xFFFFu;
+            if (node.floodFill != c.fill || !IsValidRoadNode(area, node.flags)) return;
+            float d = Dist({node.pos.x, node.pos.y}, c.to);
+            if (!IsDeadEndNode(node.flags) && !IsSwitchedOffNode(node.flags) && d < c.prefD) {
+                c.prefD = d;
+                c.pref = node.addr;
+            }
+            if (!IsDeadEndNode(node.flags) && d < c.drivD) {
+                c.drivD = d;
+                c.driv = node.addr;
+            }
+            if (d < c.anyD) {
+                c.anyD = d;
+                c.any = node.addr;
+            }
+        },
+        &ctx);
+
+    uint32_t chosen = kNoNode;
+    float chosenD = 1e30f;
+    // Allow quiet/cul-de-sac street target (like Grove Street) when placed directly on it.
+    if (ctx.driv != kNoNode && ctx.drivD <= 35.0f && (ctx.pref == kNoNode || ctx.drivD + 20.0f < ctx.prefD)) {
+        chosen = ctx.driv;
+        chosenD = ctx.drivD;
+    } else if (ctx.pref != kNoNode) {
+        chosen = ctx.pref;
+        chosenD = ctx.prefD;
+    } else if (ctx.driv != kNoNode) {
+        chosen = ctx.driv;
+        chosenD = ctx.drivD;
+    } else {
+        chosen = ctx.any;
+        chosenD = ctx.anyD;
+    }
+    if (outDist) *outDist = chosenD;
+    return chosen;
+}
+
+namespace {
+
+struct VisitedNode {
+    uint32_t addr = kNoNode;
+    game::CVector2D pos{};
+    float g = 1e30f;
+    int32_t parent = -1;
+    uint32_t flags = 0;
+    bool closed = false;
+};
+
+struct AddrMap {
+    struct Entry {
+        uint32_t key = kNoNode;
+        int32_t idx = -1;
+    };
+    std::vector<Entry> table;
+    uint32_t mask = 0;
+
+    explicit AddrMap(size_t expectedNodes) {
+        size_t cap = 1024u;
+        while (cap < expectedNodes * 4u) cap <<= 1u;
+        table.assign(cap, {});
+        mask = static_cast<uint32_t>(cap - 1u);
+    }
+
+    static uint32_t Hash(uint32_t k) {
+        k ^= k >> 16;
+        k *= 0x7feb352du;
+        k ^= k >> 15;
+        k *= 0x846ca68bu;
+        k ^= k >> 16;
+        return k;
+    }
+
+    int32_t Find(uint32_t key) const {
+        uint32_t slot = Hash(key) & mask;
+        for (size_t probes = 0; probes < table.size(); ++probes) {
+            const Entry& e = table[slot];
+            if (e.idx < 0) return -1;
+            if (e.key == key) return e.idx;
+            slot = (slot + 1u) & mask;
+        }
+        return -1;
+    }
+
+    void Insert(uint32_t key, int32_t idx) {
+        uint32_t slot = Hash(key) & mask;
+        for (size_t probes = 0; probes < table.size(); ++probes) {
+            Entry& e = table[slot];
+            if (e.idx < 0 || e.key == key) {
+                e.key = key;
+                e.idx = idx;
+                return;
+            }
+            slot = (slot + 1u) & mask;
+        }
+    }
+};
+
+struct HeapItem {
+    float f = 0.0f;
+    float g = 0.0f;
+    int32_t idx = -1;
+    bool operator>(const HeapItem& o) const { return f > o.f; }
+};
+
+}  // namespace
+
+PlannedRoute PlanRoadRoute(const IRoadGraph& graph, const game::CVector& from, game::CVector2D to,
+                           size_t maxExpansions) {
+    PlannedRoute out{};
+    if (maxExpansions == 0u) return out;
+
+    uint32_t startAddr = SelectStartRoadNode(graph, from);
+    if (startAddr == kNoNode) return out;
+    RoadNodeInfo startInfo{};
+    if (!graph.GetNode(startAddr, startInfo)) return out;
+    if (!IsValidRoadNode(startAddr & 0xFFFFu, startInfo.flags)) return out;
+
+    float endSnap = 1e30f;
+    uint32_t endAddr = SelectTargetRoadNode(graph, to, startInfo.floodFill, &endSnap);
+    bool hasExactGoal = (endAddr != kNoNode && endSnap <= kExactGoalSnapLimit);
+    if (hasExactGoal && endAddr == startAddr) return out;
+
+    game::CVector2D goalPos = to;
+    if (hasExactGoal) {
+        RoadNodeInfo endInfo{};
+        if (graph.GetNode(endAddr, endInfo)) goalPos = {endInfo.pos.x, endInfo.pos.y};
+    }
+
+    // Admissible heuristic when exact goal is in loaded graph (min edge mult = 0.9);
+    // slightly greedy toward target when pushing to loaded-area frontier.
+    const float hWeight = hasExactGoal ? 0.9f : 1.05f;
+    auto heuristic = [&](game::CVector2D p) { return Dist(p, goalPos) * hWeight; };
+
+    std::vector<VisitedNode> visited;
+    const size_t maxVisited = maxExpansions * 3u;
+    visited.reserve(std::min<size_t>(maxVisited, 18000u));
+    AddrMap indexByAddr(maxVisited);
+    std::priority_queue<HeapItem, std::vector<HeapItem>, std::greater<HeapItem>> open;
+
+    game::CVector2D startPos{startInfo.pos.x, startInfo.pos.y};
+    visited.push_back({startAddr, startPos, 0.0f, -1, startInfo.flags, false});
+    indexByAddr.Insert(startAddr, 0);
+    open.push({heuristic(startPos), 0.0f, 0});
+
+    float startDistToTarget = Dist(startPos, to);
+    int32_t bestFrontierIdx = 0;
+    float bestFrontierDist = startDistToTarget;
+    int32_t bestCleanIdx = IsPreferredRoadNode(startAddr & 0xFFFFu, startInfo.flags) ? 0 : -1;
+    float bestCleanDist = bestCleanIdx >= 0 ? startDistToTarget : 1e30f;
+
+    int32_t goalIdx = -1;
+    size_t expanded = 0;
+    RoadLink links[16];
+
+    while (!open.empty() && expanded < maxExpansions) {
+        HeapItem top = open.top();
+        open.pop();
+        VisitedNode& curRef = visited[static_cast<size_t>(top.idx)];
+        if (curRef.closed) continue;
+        curRef.closed = true;
+        const uint32_t curAddr = curRef.addr;
+        const game::CVector2D curPos = curRef.pos;
+        const float curG = curRef.g;
+        const uint32_t curFlags = curRef.flags;
+        ++expanded;
+
+        float distToTarget = Dist(curPos, to);
+        if (distToTarget < bestFrontierDist) {
+            bestFrontierDist = distToTarget;
+            bestFrontierIdx = top.idx;
+        }
+        if (IsPreferredRoadNode(curAddr & 0xFFFFu, curFlags) && distToTarget < bestCleanDist) {
+            bestCleanDist = distToTarget;
+            bestCleanIdx = top.idx;
+        }
+
+        if (hasExactGoal && curAddr == endAddr) {
+            goalIdx = top.idx;
+            break;
+        }
+
+        size_t linkCount = graph.GetLinks(curAddr, links, 16u);
+        for (size_t k = 0; k < linkCount; ++k) {
+            uint32_t nextAddr = links[k].to;
+            uint32_t nextArea = nextAddr & 0xFFFFu;
+            RoadNodeInfo nextInfo{};
+            if (!graph.GetNode(nextAddr, nextInfo)) continue;
+            if (nextInfo.floodFill != startInfo.floodFill) continue;
+            if (!IsValidRoadNode(nextArea, nextInfo.flags)) continue;
+
+            float step = std::max<float>(static_cast<float>(links[k].length), 1.0f);
+            float ng = curG + step * RoadEdgeCostMultiplier(nextInfo.flags);
+            int32_t nextIdx = indexByAddr.Find(nextAddr);
+            if (nextIdx < 0) {
+                if (visited.size() >= maxVisited) continue;
+                nextIdx = static_cast<int32_t>(visited.size());
+                game::CVector2D nextPos{nextInfo.pos.x, nextInfo.pos.y};
+                visited.push_back({nextAddr, nextPos, ng, top.idx, nextInfo.flags, false});
+                indexByAddr.Insert(nextAddr, nextIdx);
+                open.push({ng + heuristic(nextPos), ng, nextIdx});
+            } else {
+                VisitedNode& vn = visited[static_cast<size_t>(nextIdx)];
+                if (!vn.closed && ng < vn.g) {
+                    vn.g = ng;
+                    vn.parent = top.idx;
+                    open.push({ng + heuristic(vn.pos), ng, nextIdx});
+                }
+            }
+        }
+    }
+
+    int32_t destIdx = -1;
+    if (goalIdx >= 0) {
+        destIdx = goalIdx;
+        out.exactTarget = true;
+    } else {
+        int32_t chosen =
+            (bestCleanIdx >= 0 && bestCleanDist <= bestFrontierDist + 80.0f) ? bestCleanIdx : bestFrontierIdx;
+        if (chosen > 0 && Dist(visited[static_cast<size_t>(chosen)].pos, to) < startDistToTarget - 1.0f) {
+            destIdx = chosen;
+        }
+    }
+
+    if (destIdx <= 0) return out;
+
+    // Reconstruct path from destIdx back to start (idx 0), then reverse.
+    std::vector<int32_t> rev;
+    rev.reserve(256u);
+    for (int32_t cur = destIdx; cur >= 0 && rev.size() <= visited.size();
+         cur = visited[static_cast<size_t>(cur)].parent) {
+        rev.push_back(cur);
+        if (cur == 0) break;
+    }
+    if (rev.size() < 2u || rev.back() != 0) return out;
+    std::reverse(rev.begin(), rev.end());
+    if (rev.size() > kMaxRouteNodes) rev.resize(kMaxRouteNodes);
+
+    out.nodeAddrs.reserve(rev.size());
+    out.positions.reserve(rev.size());
+    for (int32_t idx : rev) {
+        const VisitedNode& vn = visited[static_cast<size_t>(idx)];
+        out.nodeAddrs.push_back(vn.addr);
+        out.positions.push_back(vn.pos);
+    }
+
+    if (out.exactTarget) {
+        out.reach = 1.0f;
+    } else {
+        float endDist = Dist(out.positions.back(), to);
+        out.reach = std::clamp(1.0f - endDist / std::max(startDistToTarget, 1.0f), 0.0f, 1.0f);
+    }
+    return out;
 }
 
 }  // namespace coop::gps::logic

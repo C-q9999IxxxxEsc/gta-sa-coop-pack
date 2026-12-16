@@ -1,8 +1,9 @@
 // The road routes on the radar in a car, as GTA V and the SA GPS mods draw them: red to the player's own waypoint (or to
 // the other player's when there is none), in the colour of the player who set it when it chose one for its mark (10.11),
 // and yellow to the mission's destination. Both routes coexist when both targets are active so placing a map waypoint does
-// not override an active quest route. The game's car path finder (CPathFind::DoPathSearch) finds them about once a second;
-// Waypoints' hook of CRadar::DrawBlips draws them first, under the blips.
+// not override an active quest route. Routes are planned via A* directly over ThePaths' loaded vehicle nodes (filtering
+// invalid, water, disabled, roadblock, non-road, and parking nodes, and pushing cleanly to the furthest valid road
+// frontier when a target lies outside loaded areas); Waypoints' hook of CRadar::DrawBlips draws them first, under blips.
 #include "features/waypoint/Gps.h"
 
 #include <algorithm>
@@ -24,12 +25,9 @@ namespace {
 using namespace game;
 using namespace gps::logic;
 
-constexpr uintptr_t kPaths = 0x96F050;    // ThePaths
-constexpr uint32_t kNoNode = 0xFFFFFFFF;  // CNodeAddress: the area in the low word, the node in the high one
-constexpr int kMaxNodes = 1000;
+constexpr uintptr_t kPaths = 0x96F050;  // ThePaths
 
 RouteSlot g_quest{"quest"}, g_waypoint{"waypoint"};
-uint32_t g_found[kMaxNodes];
 CVector2D g_partner;
 CRGBA g_partnerColour = kRed;  // the other player's waypoint's (DrawRoute)
 bool g_partnerOn = false, g_requested = false;
@@ -48,67 +46,89 @@ bool PathsInPlace() {
     return ok;
 }
 
-uint8_t* AreaNodes(uint32_t area) { return Ref<uint8_t*>(kPaths + 0x804 + area * 4); }  // CPathFind::m_pPathNodes
-// a node of a loaded area (CPathNode, 0x1C bytes), or null
-const uint8_t* Node(uint32_t a) {
-    uint32_t area = a & 0xFFFF, id = a >> 16;
-    if (area >= 72 || !AreaNodes(area) || id >= Ref<uint32_t>(kPaths + 0xFA4 + area * 4)) return nullptr;  // m_anNumNodes
-    return AreaNodes(area) + id * 0x1C;
-}
-CVector2D NodePos(const uint8_t* n) { return {Field<int16_t>(n, 0x08) / 8.0f, Field<int16_t>(n, 0x0A) / 8.0f}; }
+uint8_t* AreaNodes(uint32_t area) { return Ref<uint8_t*>(kPaths + 0x804 + area * 4); }          // m_pPathNodes
+uint32_t* AreaLinks(uint32_t area) { return Ref<uint32_t*>(kPaths + 0xA44 + area * 4); }        // m_pPathLinks
+uint8_t* AreaLinkLengths(uint32_t area) { return Ref<uint8_t*>(kPaths + 0xB64 + area * 4); }    // m_pLinkLengths
+uint32_t AreaNumVehicleNodes(uint32_t area) { return Ref<uint32_t>(kPaths + 0x10C4 + area * 4); }  // m_anNumVehicleNodes
 
-// The car node of the player's road network (flood fill) nearest to p on the map. A waypoint has no height (0), and the
-// game's own pick weighs the height three times: on a hill it would take a road below.
-uint32_t Nearest(CVector2D p, uint8_t fill) {
-    uint32_t best = kNoNode;
-    float bestD = 1e30f;
-    for (uint32_t area = 0; area < 64; ++area) {
+// Read-only view of GTA SA 1.0 US ThePaths loaded exterior vehicle nodes (areas 0..63).
+class ThePathsGraph final : public IRoadGraph {
+public:
+    bool GetNode(uint32_t addr, RoadNodeInfo& out) const override {
+        uint32_t area = addr & 0xFFFFu;
+        uint32_t id = addr >> 16;
+        if (area >= node_flags::kExteriorAreaCount) return false;
         const uint8_t* nodes = AreaNodes(area);
-        uint32_t n = nodes ? Ref<uint32_t>(kPaths + 0x10C4 + area * 4) : 0;  // m_anNumVehicleNodes: they come first
-        for (uint32_t i = 0; i < n; ++i) {
-            const uint8_t* node = nodes + i * 0x1C;
-            if (node[0x17] != fill || (node[0x18] & 0x80)) continue;  // m_nFloodFill, m_bWaterNode
-            CVector2D q = NodePos(node);
-            float d = (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y);
-            if (d < bestD) bestD = d, best = area | i << 16;
+        if (!nodes || id >= AreaNumVehicleNodes(area)) return false;
+        const uint8_t* n = nodes + id * 0x1C;
+        out.addr = addr;
+        out.pos = {Field<int16_t>(n, 0x08) / 8.0f, Field<int16_t>(n, 0x0A) / 8.0f, Field<int16_t>(n, 0x0C) / 8.0f};
+        out.floodFill = n[0x17];
+        out.flags = Field<uint32_t>(n, 0x18);
+        return true;
+    }
+
+    size_t GetLinks(uint32_t addr, RoadLink* out, size_t cap) const override {
+        uint32_t area = addr & 0xFFFFu;
+        uint32_t id = addr >> 16;
+        if (area >= node_flags::kExteriorAreaCount) return 0u;
+        const uint8_t* nodes = AreaNodes(area);
+        const uint32_t* links = AreaLinks(area);
+        const uint8_t* lengths = AreaLinkLengths(area);
+        if (!nodes || !links || !lengths || id >= AreaNumVehicleNodes(area)) return 0u;
+        const uint8_t* n = nodes + id * 0x1C;
+        uint32_t flags = Field<uint32_t>(n, 0x18);
+        uint32_t numLinks = flags & node_flags::kNumLinksMask;
+        int16_t baseLink = Field<int16_t>(n, 0x10);
+        if (baseLink < 0) return 0u;
+
+        size_t written = 0u;
+        for (uint32_t k = 0; k < numLinks && written < cap; ++k) {
+            uint32_t to = links[static_cast<uint32_t>(baseLink) + k];
+            uint32_t toArea = to & 0xFFFFu;
+            uint32_t toId = to >> 16;
+            if (toArea >= node_flags::kExteriorAreaCount) continue;
+            if (!AreaNodes(toArea) || toId >= AreaNumVehicleNodes(toArea)) continue;
+            out[written++] = {to, lengths[static_cast<uint32_t>(baseLink) + k]};
+        }
+        return written;
+    }
+
+    void ForEachLoadedNode(void (*cb)(const RoadNodeInfo& node, void* ctx), void* ctx) const override {
+        for (uint32_t area = 0; area < node_flags::kExteriorAreaCount; ++area) {
+            const uint8_t* nodes = AreaNodes(area);
+            if (!nodes) continue;
+            uint32_t count = AreaNumVehicleNodes(area);
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint8_t* n = nodes + i * 0x1C;
+                RoadNodeInfo info{};
+                info.addr = area | (i << 16);
+                info.pos = {Field<int16_t>(n, 0x08) / 8.0f, Field<int16_t>(n, 0x0A) / 8.0f,
+                            Field<int16_t>(n, 0x0C) / 8.0f};
+                info.floodFill = n[0x17];
+                info.flags = Field<uint32_t>(n, 0x18);
+                cb(info, ctx);
+            }
         }
     }
-    return best;
-}
+};
 
-// The route from the car to the target, else to a point halfway there, a quarter of the way...: the game's search gives
-// up past 4950 nodes (aNodesToBeCleared), a long way through a city. A target in areas not loaded yet gives the route
-// to the nearest loaded road, and the next search goes on from there.
 void Search(RouteSlot& r, const CVector& from, CVector2D to) {
     r.nodes.clear();
-    uint32_t start = kNoNode, last = kNoNode;
-    // CPathFind::FindNodeClosestToCoors(car nodes, any distance): the height helps here (a bridge over a road)
-    CallMethod<0x44F460>((void*)kPaths, &start, from.x, from.y, from.z, 0, 999999.0f, 0, 0, 0, 0, 0);
-    const uint8_t* s = Node(start);
-    float reach = -1.0f;
-    for (float t = 1.0f; s && t > 0.1f && reach < 0; t *= 0.5f) {
-        CVector2D p{from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t};
-        uint32_t end = Nearest(p, s[0x17]);
-        if (end == kNoNode || end == start) break;
-        if (end == last) continue;
-        last = end;
-        int16_t count = 0;
-        float distance = 0.0f;
-        // CPathFind::DoPathSearch(car nodes, origin and its node, target, out nodes, out count, room, out distance, max
-        // distance, the target's node, max depth, keep to the lane, a node to avoid, water links, boats)
-        CallMethod<0x4515D0>((void*)kPaths, 0, from.x, from.y, from.z, start, p.x, p.y, 0.0f, g_found, &count, kMaxNodes,
-                             &distance, 999999.0f, &end, 999999.0f, 0, kNoNode, 0, 0);
-        for (int i = 0; i < count && i < kMaxNodes; ++i) {
-            const uint8_t* n = Node(g_found[i]);
-            if (!n) break;
-            r.nodes.push_back(NodePos(n));
-        }
-        if (r.nodes.size() >= 2) reach = t;
-        else r.nodes.clear();
+    r.nodeAddrs.clear();
+    ThePathsGraph graph;
+    PlannedRoute planned = PlanRoadRoute(graph, from, to);
+    r.nodes = std::move(planned.positions);
+    r.nodeAddrs = std::move(planned.nodeAddrs);
+    float reach = r.nodes.size() >= 2 ? planned.reach : -1.0f;
+    if (r.nodes.size() < 2) {
+        r.nodes.clear();
+        r.nodeAddrs.clear();
     }
-    if (reach != r.reach) {
+    if (std::fabs(reach - r.reach) > 0.05f || (reach < 0) != (r.reach < 0)) {
         if (reach < 0) LOGD("GPS (%s): no route to %.0f, %.0f", r.name, to.x, to.y);
-        else LOGD("GPS (%s): %u nodes, %.0f%% of the way to %.0f, %.0f", r.name, (unsigned)r.nodes.size(), reach * 100.0f, to.x, to.y);
+        else LOGD("GPS (%s): %u nodes, %.0f%% of the way to %.0f, %.0f", r.name, (unsigned)r.nodes.size(),
+                  reach * 100.0f, to.x, to.y);
         r.reach = reach;
     }
 }
@@ -321,9 +341,13 @@ void gps::DrawRoute(const game::CVector2D* remote, const game::CRGBA* remoteColo
 
 gps::State gps::DebugState() {
     auto snap = [](const RouteSlot& r) {
-        return gps::RouteState{r.on, r.nodes.size(), r.target, r.colour, r.drawnFrames};
+        return gps::RouteState{r.on, r.nodes.size(), r.target, r.colour, r.drawnFrames, r.reach};
     };
     return gps::State{snap(g_quest), snap(g_waypoint), g_bothDrawnFrames};
+}
+
+std::vector<uint32_t> gps::DebugRouteAddrs(bool quest) {
+    return quest ? g_quest.nodeAddrs : g_waypoint.nodeAddrs;
 }
 
 }  // namespace coop

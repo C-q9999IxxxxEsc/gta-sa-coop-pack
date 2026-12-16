@@ -2,7 +2,7 @@
 // The road route to the map target on the radar while driving (Gps.cpp).
 #include <cstddef>
 #include <cstdint>
-#include <map>
+#include <vector>
 
 #include "shared/game/Types.h"
 
@@ -14,6 +14,7 @@ struct RouteState {
     game::CVector2D target{};
     game::CRGBA colour{};
     uint32_t drawnFrames = 0;
+    float reach = -1.0f;
 };
 
 struct State {
@@ -30,5 +31,8 @@ void DrawRoute(const game::CVector2D* remote, const game::CRGBA* remoteColour);
 
 // Read-only snapshot of active GPS routes and draw counters (for gameplay tests and diagnostics).
 State DebugState();
+
+// Snapshot of CNodeAddress entries for the active quest (quest=true) or waypoint (quest=false) route.
+std::vector<uint32_t> DebugRouteAddrs(bool quest);
 
 }  // namespace coop::gps

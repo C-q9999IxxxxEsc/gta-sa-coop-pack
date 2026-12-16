@@ -45,6 +45,34 @@
         "assertion": "quest-wider-than-waypoint",
         "before": "if (hasQuestNodes && hasWpNodes) return {true, true, baseWidth * 1.2f, baseWidth * 0.75f};",
         "after": "if (hasQuestNodes && hasWpNodes) return {true, true, baseWidth, baseWidth};"
+      },
+      "delete-stationary-self-pin": {
+        "source": "GpsLogic.cpp",
+        "case": "property-arrival-stationary-and-mode",
+        "assertion": "keep-stationary-self-pin",
+        "before": "tracker.armed = dist >= radius;",
+        "after": "tracker.armed = true;"
+      },
+      "use-driving-radius-on-foot": {
+        "source": "GpsLogic.cpp",
+        "case": "property-arrival-stationary-and-mode",
+        "assertion": "onfoot-uses-tighter-radius",
+        "before": "float radius = in.inVehicle ? kDrivingArrivalRadius : kOnFootArrivalRadius;",
+        "after": "float radius = kDrivingArrivalRadius;"
+      },
+      "allow-disabled-road-nodes": {
+        "source": "GpsLogic.cpp",
+        "case": "property-node-filter-rejects-invalid",
+        "assertion": "matches-valid-road-rules",
+        "before": "if ((flags & node_flags::kDisabled) != 0u) return false;",
+        "after": "if (false && (flags & node_flags::kDisabled) != 0u) return false;"
+      },
+      "skip-astar-node-validity-check": {
+        "source": "GpsLogic.cpp",
+        "case": "property-route-stays-on-valid-roads",
+        "assertion": "all-route-nodes-valid",
+        "before": "if (!IsValidRoadNode(nextArea, nextInfo.flags)) continue;",
+        "after": "if (false && !IsValidRoadNode(nextArea, nextInfo.flags)) continue;"
       }
     }
   }

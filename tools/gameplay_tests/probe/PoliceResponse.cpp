@@ -1,5 +1,6 @@
 #include "PoliceResponse.h"
 #include <windows.h>
+#include <cstring>
 
 #include "shared/game/Script.h"
 
@@ -22,7 +23,7 @@ void PoliceResponse::ArrangeDriver(int model) {
     ambientBridge.assign = [](uint32_t world, const Identity* cop, const Identity* target, uint8_t longRange) {
         auto& test = *active;
         auto result = test.real.assign(world, cop, target, longRange);
-        if (test.triggered && (cop->handle == test.officer || target->handle == test.suspect)) {
+        if ((test.triggered || test.Paired()) && (cop->handle == test.officer || target->handle == test.suspect)) {
             ++test.attempts;
             test.selected = cop->handle;
             test.assignedTarget = target->handle;
@@ -39,12 +40,38 @@ void PoliceResponse::ArrangeDriver(int model) {
         }
     };
 
-    recorder.Install(ambientBridge, RunId(), model);
+    recorder.Install(ambientBridge, RunId(), model, [](const flight::Packet& packet, uint32_t now) {
+        if (!active->Paired() || active->Finished()) return;
+        active->nomination = packet;
+        active->packetTime = now;
+        active->Record("nomination received");
+        active->packetTime = 0;
+        active->triggered = true;
+        uint32_t observed;
+        std::memcpy(&observed, packet.bytes.data() + 12, sizeof(observed));
+        if (!active->Observer() && now - observed > 1000 && !active->expired) {
+            active->expired = true;
+            active->Signal("expired");
+        }
+    });
     fixture.QuietStreet();
-    fixture.Teleport({2490, -1666, 13.5f});
+    fixture.Teleport({Paired() && !Observer() ? 2484.f : 2490.f, -1666, 13.5f});
+    victim = fixture.player;
+    if (Observer()) {
+        Setup("mirrors", "matching network NPCs and stable remote driver", 12000,
+              [this, model] { return ResolvePair(model); });
+        Setup("baseline", "remote driver and observer baseline", 4000, [this] { return triggered; });
+        return;
+    }
     Setup("stream", "street collision and native driver", 8000, [this, model] {
         CVector road{2486, -1660, 12.5f}, pavement{2496, -1660, 12.5f};
         if (!fixture.Stream({model, 284, 280, 7}) || !fixture.Ground(road) || !fixture.Ground(pavement)) return false;
+        if (Paired()) {
+            Ped remote{};
+            if (!real.network(peer, 0, &remote) || remote.age > 500 ||
+                std::abs(remote.pos.x - 2490) > 3 || std::abs(remote.pos.y + 1666) > 3) return false;
+            victim = remote.id.handle;
+        }
         suspect = fixture.Civilian(7, pavement);
         if (!Expect(suspect >= 0, "civilian spawn failed")) return false;
         vehicle = fixture.Vehicle(model, road);
@@ -52,7 +79,8 @@ void PoliceResponse::ArrangeDriver(int model) {
         officer = fixture.PoliceDriver(vehicle);
         return Expect(officer >= 0, "missing solo native driver");
     });
-    Setup("baseline", "stable eligible driver and observer baseline", 4000, [this] { return triggered; });
+    Setup("baseline", "stable eligible driver and observer baseline", 5000,
+          [this] { return Paired() ? published : triggered; });
 }
 
 void PoliceResponse::Reset() {
@@ -67,12 +95,12 @@ void PoliceResponse::Reset() {
 // Called by the actual ASI's Observe. Keep the whole pool; change exactly one victim sample.
 void PoliceResponse::Sample(Ped* pool, uint32_t count) {
     if (ending) {
-        recorder.Mark(flight::EndIncident, fixture.player, suspect, officer);
+        recorder.Mark(flight::EndIncident, victim, suspect, officer);
         ending = false;
     }
-    if (officer < 0 || triggered || Finished()) return;
-    if (!last.stable || last.busy || last.status != 7 || last.seat != -1 ||
-        last.slots != std::array{-1, -1, -1, 711, 709}) {
+    if (officer < 0 || triggered || published || Finished()) return;
+    if (!last.stable || last.seat != -1 || (!Observer() && (last.busy || last.status != 7 ||
+        last.slots != std::array{-1, -1, -1, 711, 709}))) {
         samples = 0;
         return;
     }
@@ -82,11 +110,15 @@ void PoliceResponse::Sample(Ped* pool, uint32_t count) {
         Ped& p = pool[i];
         if (p.id.handle == officer) c = &p;
         if (p.id.handle == suspect) s = &p;
-        if (p.id.handle == fixture.player && p.id.player && p.id.owner == frame.local && p.alive && p.area == 0) victim = &p;
+        if (p.id.handle == this->victim && p.id.player && p.alive && p.area == 0) victim = &p;
     }
+    int owner = Observer() ? peer : frame.local;
+    int sender = Paired() && !Observer() ? peer : frame.local;
     if (!victim || !s || !c || !c->patrolSeat || !c->eligible || !c->alive || c->type != Cop ||
-        c->id.owner != frame.local || !s->alive || !s->eligible || s->type != PED_TYPE_CIVMALE ||
-        s->id.owner != frame.local || s->fireType != 0 || s->area != 0 || c->area != 0 || !FreeRoam()) return;
+        victim->id.owner != sender || c->id.owner != owner || !s->alive || !s->eligible || s->type != PED_TYPE_CIVMALE ||
+        s->id.owner != owner || s->fireType != 0 || s->area != 0 || c->area != 0 || !FreeRoam()) return;
+    if (Paired() && (!s->id.netId || !c->id.netId || s->age > 500 || c->age > 500)) return;
+    if (Observer() && (s->id.netId != suspectNet || c->id.netId != officerNet)) return;
     auto range = [&](const Ped& p) {
         return CVector{p.pos.x - s->pos.x, p.pos.y - s->pos.y, p.pos.z - s->pos.z}.Length();
     };
@@ -100,14 +132,26 @@ void PoliceResponse::Sample(Ped* pool, uint32_t count) {
         }
     }
     if (++samples == 1) {
-        recorder.Mark(flight::Baseline, fixture.player, suspect, officer);
+        recorder.Mark(flight::Baseline, this->victim, suspect, officer);
+        if (Observer() && !armed) {
+            armed = true;
+            Signal("armed");
+        }
         return Record("seeded");
+    }
+    if (Observer() && !Signalled("armed")) return;
+    if (Paired() && !Observer()) {
+        officerNet = c->id.netId;
+        suspectNet = s->id.netId;
+        published = true;
+        Record("pair announced");
+        return Signal("roster");
     }
     victim->event = 9;
     victim->source = suspect;
     victim->damageTime = frame.gameTime;
     triggered = true;
-    recorder.Mark(flight::Damage, fixture.player, suspect, officer);
+    recorder.Mark(flight::Damage, this->victim, suspect, officer);
     Record("synthetic damage");
 }
 
@@ -119,20 +163,24 @@ void PoliceResponse::Observe() {
     Ped c;
     Task t;
     State now;
-    if (!Expect(real.resolve(officer, &c) && c.alive && now.Read(officer, vehicle) &&
-                real.inspect(&c.id, retired < 0 ? token : 0, &t), "lost officer")) return;
+    if (!Expect(real.resolve(officer, &c) && c.alive && now.Read(officer, vehicle), "lost officer")) return;
+    if (officerNet && !Expect(c.id.owner == (Observer() ? peer : frame.local) && c.id.netId == officerNet,
+                              "officer ownership changed")) return;
+    if (!Observer() && !Expect(real.inspect(&c.id, retired < 0 ? token : 0, &t), "lost task lookup")) return;
     now.eligible = c.eligible;
     now.stable = c.patrolSeat;
     now.foot = c.onFoot;
-    now.busy = t.busy;
-    now.status = t.status;
-    now.target = t.target;
-    now.matching = t.matching;
+    if (!Observer()) {
+        now.busy = t.busy;
+        now.status = t.status;
+        now.target = t.target;
+        now.matching = t.matching;
+    }
     if (now != last) {
         last = now;
         Record("transition");
     }
-    Expect(attempts <= 1, "repeated assignment");
+    Expect(attempts <= (Observer() || expired ? 0 : 1), "unexpected assignment");
 }
 
 bool PoliceResponse::Assigned() {
@@ -174,11 +222,17 @@ void PoliceResponse::Metrics(std::ostream& out) const {
 void PoliceResponse::Details(std::ostream& out) const {
     out << ",\"selected\":" << selected << ",\"assigned_target\":" << assignedTarget
         << ",\"token\":" << token << ",\"retire_mode\":" << retired;
-    for (auto [role, handle] : {std::pair{"officer", officer}, {"suspect", suspect}, {"victim", fixture.player}}) {
+    if (packetTime) {
+        out << ",\"sender\":" << int(nomination.sender) << ",\"received_ms\":" << packetTime << ",\"packet\":[";
+        for (size_t i = 0; i < nomination.bytes.size(); ++i) out << (i ? "," : "") << int(nomination.bytes[i]);
+        out << "]";
+    }
+    for (auto [role, handle] : {std::pair{"officer", officer}, {"suspect", suspect}, {"victim", victim}}) {
         Ped p;
         if (!real.resolve(handle, &p)) continue;
         out << ",\"" << role << "\":{\"handle\":" << handle << ",\"owner\":" << int(p.id.owner)
-            << ",\"net_id\":" << p.id.netId << ",\"area\":" << int(p.area) << ",\"alive\":" << int(p.alive)
+            << ",\"net_id\":" << p.id.netId << ",\"state_ms\":" << p.stateTime << ",\"age_ms\":" << p.age
+            << ",\"area\":" << int(p.area) << ",\"alive\":" << int(p.alive)
             << ",\"type\":" << int(p.type) << ",\"eligible\":" << int(p.eligible)
             << ",\"pos\":[" << p.pos.x << ',' << p.pos.y << ',' << p.pos.z << "]}";
     }

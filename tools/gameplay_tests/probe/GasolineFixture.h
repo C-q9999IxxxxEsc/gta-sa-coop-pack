@@ -1,6 +1,6 @@
 #pragma once
 #include "Scenario.h"
-#include "shared/api/VehicleFuelApi.h"
+#include "../FuelFlight.h"
 
 namespace coop {
 extern fuel::Api fuelBridge;
@@ -13,7 +13,7 @@ namespace coop::test {
 class GasolineFixture : public Scenario {
 protected:
     bool AllowInVehicle() const override { return true; }
-    void InstallBridge();
+    void InstallBridge(fueltrace::Scenario scenario);
     void SeedFuelOnce(int handle, int fuelValue);
     void PulseBuyCanister();
     void HoldUseCanister(bool held);
@@ -25,7 +25,6 @@ protected:
     int vehHandle = -1;
     int32_t lastReportedHandle = -1;
     int32_t lastFuel = -1;
-    int32_t initialMoney = 0;
     uint8_t lastStalled = 0;
     uint8_t lastRefueling = 0;
     uint8_t lastHasCanister = 0;
@@ -39,6 +38,12 @@ private:
     bool hooked = false;
     bool pendingBuy = false;
     bool holdingUse = false;
+    trace::Ring<fueltrace::Header, fueltrace::Tick> recorder;
+    fuel::Frame fuelFrame{};
+    uint32_t tickMs = 0, tick = 0;
+    uint16_t reportedNetId = 0;
+    int32_t engineTarget = -1;
+    bool seededInput = false;
     int32_t pendingForceHandle = -1;
     int32_t pendingForceFuel = -1;
 
@@ -49,7 +54,6 @@ private:
     static int __cdecl OnSetEngine(uint32_t world, int32_t handle, uint8_t on, float rotorCap);
     static int __cdecl OnChargeMoney(uint32_t world, int32_t delta);
 
-    void Observe() override;
     void Reset() override;
     void Details(std::ostream& out) const override;
     void Metrics(std::ostream& out) const override;

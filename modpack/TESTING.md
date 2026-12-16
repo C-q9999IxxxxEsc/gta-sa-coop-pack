@@ -8,7 +8,7 @@ For the [warm edit loop](../docs/gameplay-testing-roadmap.md#fast-edit-and-rerun
 
 ## Automated
 
-For a quick [GTA-free dispatch check](../docs/gameplay-testing-roadmap.md#offline-dispatch-and-replay), use `python tools/test.py --native` or `python tools/test.py --replay modpack/tests/bike-055.fpf`. The full suite below includes every standalone native test and the saved `.fpf` regressions on Windows with llvm-mingw.
+For a quick [GTA-free check](../docs/gameplay-testing-roadmap.md#offline-dispatch-and-replay), use `python tools/test.py --native fair-police` or `python tools/test.py --replay modpack/tests/station-price.gfl`. `--native` runs every native suite; `--list-native` shows filters. See [adding a test suite](../docs/gameplay-test-architecture.md#adding-a-test-suite) to register a mod. The full suite below includes every standalone native test and the saved Fair Police (`.fpf`) and Gasoline (`.gfl`) regressions on Windows with llvm-mingw.
 
 ```powershell
 python tools/fsd_check.py
@@ -18,7 +18,11 @@ python tools/modpack.py verify
 python tools/modpack.py build
 ```
 
-Tests create disposable fixture directories and never touch the live game.
+Tests create disposable fixture directories and never touch the live game. Unittest discovery also runs the [seeded property and mutation checks](../docs/gameplay-testing-roadmap.md#generated-checks-and-failure-diagnosis). To inspect a counterexample, run `python tools/test.py --mutations` and use the printed one-seed rerun.
+
+## Two clients on one PC
+
+Use the [paired regression](../docs/gameplay-testing-roadmap.md#4-reproduce-multiplayer-only-bugs) with `python tools/test.py fair-police/bike-response --coop`, then repeat with `--observer guest`. Verify the paired summary shows one owner assignment and mirror convergence in both directions. Use `--network cut` to check handling of delayed nominations. Relink `python tools/build.py client` after the live checks.
 
 ## Interactive, two PCs
 

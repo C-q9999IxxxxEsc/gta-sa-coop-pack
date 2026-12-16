@@ -41,7 +41,7 @@ python tools/test.py fair-police/bike-response --game --repeat 10 --keep-open
 python tools/test.py --close
 ```
 
-- `--keep-open` keeps one managed job per checkout until `--close` or 15 minutes idle. `--rerun-last` remembers the case, instance, save, binary override and keep-open preference. Select an explicit case without `--fair-police-asi` to return to building the current mod.
+- `--keep-open` keeps one managed job per checkout until `--close` or 15 minutes idle. `--rerun-last` remembers the case, instance, save, binary override and keep-open preference. Use `--asi PATH` to compare a plugin binary (`--fair-police-asi` still works for Fair Police). Select an explicit case without an override to build the current mod again.
 - `--repeat N` builds once, stops at the first non-pass and writes a new evidence directory per iteration. Without `--keep-open`, the session closes after the batch. Close the session before running the full release checks.
 - A new client (including probe changes), server, reload host, save, game, loader, launcher or plugin selection requires a new process. A changed Fair Police binary reloads in place. The same mod also reloads between unchanged runs to clear its state. The [warm lifecycle](gameplay-test-architecture.md#warm-reruns) shows when the request can start.
 - Compare `game_pid`, `generation`, `shadow`, `sha256` and `reused` in the summaries. `DevHotReload.log` and `FairPolice.log` contain this iteration's new lines. A failed reload is a setup error. A failed reset, crash, timeout or invalid evidence closes the session.
@@ -53,15 +53,26 @@ Use the Windows llvm-mingw toolchain from `tools/get-toolchain.ps1`. These comma
 ```powershell
 python tools/test.py --list-native
 python tools/test.py --native delayed-nomination
+python tools/test.py --native fair-police/driver-exit
+python tools/test.py --native gasoline
+python tools/test.py --native gasoline/station
 python tools/test.py --native
 python tools/test.py --changed
 python tools/test.py --replay modpack/tests/bike-055.fpf
 python tools/test.py --replay modpack/tests/car-retirement.fpf
+python tools/test.py --replay modpack/tests/pair-observer.fpf
+python tools/test.py --replay modpack/tests/pair-owner.fpf
+python tools/test.py --replay modpack/tests/pair-expiry.fpf
+python tools/test.py --replay modpack/tests/station-price.gfl
+python tools/test.py --replay modpack/tests/drain.gfl
+python tools/test.py --replay modpack/tests/canister.gfl
 ```
 
-`--native` runs all 16 named dispatch and relay cases or filters by substring. Zero matches is an error. `--changed` selects native suites by paths changed since HEAD, including staged and untracked files. [native.py](../tools/gameplay_tests/native.py) caches assertion-enabled executables under `build/gameplay-tests/`, checking compiler stamps, flags and hashes of the sources and transitive project headers from compiler depfiles.
+`--native` runs all discovered native suites. An exact suite name runs that executable (`ped-robbery` and `ped_robbery` both work). `suite/substring` searches one named suite; a bare case substring searches all named suites. For example, `eligibility` runs matching Fair Police and Gasoline cases. Unknown filters and attempts to filter a whole-program suite fail. `--list-native` builds the named programs as needed and queries their `--list` output. Saved replays run separately.
 
-Each live driver run produces `dispatch.fpf` beside `timeline.jsonl`. Pass the run directory or the file to `--replay`. To compare the original seated-officer bug in a source checkout with history:
+`--changed` selects native suites by paths changed since HEAD, including staged and untracked files. It also checks saved replays for changes to a replay-enabled suite, adapter or capture. [native.py](../tools/gameplay_tests/native.py) caches assertion-enabled executables under `build/gameplay-tests/`, checking compiler stamps, flags and hashes of the sources and transitive project headers from compiler depfiles.
+
+The live fixtures write `dispatch.fpf` or `fuel.gfl` beside `timeline.jsonl`. Pass the run directory or the file to `--replay`. Replay builds the **current source**, even when the capture came from an older ASI. Supply a compatible `.cpp` with `--replay-source` to compare another implementation. `--dispatch-source` remains a Fair Police alias. See the [Gasoline pricing example](gasoline-mod.md#c-offline-replay). To compare the original seated-officer bug in a source checkout with history:
 
 ```powershell
 # Write a comparison source under build/, leaving the working tree's dispatch.cpp in place.
@@ -75,22 +86,40 @@ python tools/test.py --replay build/reduced.fpf
 
 The comparison uses compatible current headers and `coop_sync.cpp`. The two commands using the old source should **exit 1** for the bike selection failure. `--shrink` only writes a new file on decision failure. It removes chunks of ticks, replaying each candidate with a fresh dispatch and retaining the same failure and entities. A passing replay exits 0; missing inputs, truncation or a malformed capture exit 2. Add a reduced `.fpf` to `modpack/tests/` once the fixed code passes it; unittest discovery runs the saved files in CI.
 
-See the [recorder and replay diagram](gameplay-test-architecture.md#from-a-live-incident-to-offline-replay). The recorder runs during a driver fixture. It retains up to 30 seconds or 4096 ticks plus pinned markers within that count. Press F8 during the case for `snapshot.fpf`; cleanup writes `dispatch.fpf` on success or failure. `summary.json` records its tick count, truncation flag and SHA-256. A snapshot before damage is diagnostic only. This is a local-driver decision test: `PASS selection` checks the assignment request; `PASS selection + retirement` also checks the release decision. Verify actual motion and task restoration in GTA.
+See the [recorder and replay diagram](gameplay-test-architecture.md#from-a-live-incident-to-offline-replay). The recorder runs during a driver fixture. It retains up to 30 seconds or 4096 ticks plus pinned markers within that count. Press F8 during the case for `snapshot.fpf`; cleanup writes `dispatch.fpf` on success or failure. `summary.json` records its tick count, truncation flag and SHA-256. A snapshot before the local trigger or incoming nomination is diagnostic only. `PASS selection` checks the assignment request; `PASS selection + retirement` also checks the release decision. Paired captures can also report `PASS nomination` or `PASS stale rejection`. Verify actual motion and task restoration in GTA.
+
+## Generated checks and failure diagnosis
+
+```powershell
+python tools/test.py --properties
+python tools/test.py --properties gasoline/pump-billing --seed 82713 --trials 1000
+python tools/test.py --mutations
+python tools/test.py --mutations fair-police/on-foot-only --seed 3 --trials 1
+# Use the artifact directory printed by a live, property or mutation run.
+python tools/test.py --diagnose build/test-runs/RUN_ID
+```
+
+`--properties` runs generated cases against the current code. `--mutations` checks whether those cases catch specific, deliberately introduced bugs. Both accept an exact suite or `suite/name`; omit the `property-` prefix shown by `--list-native`. The default is 128 consecutive seeds starting at 0. Request 1–10,000 trials within the unsigned 32-bit seed range. Each seed starts with a fresh fixture and its own random stream. The ordinary `--native` run includes the default property checks; comparison builds are separate.
+
+The [mutation runner](../tools/gameplay_tests/properties.py) first requires a passing control over the same seeds. It edits one copy under `build/gameplay-tests/`, links a separate executable and repeats the first counterexample in a fresh process with that single seed. `DETECTED` requires the specified assertion and identical inputs, expected value and observation. A surviving mutation, wrong assertion or failing control exits 1. An ambiguous source edit, compiler error, crash, invalid output or non-repeating counterexample is a setup error (exit 2).
+
+Read `summary.json` for the file, line, input values, assertion and rerun. `--diagnose` prints JSON without launching the game or compiler. For a live divergence, `divergence_line` points into `timeline.jsonl`; `timeline_changes` gives the first nearby row and changes through one row after the failure. Without a measured divergence the report labels the last non-reset event instead. `replay_current_source` uses today's code, while `rerun` retains live overrides. Diagnostic exit 0 means the report was read successfully; use its `verdict` for the test outcome.
 
 ## Other checks
 
 Run from the repo root on Windows. Read [AGENTS.md](../AGENTS.md) and [troubleshooting](troubleshooting.md) first.
 
 ```powershell
-# Focused dispatch and relay test, no GTA required
-python -m unittest discover -s modpack/tests -p test_fair_police.py -v
+# Dispatch, relay and saved decision regressions, no GTA required
+python tools/test.py --native fair-police
+python -m unittest modpack.tests.test_fair_police modpack.tests.test_replay -v
 
 # Incremental builds: use the target you changed
 python tools/build.py fair_police
 python tools/build.py client
 ```
 
-The [C++ tests](../modpack/tests/test_fair_police.cpp) drive dispatch with synthetic snapshots and a controllable clock. The [Python wrapper](../modpack/tests/test_fair_police.py) also runs the captured regressions. Check for skipped tests if the compiler is missing.
+The [C++ tests](../modpack/tests/test_fair_police.cpp) drive dispatch with synthetic snapshots and a controllable clock. The [replay tests](../modpack/tests/test_replay.py) exercise saved captures, invalid inputs, comparison builds and reduction. Check for skipped tests if the compiler is missing.
 
 ## First scenario: `fair-police/bike-response`
 
@@ -143,16 +172,63 @@ Use the [fast edit and rerun loop](#fast-edit-and-rerun-loop). Reuse the ready g
 
 **Done when:** a saved decision failure can be reproduced without launching GTA, and the same fix can be checked in-game. Target a warm focused test under two seconds.
 
+### 3.5A. Verify gameplay over time - implemented
+
+[Gasoline](gasoline-mod.md#4-test-scenarios) is the second reference suite. When adding a case:
+
+1. Label synthetic actions. Record the request and when the simulation consumes it. Use the simulation clock for duration and rate checks; keep the runner's wall clock for deadlines.
+2. Record the mod's decision and read the actual game outcome separately. Bind observations to the intended entity, including the network ID once assigned. A successful callback alone cannot establish that the right car restarted.
+3. Use [temporal assertions](../tools/gameplay_tests/temporal.py) for ordered milestones, unique events, stable identity, continuous observations and rates. Compare intermediate values, the threshold crossing and completion. Missing evidence invalidates the run. A measured contract violation produces `FAIL` with `divergence` in `summary.json`.
+4. Prove the checks fail. Remove a middle sample, substitute another vehicle or change a price while keeping all totals internally consistent. See [negative evidence tests](../modpack/tests/test_gasoline_evidence.py). For a real comparison, build the changed ASI separately and run `python tools/test.py gasoline/station-refuel --game --asi PATH`. The `$200/s` variant must fail native and live checks on the first payment.
+
+### 3.5B. Discover suites and filter native cases - implemented
+
+[Test manifests](gameplay-test-architecture.md#adding-a-test-suite) next to `mod.json` declare the live verifier, additional artifacts, native sources and fixture DLL. The runner uses the existing mod registry for build targets, ASI names and hot-reload support. [Manifest tests](../modpack/tests/test_gameplay_manifests.py) add a temporary mod without touching the runner and check missing and invalid settings. [Native tests](../modpack/tests/test_native.py) check that every test program has a role and that filters run the intended cases.
+
+### 3.5C. Reuse capture, replay and reduction - implemented
+
+Fair Police and Gasoline share [capture and reduction infrastructure](gameplay-test-architecture.md#from-a-live-incident-to-offline-replay). Gasoline replay passed the live canister (53 ticks), drain (152) and normal station (410) recordings.
+
+The `$200/s` ASI charged `$3,200`. Both the live verifier and the same source offline rejected the first payment at tick 27 (1,047 ms live): expected `-20`, observed `-200`. Reduction kept 27 of 405 ticks. The corrected source passed both the prefix (`$20`) and the whole capture (`$320`). A fresh 74-tick Fair Police bike run reduced to a two-tick selection regression against `9888194`; current dispatch passed it.
+
+### 3.5D. Generated properties, mutation checks and diagnostics - implemented
+
+[Generated checks](#generated-checks-and-failure-diagnosis) passed 2,000 seeds per property (10,000 trials). Seven deliberate edits were detected:
+
+| Suite | Generated conditions | Detected changes |
+|---|---|---|
+| Fair Police | Incident age, distance, visibility, seat state, streaming delay, completion and interruption | Ignore seated officers, reject an incident at exactly 250 ms, cancel a completed patrol |
+| Gasoline | Uneven frame times, pauses, network ID assignment, fuel and wallet levels, interrupted canister holds | Charge `$200/s`, double the frame clamp, halve idle consumption, ignore a released key |
+
+As a negative control, the seated-officer mutation survived seed 0 alone and the runner exited 1. Seed 3 detected the missed assignment and reproduced it in a fresh process. Diagnosing the live station comparison located the native debit and failed state check on consecutive timeline lines at tick 27.
+
 ### 4. Reproduce multiplayer-only bugs
 
-Proposed: `python tools/test.py fair-police/bike-response --coop`. Launch a second isolated client. Wait for both players and the matching network entities, then trigger on the victim owner. Assert one nomination, exactly one assignment on the officer owner, and visible exit and recovery on the mirror. Swap roles. Correlate by run ID, sequence and network identity, never local handles or absolute timestamps across clients.
+```powershell
+# Direct loopback, swapping the player who observes the incident.
+python tools/test.py fair-police/bike-response --coop
+python tools/test.py fair-police/bike-response --coop --observer guest
+python tools/test.py fair-police/car-response --coop
 
-1. **Establish a direct baseline.** In all ten milestone 2 solo runs both officer and suspect had `net_id=0` at the trigger. In the normal cross-owner case require both NPCs to resolve on both clients before triggering. Zero denotes the sending player only in the [victim field](fair-police.md#cross-owner-nomination). Test late announcements separately.
-2. **Find the first disagreement.** Align host/guest traces by `(run_id, sender, sequence)` and entity `(owner, net_id)` within an ownership interval. Record handoffs explicitly, including any new ID. Follow nomination → receipt → owner decision → assignment → exit → mirror convergence. Keep all five task slots for diagnosis, but [mirrors use their own tasks](../src/client/entities/ped/Peds.cpp): compare seat, on-foot state and movement within a declared tolerance and time window. Report the first missing or conflicting milestone and links to both traces in `summary.json`.
-3. **Add controlled network faults.** Evaluate [Chaos](https://github.com/cranebeaker/coop-anything/tree/main/tools/chaos) on loopback between the guest and server only. Keep the host direct. Start clean, wait for the fixture, then apply one impairment at a time: delay/jitter, 5% loss, reordering or a 1 s one-way cut. Save the profile, direction, seed, activation point and packet log. Delay is one-way. A seed repeats decisions for the same packet stream, not GTA scheduling or ENet retransmissions.
-4. **Check the right outcome.** `FPOL` is reliable, while `G_PED_SYNC` is unreliable sequenced. A delayed nomination can correctly expire. Use the officer owner's measured age of the echoed state, not the configured outage duration. [DelayedNomination](../modpack/tests/test_fair_police.cpp) already checks announcement at 100 vs. 101 ms and owner-side age at 1000 vs. 1001 ms without GTA. Require one assignment when fresh and otherwise valid, zero when stale, and no duplicates after recovery.
+# Apply one fault only after both clients resolve the fixture.
+python tools/test.py fair-police/bike-response --coop --network delay
+python tools/test.py fair-police/bike-response --coop --observer guest --network cut --seed 3
+python tools/test.py fair-police/bike-response --coop --network loss --direction from-guest --seed 42
 
-**Done when:** a clean two-client run passes with roles swapped, an induced disagreement names the first divergent event, and a captured decision failure can be replayed and reduced offline.
+python tools/test.py --diagnose build/test-runs/RUN_ID
+python tools/test.py --replay build/test-runs/RUN_ID/observer
+python tools/test.py --replay build/test-runs/RUN_ID/owner
+```
+
+The [paired runner](../tools/gameplay_tests/pair.py) starts two disposable games, each with a private profile and Windows job. It verifies the host loaded the save copy and the guest loaded the transferred world. `--coop` is a cold run (90 s process deadline). `--rerun-last` remembers the roles and network settings.
+
+**Read the first disagreement.** `observer/` is the victim's client and `owner/` controls the officer and suspect. Each has a timeline, result, plugin and client logs and decision capture. `summary.json` links the traces and indexes named events by line. Follow nomination → receipt → owner decision → assignment → owner exit → mirror exit → retirement → patrol → convergence. Correlate by run ID, sender, sequence and `(owner, net_id)` within one ownership interval. The fixture rejects a handoff. Both NPCs must be announced; zero denotes the sender in the [victim field](fair-police.md#cross-owner-nomination). Handles, world generations, task slots and absolute clocks are local to each game.
+
+**Fault profiles.** The [loopback relay](../tools/gameplay_tests/network.py) borrows the one-way impairment idea from [Chaos](https://github.com/cranebeaker/coop-anything/tree/main/tools/chaos). Only the guest uses it. Default direction follows the nomination (`to-guest` for host observer, `from-guest` for guest observer). `delay` adds 150 ms, `jitter` adds 40–160 ms, `loss` drops 5%, `reorder` holds 10% for 120 ms and `cut` drops one second of traffic. `packets.jsonl` records metadata: arrival number, direction, size, relative arrival and forwarding times, scheduled delay (−1 for drop) and any packets pending at shutdown. A seed repeats draws on the same packet stream; scheduling and ENet retransmissions can vary. A fault run with no affected packets or a reorder run with no overtaking is inconclusive (`SETUP_ERROR`).
+
+**Expected outcomes.** `FPOL` is reliable; `G_PED_SYNC` is unreliable sequenced. The owner measures the echoed state age on its own clock. Up to 1000 ms, require one assignment, the matching exit, release and 1.5 m of uninterrupted patrol for at least 800 ms. The mirror must exit within 10 s, then move at least 1 m over at least 600 ms after patrol confirmation, with a final update at most 500 ms old and separation at most 3 m. Above 1000 ms a fault case must show the rejection, zero assignments and both drivers still seated through a 1.5 s recovery window. A direct run must always exercise the fresh path. [DelayedNomination](../modpack/tests/test_fair_police.cpp) checks the exact 1000/1001 ms boundary and late announcements offline.
+
+**Negative control.** With an isolated `on-foot-only` build, the observer reported `no officer`. The first disagreement was `nomination`, before the owner timed out. The observer capture shrank from 158 ticks to [2](../modpack/tests/pair-observer.fpf). A separate owner capture exposed `cancel-patrol` offline and shrank from 111 ticks to [4](../modpack/tests/pair-owner.fpf). Both reduced files pass current dispatch. Replay the role that received the triggering input; an owner that never received a nomination has no decision to replay.
 
 ## Practical hints from the previous live runs
 
@@ -204,3 +280,22 @@ GTA PID 2792 ran the original 0.5.5 bike case, then the current bike and car cas
 | 144-tick car pass | Deliberate `Cancel` instead of `ResumePatrol`: wrong mode, reduced to [4 ticks](../modpack/tests/car-retirement.fpf) | Correct assignment and retirement on both inputs |
 
 Both reductions reproduced byte-for-byte. The car trace demonstrates that setting health to zero can precede observed death by one tick. Replay waits for the recorded dead snapshot. Cached runner timings were 0.015 s for `--native driver-exit` and 0.023 s for the reduced car replay, excluding Python startup.
+
+## Milestone 4 validation
+
+See the [post-merge test review](gameplay-test-review.md) for negative controls that exposed gaps in the evidence checks and the proposed acceptance tests.
+
+The two direct bike runs took 44.34 s and 50.86 s including both game launches. A temporary interruption in the guest-observer run restarted the owner's patrol measurement before the final uninterrupted walk. The solo warm path also passed twice in one process (24.44 s cold, 4.12 s warm).
+
+| Observer | Fixture and profile | Measured age on officer owner | Result |
+|---|---|---:|---|
+| Host | Bike, direct | 80 ms | One assignment, 1.02 m final separation |
+| Guest | Bike, direct | 33 ms | One assignment, 0.25 m final separation |
+| Host | Bike, delay | 241 ms | One assignment, 0.78 m final separation |
+| Guest | Car, jitter, seed 42 | 114 ms | One assignment, 0.53 m final separation |
+| Guest | Bike, loss, seed 42 | 33 ms | 10 datagrams dropped, one assignment |
+| Host | Bike, reorder, seed 42 | 241 ms | 14 datagrams overtaken, one assignment |
+| Guest | Bike, cut, seed 3 | 1206 ms | Rejected, no assignment or exit |
+| Host | Bike, cut, seed 42 | 1527 ms | Rejected, no assignment or exit |
+
+Both sides of all eight runs passed offline replay. Raising the freshness limit from 1000 to 3000 ms in an isolated comparison source incorrectly assigned the officer on the last run. Its 81-tick owner recording shrank to [2 ticks](../modpack/tests/pair-expiry.fpf); current dispatch rejects it. The recorder samples alternate lookups before draining a nomination, so a replay can exercise the path skipped by the live rejection.

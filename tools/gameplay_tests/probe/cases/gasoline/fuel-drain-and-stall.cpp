@@ -5,10 +5,8 @@ namespace coop::test {
 // Spawns a car on quiet Grove Street, warps player in as driver, seeds fuel to 57 (just above Gas_empty=55),
 // and verifies Gasoline.asi drains fuel to 54 and turns off native CVehicle::EngineOn().
 struct FuelDrainAndStall final : GasolineFixture {
-    bool seeded = false;
-
     void Plan() override {
-        InstallBridge();
+        InstallBridge(fueltrace::Drain);
         fixture.QuietStreet();
         fixture.Teleport({2490.0f, -1666.0f, 13.5f});
         Setup("spawn", "spawn car and warp player into driver seat", 10000, [this] {
@@ -22,11 +20,8 @@ struct FuelDrainAndStall final : GasolineFixture {
         });
         Wait("init", "Gasoline.asi detects player vehicle and initializes fuel", 3000, [this] {
             if (!sawTelemetry || lastReportedHandle != vehHandle || lastFuel < 0) return false;
-            if (!seeded) {
-                SeedFuelOnce(vehHandle, 57);
-                seeded = true;
-                Record("seed low fuel");
-            }
+            SeedFuelOnce(vehHandle, 57);
+            Record("seed low fuel");
             return true;
         });
         Wait("stall", "fuel burns below 55 and native engine turns off", 10000, [this] {

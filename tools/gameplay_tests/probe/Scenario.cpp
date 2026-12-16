@@ -23,13 +23,14 @@ void Scenario::Register(const char* source, Factory make) {
 
 struct Runtime final : Module {
     std::unique_ptr<Scenario> active;
-    bool warm = false, announced = false;
+    bool warm = false, announced = false, guest = false;
     decltype(ambientBridge.frame) readFrame = nullptr;
     Runtime() { core::RegisterModule(this); }
     const char* Name() const override { return "GameplayProbe"; }
 
     void OnInstallHooks() override {
         warm = GetFileAttributesA("warm.txt") != INVALID_FILE_ATTRIBUTES;
+        guest = GetFileAttributesA("guest.txt") != INVALID_FILE_ATTRIBUTES;
         if (!warm) Start();
     }
 
@@ -38,7 +39,10 @@ struct Runtime final : Module {
         std::string id, run, shadow;
         if (!(request >> id >> run) || run.size() != 32 ||
             run.find_first_not_of("0123456789abcdef") != std::string::npos) return;
-        request >> shadow;
+        std::string role;
+        request >> shadow >> role;
+        if (shadow == "-") shadow.clear();
+        if (!role.empty() && role != "observer" && role != "owner") return;
         request.close();
         if (!DeleteFileA("request.txt")) return;
         auto it = Cases().find(id);
@@ -48,9 +52,16 @@ struct Runtime final : Module {
         active->id = id;
         active->run = run;
         active->shadow = shadow;
+        active->role = role;
         active->start = GetTickCount();
         active->trace.open("timeline.jsonl");
-        active->Setup("ready", "solo host on free-roam save", 15000, [this] { return active->FreeRoam(); });
+        active->Setup("ready", role.empty() ? "solo free-roam host" : "two free-roam players", 15000, [this] {
+            if (active->Paired()) {
+                for (int i = 0; i < ambient::MaxPlayers; ++i)
+                    if (i != active->frame.local && active->frame.players[i].present) active->peer = i;
+            }
+            return active->FreeRoam();
+        });
         active->Enter();
     }
 
@@ -63,8 +74,9 @@ struct Runtime final : Module {
             if (!announced) {
                 ambient::Frame frame{};
                 ambientBridge.frame(&frame);
-                if (!frame.ready || frame.restarting || !Net().IsHost()) return;
-                std::ofstream("ready.tmp") << "{\"pid\":" << GetCurrentProcessId() << "}";
+                if (!frame.ready || frame.restarting || !frame.online || Net().IsHost() == guest) return;
+                std::ofstream("ready.tmp") << "{\"pid\":" << GetCurrentProcessId()
+                    << ",\"local\":" << int(frame.local) << ",\"host\":" << int(Net().IsHost()) << "}";
                 announced = MoveFileA("ready.tmp", "ready.json");
                 return;
             }
@@ -86,10 +98,15 @@ struct Runtime final : Module {
 } runtime;
 
 bool Scenario::FreeRoam() const {
-    if (!frame.ready || !Net().IsHost() || frame.restarting || frame.mission || frame.scene ||
+    if (!frame.ready || (!Paired() && !Net().IsHost()) || frame.restarting || frame.mission || frame.scene ||
         frame.saving || frame.prologue || core::ConnectMenuVisible()) return false;
+    if (Paired()) {
+        if (!frame.online || peer < 0) return false;
+        auto& remote = frame.players[peer];
+        if (!remote.present || !remote.known || !remote.alive || remote.wanted) return false;
+    }
     for (int i = 0; i < ambient::MaxPlayers; ++i)
-        if (i != frame.local && frame.players[i].present) return false;
+        if (i != frame.local && i != peer && frame.players[i].present) return false;
     const auto& me = frame.players[frame.local];
     auto* player = game::FindPlayerPed(0);
     return me.known && me.alive && !me.wanted && player && (!player->InVehicle() || (index > 0 && AllowInVehicle()));
@@ -115,7 +132,7 @@ void Scenario::Enter() {
 
 void Scenario::Tick() {
     if (index && (frame.world != fixture.world || !FreeRoam() || game::FindPlayerPed(0) != game::GetPed(fixture.player)))
-        return Finish("SETUP_ERROR", "lost free-roam host");
+        return Finish("SETUP_ERROR", "lost free-roam session");
     if ((index || core::IsInGame()) && GetTickCount() - since >= steps[index].limit) {
         Expect(false, "condition not reached before deadline");
         return;
@@ -144,6 +161,7 @@ void Scenario::Tick() {
 void Scenario::Record(const char* event, const char* step) {
     trace << "{\"run_id\":\"" << run << "\",\"scenario\":\"" << id << "\",\"elapsed_ms\":" << GetTickCount() - start
           << ",\"world\":" << frame.world << ",\"game_ms\":" << frame.gameTime
+          << ",\"local\":" << int(frame.local) << ",\"peer\":" << peer << ",\"role\":\"" << role << "\""
           << ",\"mission\":" << int(frame.mission) << ",\"scene\":" << int(frame.scene)
           << ",\"menu_or_save\":" << int(frame.saving) << ",\"wanted\":"
           << (frame.ready ? int(frame.players[frame.local].wanted) : -1)

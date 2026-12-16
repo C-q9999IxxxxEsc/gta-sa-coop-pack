@@ -1,0 +1,26 @@
+{
+  "live": {
+    "trigger": "synthetic damage",
+    "verifier": "fair_police",
+    "outputs": ["snapshot.fpf"]
+  },
+  "replay": {"capture": "dispatch.fpf", "adapter": "replay.cpp", "source": "dispatch.cpp"},
+  "native": {
+    "sources": ["dispatch.cpp", "coop_sync.cpp"],
+    "named": true,
+    "mutations": {
+      "on-foot-only": {
+        "source": "dispatch.cpp", "case": "property-incident-boundary", "assertion": "assignment-count",
+        "before": "(p.onFoot || p.patrolSeat)", "after": "p.onFoot"
+      },
+      "age-cutoff": {
+        "source": "dispatch.cpp", "case": "property-incident-boundary", "assertion": "assignment-count",
+        "before": "frame.gameTime - v.damageTime > 250", "after": "frame.gameTime - v.damageTime >= 250"
+      },
+      "cancel-patrol": {
+        "source": "dispatch.cpp", "case": "property-patrol-lifecycle", "assertion": "resume-patrol",
+        "before": "retire(ResumePatrol, \"finished\")", "after": "retire(Cancel, \"finished\")"
+      }
+    }
+  }
+}

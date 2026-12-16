@@ -1,0 +1,3 @@
+{
+  "native": {"sources": ["config.cpp", "flock.cpp", "coop_sync.cpp", "render3d.cpp", "sound.cpp"]}
+}

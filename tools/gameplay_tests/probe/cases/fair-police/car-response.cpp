@@ -3,6 +3,7 @@
 namespace coop::test {
 struct CarResponse final : PoliceResponse {
     void Plan() override {
+        if (Paired()) return PlanPair(596);
         ArrangeDriver(596);
         Wait("selection", "one assignment to patrol car driver targeting suspect", 1200, [this] { return Assigned(); });
         Wait("exit", "driver leaves car under the matching response", 8000, [this] {

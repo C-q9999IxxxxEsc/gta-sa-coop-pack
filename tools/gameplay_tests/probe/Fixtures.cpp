@@ -107,7 +107,8 @@ bool Fixtures::Restore(const ambient::Frame& frame) {
         CVector p = me->GetPosition();
         Cmd(OP_WARP_CHAR_FROM_CAR_TO_COORD).I(player).F(p.x).F(p.y).F(p.z + 1.5f).Run();
     }
-    if (auto* info = PlayerInfo(0)) info->money = oldMoney;
+    auto* info = PlayerInfo(0);
+    if (info) info->money = oldMoney;
     bool clean = true;
     for (int h : peds) {
         if (GetPed(h)) Cmd(OP_DELETE_CHAR).I(h).Run();
@@ -117,10 +118,11 @@ bool Fixtures::Restore(const ambient::Frame& frame) {
         if (auto* v = GetVehicle(h); v && !v->Driver() && !v->NumPassengers()) Cmd(OP_DELETE_CAR).I(h).Run();
         clean &= !GetVehicle(h);
     }
-    if (!moved) return clean;
+    if (!moved) return clean && info && info->money == oldMoney;
     if (me->InVehicle()) return false;
     Teleport(oldPos, oldArea);
-    return clean && me->AreaCode() == oldArea && (me->GetPosition() - oldPos).Length() < 1.f;
+    return clean && info && info->money == oldMoney && me->AreaCode() == oldArea &&
+           (me->GetPosition() - oldPos).Length() < 1.f;
 }
 
 bool PedState::Read(int handle, int vehicle) {

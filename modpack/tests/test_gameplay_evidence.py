@@ -4,6 +4,7 @@ import struct
 import tempfile
 import unittest
 
+from tools.gameplay_tests.capture import checksum
 from tools.gameplay_tests.registry import check, discover
 
 
@@ -38,8 +39,9 @@ class GameplayEvidenceTests(unittest.TestCase):
         self.write_capture()
 
     def write_capture(self, model=523, officer=3):
-        (self.path / "dispatch.fpf").write_bytes(struct.pack(
-            "<8s32s4i2II", b"FPFLT001", self.run_id.encode(), model, 1, 2, officer, 0, 10, 0))
+        data = struct.pack("<8s32s4i2I", b"FPFLT001", self.run_id.encode(), model, 1, 2, officer, 0, 10)
+        data += bytes(152 * 10)
+        (self.path / "dispatch.fpf").write_bytes(data + struct.pack("<I", checksum(data)))
 
     def verify(self):
         (self.path / "result.json").write_text(json.dumps(self.result))

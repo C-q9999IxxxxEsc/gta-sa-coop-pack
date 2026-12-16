@@ -8,22 +8,35 @@ import sys
 import time
 import uuid
 
-from gameplay_tests import host, native, registry, reload, warm
+from gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, warm
 from gameplay_tests.warm import atomic
 from modpack import ROOT, read_json, sha
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    cases = registry.discover()
-    parser.add_argument("scenario", choices=cases, nargs="?")
+    parser.add_argument("scenario", nargs="?")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--game", action="store_true")
-    action.add_argument("--native", nargs="?", const="", metavar="FILTER", help="run named dispatch cases (substring)")
-    action.add_argument("--list-native", action="store_true", help="list named dispatch cases")
+    action.add_argument("--coop", action="store_true", help="run a two-client fixture on loopback")
+    parser.add_argument("--observer", choices=("host", "guest"), help="client triggering the paired case (default host)")
+    parser.add_argument("--network", choices=network.PROFILES, help="one-way loopback impairment after paired setup")
+    parser.add_argument("--direction", choices=network.DIRECTIONS, help="default: along the nomination path")
+    action.add_argument("--native", nargs="?", const="", metavar="SUITE_OR_FILTER",
+                        help="run all suites, a suite, suite/case substring, or a case substring across suites")
+    action.add_argument("--list-native", action="store_true", help="list native suites and qualified cases")
     action.add_argument("--changed", action="store_true", help="run affected native suites since HEAD")
-    action.add_argument("--replay", type=Path, help="replay a dispatch.fpf or its run directory without GTA")
-    parser.add_argument("--dispatch-source", type=Path, help="compare another compatible dispatch.cpp during replay")
+    action.add_argument("--diagnose", type=Path, metavar="RUN_DIR", help="print compact evidence and reruns as JSON")
+    action.add_argument("--properties", nargs="?", const="", metavar="SUITE[/NAME]",
+                        help="run generated native checks, optionally selecting a suite or property")
+    action.add_argument("--mutations", nargs="?", const="", metavar="SUITE[/NAME]",
+                        help="verify that generated checks detect isolated changes")
+    parser.add_argument("--seed", type=int, help="first property seed or network seed (default 0)")
+    parser.add_argument("--trials", type=int, help="number of consecutive property seeds (default 128)")
+    action.add_argument("--replay", type=Path, help="replay a capture file or run directory without GTA")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--replay-source", type=Path, help="compare an alternate implementation of the adapter's source")
+    source.add_argument("--dispatch-source", type=Path, help="legacy Fair Police alias for --replay-source")
     parser.add_argument("--shrink", type=Path, help="save a reduced failing replay to a new file")
     action.add_argument("--list", action="store_true", help="list available scenarios without building or launching GTA")
     action.add_argument("--rerun-last", action="store_true", help="rebuild and rerun the previous case and inputs")
@@ -32,35 +45,80 @@ def main():
     parser.add_argument("--repeat", type=int, default=1, help="run N times in one GTA process, stopping on failure")
     parser.add_argument("--instance", type=Path)
     parser.add_argument("--save", type=Path)
-    parser.add_argument("--fair-police-asi", type=Path, help="compare an isolated FairPolice.asi instead of building it")
-    parser.add_argument("--timeout", type=int, default=60, help="process deadline in seconds")
+    binary = parser.add_mutually_exclusive_group()
+    binary.add_argument("--asi", type=Path, help="compare an isolated plugin binary instead of building it")
+    binary.add_argument("--fair-police-asi", type=Path, help="legacy Fair Police alias for --asi")
+    parser.add_argument("--timeout", type=int, help="process deadline in seconds (60 solo, 90 paired)")
     args = parser.parse_args()
-    if (args.shrink or args.dispatch_source) and not args.replay:
-        parser.error("--shrink and --dispatch-source require --replay")
-    if args.replay or args.native is not None or args.list_native or args.changed:
-        if (args.scenario or args.keep_open or args.repeat != 1 or args.instance or args.save or args.fair_police_asi):
+    if args.timeout is None:
+        args.timeout = 90 if args.coop else 60
+    if args.observer and not args.coop:
+        parser.error("--observer requires --coop")
+    if args.network and not args.coop:
+        parser.error("--network requires --coop")
+    if args.direction and not args.network:
+        parser.error("--direction requires --network")
+    if (args.shrink or args.dispatch_source or args.replay_source) and not args.replay:
+        parser.error("--shrink and source overrides require --replay")
+    generated = args.properties is not None or args.mutations is not None
+    if not generated and (args.trials is not None or (args.seed is not None and not args.network)):
+        parser.error("--trials requires generated checks; --seed requires generated checks or --network")
+    if args.replay or args.native is not None or args.list_native or args.changed or generated or args.diagnose:
+        if (args.scenario or args.keep_open or args.repeat != 1 or args.instance or args.save or args.asi or args.fair_police_asi):
             parser.error("offline actions don't take a live case or game options")
+        if args.diagnose:
+            try:
+                print(json.dumps(diagnostics.describe(args.diagnose), indent=2))
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                parser.error(f"SETUP_ERROR: {exc}")
+            return 0
         start = time.monotonic()
         with warm.exclusive():
-            if args.replay:
-                path = args.replay / "dispatch.fpf" if args.replay.is_dir() else args.replay
-                if args.shrink and args.shrink.exists():
-                    parser.error("--shrink requires a new output file")
-                cmd = [native.police_binary(True, args.dispatch_source), path]
-                if args.shrink:
-                    cmd.append(args.shrink)
-                status = subprocess.run(cmd, timeout=30).returncode
-            elif args.changed:
-                suites = list(native.changed())
-                print("Affected suites:", ", ".join(suites) or "none", flush=True)
-                results = [native.run_suite(name) for name in suites]
-                status = int(any(results))
+            if generated:
+                try:
+                    report = properties.run(native.suites(), args.properties or args.mutations or "",
+                                            args.mutations is not None, args.seed if args.seed is not None else 0,
+                                            args.trials if args.trials is not None else 128)
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    parser.error(f"SETUP_ERROR: {exc}")
+                status = publish_checks(report, start)
+            elif args.replay:
+                try:
+                    catalog = native.suites()
+                    name, path = native.resolve_capture(args.replay, catalog)
+                    if args.dispatch_source and name != "fair_police":
+                        raise ValueError("--dispatch-source requires a Fair Police replay")
+                    if args.shrink and (args.shrink.exists() or args.shrink.suffix.lower() != path.suffix.lower()):
+                        raise ValueError(f"--shrink requires a new {path.suffix} file")
+                    comparison = args.replay_source or args.dispatch_source
+                    if comparison and not comparison.is_file():
+                        raise ValueError(f"missing comparison source: {comparison}")
+                    exe = native.binary(name, catalog[name], replay=True, source=comparison)
+                    cmd = [exe, path]
+                    if args.shrink:
+                        cmd.append(args.shrink)
+                    status = subprocess.run(cmd, timeout=30).returncode
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    parser.error(f"SETUP_ERROR: {exc}")
+            elif args.list_native:
+                print(*native.list_native(native.suites()), sep="\n")
+                return 0
             else:
-                status = native.run_suite("fair_police", "--list" if args.list_native else args.native)
+                catalog = native.suites()
+                if args.changed:
+                    selected = [(name, "") for name in native.changed(catalog)]
+                    print("Affected suites:", ", ".join(name for name, _ in selected) or "none", flush=True)
+                else:
+                    selected = native.select(catalog, args.native)
+                status = 0
+                for name, case in selected:
+                    print(f"[{name.replace('_', '-')}]", flush=True)
+                    if native.run_suite(name, case, catalog=catalog):
+                        status = 1
         print(f"Offline total: {time.monotonic() - start:.3f}s")
         return status
     if args.list:
-        print(*cases, sep="\n")
+        print(*registry.discover(), sep="\n")
         return 0
     if args.repeat < 1 or args.timeout < 1:
         parser.error("--repeat and --timeout must be positive")
@@ -74,16 +132,36 @@ def main():
                 parser.error("--rerun-last takes no case name and requires a previous run")
             last = read_json(warm.LAST)
             args.scenario = last["scenario"]
+            if last.get("coop"):
+                args.coop = True
+                for key in ("observer", "network", "direction", "seed", "timeout"):
+                    setattr(args, key, last[key])
             args.keep_open |= last["keep_open"]
-            for key in ("instance", "save", "fair_police_asi"):
+            for key in ("instance", "save"):
                 if last[key] and not getattr(args, key):
                     setattr(args, key, Path(last[key]))
+            previous = last.get("asi") or last.get("fair_police_asi")
+            if previous and not (args.asi or args.fair_police_asi):
+                args.asi = Path(previous)
+        cases = registry.discover()
         if args.scenario not in cases:
-            parser.error("select an available scenario with --game")
+            parser.error("select an available scenario with --game or --coop; use --list")
         suite = cases[args.scenario]
         if args.fair_police_asi and suite.plugin != "FairPolice":
             parser.error("--fair-police-asi requires a Fair Police scenario")
+        args.asi = args.asi or args.fair_police_asi
+        if args.asi and not suite.plugin:
+            parser.error("--asi requires a plugin scenario")
+        if args.coop:
+            if args.keep_open or args.repeat != 1:
+                parser.error("--coop requires a cold run")
+            if not suite.verify_pair:
+                parser.error("this suite has no two-client fixture")
+            warm.close()
+            return paired_case(args, suite)
         args.warm = args.keep_open or args.repeat > 1
+        if args.warm and suite.plugin and not suite.hot_reload:
+            parser.error(f"{suite.plugin} does not support hot reload; use a cold run")
         build = None
         keep = False
         try:
@@ -98,6 +176,66 @@ def main():
         finally:
             if args.warm and not keep:
                 warm.close()
+
+
+def paired_case(args, suite):
+    start = time.monotonic()
+    run = uuid.uuid4().hex
+    artifacts = ROOT / "build/test-runs" / run
+    artifacts.mkdir(parents=True)
+    observer = args.observer or "host"
+    command = ["python", "tools/test.py", args.scenario, "--coop", "--observer", observer]
+    seed = args.seed or 0
+    direction = args.direction or ("to-guest" if observer == "host" else "from-guest")
+    if args.network:
+        command.extend(["--network", args.network, "--direction", direction, "--seed", str(seed)])
+    for key in ("instance", "save", "asi", "timeout"):
+        if getattr(args, key):
+            command.extend(["--" + key, str(getattr(args, key))])
+    report = dict(kind="coop", run_id=run, scenario=args.scenario, trigger=suite.trigger, observer=observer, seed=seed,
+                  rerun=subprocess.list2cmdline(command), verdict="SETUP_ERROR", step="inputs")
+    if args.network:
+        report["network"] = dict(profile=args.network, direction=direction, seed=seed)
+    try:
+        instance, save = host.inputs(args.instance, args.save)
+        last = dict(scenario=args.scenario, coop=True, keep_open=False, instance=str(instance), save=str(save),
+                    observer=observer, network=args.network, direction=direction, seed=seed, timeout=args.timeout,
+                    asi=str(args.asi.resolve()) if args.asi else None)
+        atomic(warm.LAST, json.dumps(last))
+        report["step"] = "build"
+        report["build"] = host.build(artifacts, [] if args.asi else [suite.target])
+        mod = args.asi or host.BIN / f"{suite.plugin}.asi"
+        report["sha256"] = {"game": sha(instance / "gta_sa.exe"), "loader": sha(instance / "vorbisFile.dll"),
+                            "plugin": sha(mod), "save": sha(save), "client": sha(host.BIN / "coop.dll"),
+                            "server": sha(host.BIN / "coop-server.exe")}
+        pair.launch(instance, save, suite, mod, artifacts, report, args.timeout)
+        report["step"] = "evidence"
+        pair.verify(artifacts, report, suite)
+    except Exception as exc:
+        report.update(verdict="TIMEOUT" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
+                      else "CRASH" if isinstance(exc, ChildProcessError) else "SETUP_ERROR", actual=str(exc))
+    report["total_s"] = round(time.monotonic() - start, 3)
+    atomic(artifacts / "summary.json", json.dumps(report, indent=2) + "\n")
+    print(f"{report['verdict']} {args.scenario} / {report['step']} ({observer} observer, {report['total_s']}s)")
+    print(f"{report['actual']}\nArtifacts: {artifacts}\nRerun: {report['rerun']}")
+    return 0 if report["verdict"] == "PASS" else 1 if report["verdict"] == "FAIL" else 2
+
+
+def publish_checks(report, start):
+    report.update(run_id=uuid.uuid4().hex, total_s=round(time.monotonic() - start, 3))
+    artifacts = ROOT / "build/test-runs" / report["run_id"]
+    artifacts.mkdir(parents=True)
+    atomic(artifacts / "summary.json", json.dumps(report, indent=2) + "\n")
+    print(f"{report['kind']}: first seed {report['seed']}, trial limit {report['trials']} per check")
+    for check in report["checks"]:
+        print(check["status"], check["name"] + (f": {check['error']}" if "error" in check else ""))
+        if failure := check.get("divergence"):
+            print(f"  {failure['assertion']} at seed {failure['seed']}: "
+                  f"expected {failure['expected']}, observed {failure['actual']}")
+        if check["status"] != "PASS":
+            print("  Rerun:", check["rerun"])
+    print(f"{report['verdict']} | Artifacts: {artifacts}")
+    return {"PASS": 0, "FAIL": 1, "SETUP_ERROR": 2}[report["verdict"]]
 
 
 def deploy(game, report, suite, mod, hot):
@@ -117,7 +255,7 @@ def deploy(game, report, suite, mod, hot):
 def warm_run(args, instance, save, artifacts, suite, mod, report, built):
     game, job, reused = warm.acquire(instance, save, suite.plugin, artifacts, report["iteration"] > 1)
     try:
-        with host.evidence(game, artifacts, suite.plugin, reused):
+        with host.evidence(game, artifacts, suite.plugin, reused, outputs=suite.outputs):
             deploy(game, report, suite, mod, True)
             launched = time.monotonic()
             report.update(reused=reused, deploy_s=round(launched - built, 3), step="launch", expected="ready game")
@@ -153,7 +291,7 @@ def run_case(args, suite, build, index):
     command = ["python", "tools/test.py", args.scenario, "--game"]
     if args.warm:
         command.append("--keep-open")
-    for key in ("instance", "save", "fair_police_asi", "timeout"):
+    for key in ("instance", "save", "asi", "timeout"):
         if getattr(args, key):
             command.extend(["--" + key.replace("_", "-"), str(getattr(args, key))])
     rerun = subprocess.list2cmdline(command)
@@ -164,20 +302,20 @@ def run_case(args, suite, build, index):
         instance, save = host.inputs(args.instance, args.save)
         if not index:
             last = dict(scenario=args.scenario, keep_open=args.keep_open, instance=str(instance), save=str(save),
-                        fair_police_asi=str(args.fair_police_asi.resolve()) if args.fair_police_asi else None)
+                        asi=str(args.asi.resolve()) if args.asi else None)
             atomic(warm.LAST, json.dumps(last))
         report.update(instance=str(instance), step="build", expected="successful incremental build (see build.log)")
-        targets = [suite.target] if suite.target and not args.fair_police_asi else []
+        targets = [suite.target] if suite.target and not args.asi else []
         if args.warm and suite.plugin:
             targets.append("hot_reload")
         report["build"] = build or host.build(artifacts, targets)
         built = time.monotonic()
         report.update(build_s=0 if build else round(built - start, 3), step="deploy", expected="isolated game and probe")
-        mod = args.fair_police_asi or host.BIN / f"{suite.plugin}.asi"
+        mod = args.asi or host.BIN / f"{suite.plugin}.asi"
         if args.warm:
             warm_run(args, instance, save, artifacts, suite, mod, report, built)
         else:
-            with host.sandbox(instance, save) as game, host.evidence(game, artifacts, suite.plugin):
+            with host.sandbox(instance, save) as game, host.evidence(game, artifacts, suite.plugin, outputs=suite.outputs):
                 deploy(game, report, suite, mod, False)
                 atomic(game / "request.txt", f"{args.scenario} {run}\n")
                 launched = time.monotonic()
@@ -185,7 +323,7 @@ def run_case(args, suite, build, index):
                 with host.process(game) as job:
                     host.wait(game, job, launched + args.timeout)
         report.update(step="evidence", expected="matching result and scenario evidence")
-        result = registry.check(artifacts, run, args.scenario)
+        result = registry.check(artifacts, run, args.scenario, suite)
         result["startup_ms"] += report.get("launch_ms", 0)
         report.update(result)
     except Exception as error:
@@ -216,6 +354,8 @@ def run_case(args, suite, build, index):
         print(f"Build {report['build_s']}s | deploy {report['deploy_s']}s | probe startup {report['startup_ms']}ms"
               f" | scenario {report['scenario_ms']}ms | reset {report['reset_ms']}ms")
     print(f"Artifacts: {artifacts}\nRerun: {rerun}")
+    if report["verdict"] != "PASS":
+        print(f'Diagnose: python tools/test.py --diagnose "{artifacts}"')
     if "capture" in report:
         print("Capture truncated" if report["capture"]["truncated"] else f'Replay: python tools/test.py --replay "{artifacts}"')
     return report
@@ -224,5 +364,5 @@ def run_case(args, suite, build, index):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(str(exc))

@@ -11,61 +11,69 @@ using namespace flight;
 using Trace = std::vector<const Tick*>;
 using std::runtime_error;
 
-struct Reader {
-    std::ifstream in;
-    uint32_t hash = 2166136261u;
-    void bytes(void* data, size_t n) {
-        auto p = static_cast<char*>(data);
-        if (!in.read(p, n)) throw runtime_error("incomplete capture");
-        for (size_t i = 0; i < n; ++i) hash = (hash ^ uint8_t(p[i])) * 16777619u;
-    }
-    template<class T> void list(std::vector<T>& items) {
-        uint32_t size;
-        bytes(&size, sizeof(size));
-        if (size > 65536) throw runtime_error("oversized input list");
-        items.resize(size);
-        if (size) bytes(items.data(), size * sizeof(T));
-    }
-};
-
 Header header;
+enum class Role { Solo, Observer, Owner };
+Role role = Role::Solo;
+bool stale = false;
+
+const Ped& Find(const Tick& t, int handle) {
+    for (auto& p : t.pool) if (p.id.handle == handle) return p;
+    throw runtime_error("missing trigger identity");
+}
+
+// Decode independently of the mod codec. The sequence origin may change when
+// reducing a trace. The live comparison checks the exact transmitted sequence.
+bool Matches(const Tick& t, const uint8_t* b) {
+    const auto& c = Find(t, header.officer);
+    auto u16 = [&](int i) { return b[i] | b[i+1] << 8; };
+    return b[0] == 1 && b[1] == c.id.owner && !u16(6) &&
+           u16(8) == Find(t, header.suspect).id.netId && u16(10) == c.id.netId &&
+           b[16] == c.id.owner && !b[17];
+}
+
+uint32_t Observed(const uint8_t* b) {
+    uint32_t time;
+    std::memcpy(&time, b + 12, sizeof(time));
+    return time;
+}
+
 std::vector<Tick> Read(const char* path) {
-    Reader r{std::ifstream(path, std::ios::binary | std::ios::ate)};
-    if (!r.in || r.in.tellg() > 64 * 1024 * 1024) throw runtime_error("missing or oversized capture");
-    r.in.seekg(0);
-    r.bytes(&header, sizeof(header));
-    if (std::memcmp(header.magic, Header{}.magic, 8) || !header.count || header.count > 4096 ||
-        (header.model != 523 && header.model != 596)) throw runtime_error("unsupported driver capture");
-    if (header.truncated) throw runtime_error("ring truncated; dispatch history incomplete");
-    std::vector<Tick> ticks(header.count);
+    auto ticks = trace::Read<Tick>(path, header);
+    if (header.model != 523 && header.model != 596) throw runtime_error("unsupported driver capture");
     Marker phase = Normal;
     for (auto& t : ticks) {
-        transfer(r, t);
         auto& f = t.frame;
         if (!f.ready || f.restarting || f.local >= MaxPlayers || f.slots > 65536 ||
-            t.pool.size() > f.slots || f.world != ticks.front().frame.world)
+            t.pool.size() > f.slots || f.world != ticks.front().frame.world || f.local != ticks.front().frame.local)
             throw runtime_error("invalid frame or world change");
-        if (t.marker == Normal) continue;
+        bool receipt = !t.incoming.empty();
+        // Original paired recordings stored the incoming packet on a Normal
+        // tick. Receipt also has alternate-path samples, just like Damage.
+        if (receipt && ((t.marker != Normal && t.marker != Receipt) || t.incoming.size() != 1 || phase != Baseline))
+            throw runtime_error("unexpected nomination");
+        if (t.marker == Normal && !receipt) continue;
         if (t.marker == Baseline && phase <= Baseline) phase = Baseline;
-        else if (t.marker == Damage && phase == Baseline) {
+        else if ((t.marker == Damage || receipt) && phase == Baseline) {
             phase = Damage;
-            auto find = [&](int handle) -> const Ped& {
-                for (auto& p : t.pool) if (p.id.handle == handle) return p;
-                throw runtime_error("missing trigger identity");
-            };
-            const auto& v = find(header.victim);
-            const auto& c = find(header.officer);
-            const auto& s = find(header.suspect);
-            if (!v.id.player || v.event != 9 || v.source != s.id.handle || f.gameTime - v.damageTime > 250 ||
-                v.id.owner != f.local || c.id.owner != f.local || s.id.owner != f.local ||
+            const auto& v = Find(t, header.victim);
+            const auto& c = Find(t, header.officer);
+            const auto& s = Find(t, header.suspect);
+            role = receipt ? Role::Owner : c.id.owner == f.local ? Role::Solo : Role::Observer;
+            if (!v.id.player || c.id.owner != s.id.owner || c.id.player || s.id.player ||
                 c.type != Cop || !c.patrolSeat || !c.eligible || !c.alive || !s.alive || !s.eligible ||
-                t.loading.empty()) throw runtime_error("invalid seated driver trigger");
-        } else if (t.marker == EndIncident && phase == Damage) phase = EndIncident;
+                (role != Role::Solo && (!f.online || !c.id.netId || !s.id.netId || s.id.netId == c.id.netId ||
+                 v.id.netId || v.id.owner >= MaxPlayers || c.id.owner >= MaxPlayers || v.id.owner == c.id.owner)))
+                throw runtime_error("invalid seated driver trigger");
+            if (receipt) {
+                auto& packet = t.incoming.front();
+                if (packet.sender != v.id.owner || c.id.owner != f.local || !Matches(t, packet.bytes.data()))
+                    throw runtime_error("wrong nomination identities");
+                stale = f.now - Observed(packet.bytes.data()) > 1000;
+            } else if (v.event != 9 || v.source != s.id.handle || f.gameTime - v.damageTime > 250 ||
+                       v.id.owner != f.local || t.loading.empty()) throw runtime_error("invalid damage sample");
+        } else if (t.marker == EndIncident && phase == Damage && role != Role::Observer && !stale) phase = EndIncident;
         else throw runtime_error("invalid marker order");
     }
-    uint32_t hash;
-    if (!r.in.read(reinterpret_cast<char*>(&hash), sizeof(hash)) || hash != r.hash || r.in.peek() != EOF)
-        throw runtime_error("capture checksum or length mismatch");
     if (phase < Damage) throw runtime_error("missing baseline or damage");
     return ticks;
 }
@@ -74,7 +82,7 @@ std::vector<Tick> Read(const char* path) {
 struct Trial {
     const Tick* tick = nullptr;
     bool triggered = false, ended = false, dead = false;
-    unsigned assigned = 0, retired = 0, requests = 0;
+    unsigned assigned = 0, retired = 0, requests = 0, sent = 0;
     uint32_t token = 0;
     std::string decision, failure;
     void Fail(std::string why) {
@@ -95,7 +103,7 @@ const T& Answer(const std::vector<T>& items, Match matches, const char* name, bo
     const T* first = nullptr;
     for (const auto& item : items) {
         if (!matches(item)) continue;
-        if (fallback && trial.tick->marker == Damage && !first) {
+        if (fallback && (trial.tick->marker == Damage || trial.tick->marker == Receipt) && !first) {
             first = &item;
             continue;
         }
@@ -110,7 +118,7 @@ const T& Answer(const std::vector<T>& items, Match matches, const char* name, bo
 int LookupPed(int handle, uint8_t owner, uint16_t id, Ped* out) {
     const auto& a = Answer(trial.tick->lookups, [&](auto& q) {
         return q.handle == handle && q.owner == owner && q.netId == id;
-    }, "ped lookup", handle == header.victim || handle == header.officer || handle == header.suspect);
+    }, "ped lookup", handle == -1 || handle == header.victim || handle == header.officer || handle == header.suspect);
     if (a.ok) *out = a.ped;
     return a.ok;
 }
@@ -149,7 +157,7 @@ const Api api{
                                [&](auto& p) { return Same(id, p.id); });
         };
         ++trial.assigned;
-        if (!trial.triggered || trial.ended || trial.assigned != 1 || branch || world != f.world ||
+        if (!trial.triggered || stale || trial.ended || trial.assigned != 1 || branch || world != f.world ||
             !expected(*c, header.officer) || !expected(*s, header.suspect))
             trial.Fail("invalid assignment " + std::to_string(c->handle) + " -> " + std::to_string(s->handle));
         // A selection-only trace ends at the request. Never fabricate a task or token.
@@ -168,7 +176,8 @@ std::string Replay(const Trace& ticks) {
     for (auto t : ticks) {
         trial.tick = t;
         consumed.clear();
-        trial.triggered |= t->marker == Damage;
+        bool trigger = t->marker == Damage || !t->incoming.empty();
+        trial.triggered |= trigger;
         trial.ended |= t->marker == EndIncident;
         // The script request can precede the first dead snapshot by a game tick.
         if (trial.ended && !trial.dead) {
@@ -177,13 +186,23 @@ std::string Replay(const Trace& ticks) {
             });
         }
         for (auto& p : t->incoming) dispatch.Receive(p.sender, p.bytes.data(), p.bytes.size());
-        dispatch.Tick(api, [](uint8_t, uint32_t, const void*, uint32_t) {
-            trial.Fail("unexpected nomination for local driver");
-            return 0;
+        dispatch.Tick(api, [](uint8_t channel, uint32_t tag, const void* data, uint32_t size) {
+            auto b = static_cast<const uint8_t*>(data);
+            auto& tick = *trial.tick;
+            if (++trial.sent != 1 || role != Role::Observer || tick.marker != Damage ||
+                channel || tag != 0x4C4F5046 || size != 18 || !b || !Matches(tick, b) ||
+                Observed(b) != Find(tick, header.officer).stateTime)
+                trial.Fail("unexpected or conflicting nomination");
+            return 1;
         }, [](const char* line) {
             if (trial.triggered) trial.decision = line;
         });
-        if (t->marker == Damage && !trial.assigned && (t->loading.front().ready || !trial.requests))
+        if (trigger && role == Role::Observer && !trial.sent)
+            trial.Fail("nomination: " + trial.decision);
+        if (trigger && stale && !trial.decision.ends_with(" stale or unresolved"))
+            trial.Fail("missing stale rejection: " + trial.decision);
+        if (trigger && role != Role::Observer && !stale && !trial.assigned &&
+            (!trial.requests || (!t->loading.empty() && t->loading.front().ready)))
             trial.Fail("selection: " + trial.decision);
         if (trial.dead && !trial.retired) trial.Fail("missing patrol retirement: " + trial.decision);
         if (!trial.failure.empty()) return trial.failure;
@@ -193,35 +212,29 @@ std::string Replay(const Trace& ticks) {
             break;
         }
     }
+    if (role == Role::Observer || stale) return {};
     if (!trial.assigned) return "selection: " + trial.decision;
     if (trial.ended && !trial.retired) throw runtime_error("capture ended before suspect death");
     return {};
 }
 
 void Shrink(Trace& ticks, const std::string& failure) {
+    // A selection failure precedes the retirement phase. Keeping an unused
+    // EndIncident marker while dropping the death tick produces a trace the
+    // corrected dispatch cannot complete. Scope this regression to selection.
+    if (!trial.ended && failure.starts_with("selection:")) {
+        auto end = std::find(ticks.begin(), ticks.end(), trial.tick);
+        Trace prefix(ticks.begin(), end + 1);
+        if (Replay(prefix) == failure) ticks.swap(prefix);
+    }
     // Keep the scenario's pinned inputs. Sequence numbers start at the first
     // clock sample; compare the entities and decision, not that clock origin.
     auto key = [](const std::string& text) {
         auto seq = text.find("seq=");
         return seq == std::string::npos ? text : text.substr(0, seq) + text.substr(text.find(' ', seq));
     };
-    for (size_t chunk = ticks.size(); chunk; chunk /= 2) {
-        for (size_t i = 0; i < ticks.size();) {
-            Trace candidate = ticks;
-            auto first = candidate.begin() + i;
-            auto last = candidate.begin() + std::min(i + chunk, candidate.size());
-            candidate.erase(std::remove_if(first, last, [](auto t) { return t->marker == Normal; }), last);
-            if (candidate.size() < ticks.size()) {
-                try {
-                    if (key(Replay(candidate)) == key(failure)) {
-                        ticks.swap(candidate);
-                        continue;
-                    }
-                } catch (const runtime_error&) {} // removing inputs made this candidate invalid
-            }
-            i += chunk;
-        }
-    }
+    trace::Shrink(ticks, [](auto t) { return t->marker == Normal && t->incoming.empty(); },
+                  [&](const Trace& candidate) { return key(Replay(candidate)) == key(failure); });
 }
 }  // namespace
 
@@ -231,15 +244,18 @@ int main(int argc, char** argv) try {
     Trace ticks;
     for (auto& t : inputs) ticks.push_back(&t);
     auto failure = Replay(ticks);
-    std::cout << (failure.empty() ? "PASS" : "FAIL") << (trial.ended ? " selection + retirement" : " selection")
+    std::cout << (failure.empty() ? "PASS" : "FAIL")
+              << (role == Role::Observer ? " nomination" : stale ? " stale rejection" :
+                  trial.ended ? " selection + retirement" : " selection")
               << " / driver " << header.model << " / "
               << header.officer << " -> " << header.suspect << " / " << ticks.size() << " ticks / "
-              << trial.assigned << " assignment(s), " << trial.retired << " patrol retirement(s)\n";
+              << trial.assigned << " assignment(s), " << trial.retired << " patrol retirement(s), "
+              << trial.sent << " nomination(s)\n";
     if (failure.empty()) return 0;
     std::cout << failure << '\n';
     if (argc == 3) {
         Shrink(ticks, failure);
-        if (!Save(argv[2], header, ticks)) throw runtime_error("cannot save reduced trace");
+        if (!trace::Save(argv[2], header, ticks)) throw runtime_error("cannot save reduced trace");
         std::cout << "Reduced to " << ticks.size() << " ticks: " << argv[2] << '\n';
     }
     return 1;

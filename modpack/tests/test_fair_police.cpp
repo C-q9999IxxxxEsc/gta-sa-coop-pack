@@ -1,4 +1,5 @@
 #include "dispatch.h"
+#include "NativeCases.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -126,19 +127,63 @@ void DelayedNomination() {
         assert(grants == (age == 1000 ? 1 : 0));
     }
 }
+void IncidentBoundary(Property& p) {
+    auto d = Start();
+    int age = p.Input("age-ms", p.Pick(249, 251));
+    int offset = p.Input("range-offset-cm", p.Pick(-1, 1));
+    int mobility = p.Input("mobility", p.Pick(0, 2)); // foot, seated, transitioning
+    spotted = p.Input("visible", p.Pick(0, 1));
+    // Keep the second officer ineligible even with line of sight.
+    other.eligible = 0;
+    cop.onFoot = mobility == 0;
+    cop.patrolSeat = mobility == 1;
+    cop.pos.z = 50.f + offset / 100.f;
+    victim.event = 9;
+    victim.damageTime = frame.gameTime - age;
+    victim.source = suspect.id.handle;
+    Tick(d, 0);
+    bool eligible = age <= 250 && mobility != 2 && (offset < 0 || spotted);
+    p.Check("assignment-count", eligible, grants);
+    p.Check("selected-officer", eligible ? cop.id.handle : -1, assigned);
+    // A consumed hit must not be re-elected when all gates open.
+    spotted = cop.onFoot = true;
+    cop.patrolSeat = 0;
+    Tick(d, p.Input("retry-ms", p.Pick(1, 50)));
+    p.Check("duplicate-assignment", eligible, grants);
+}
+
+void PatrolLifecycle(Property& p) {
+    auto d = Start();
+    bool seated = p.Input("seated", p.Pick(0, 1));
+    cop.onFoot = !seated;
+    cop.patrolSeat = seated;
+    int delay = p.Input("stream-ms", p.Pick(0, 500));
+    loaded = false;
+    Hit(d);
+    p.Check("stream-request", 1, requests);
+    p.Check("premature-assignment", 0, grants);
+    loaded = true;
+    Tick(d, delay);
+    p.Check("assignment-count", 1, grants);
+    cop.patrolSeat = 0;
+    Tick(d, p.Input("confirm-ms", p.Pick(1, 600)));
+    p.Check("premature-retirement", 0, retired);
+    cop.onFoot = 1;
+    int ending = p.Input("ending", p.Pick(0, 2)); // completed, interrupted, replaced
+    if (ending == 0) suspect.alive = 0;
+    if (ending == 1) frame.mission = 1;
+    if (ending == 2) confirmed = false;
+    Tick(d);
+    Tick(d, p.Input("follow-up-ms", p.Pick(1, 1100)));
+    p.Check("retirement-count", 1, retired);
+    p.Check("resume-patrol", ending == 0, resumed);
+    p.Check("cancel-task", ending == 1, cancelled);
+    p.Check("duplicate-assignment", 1, grants);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* filter = argc > 1 ? argv[1] : "";
-    bool list = !std::strcmp(filter, "--list");
-    int count = 0;
-    auto run = [&](const char* name) {
-        if (!list && !std::strstr(name, filter)) return false;
-        std::puts(name);
-        std::fflush(stdout);
-        ++count;
-        return !list;
-    };
+    NativeCases run(argc, argv);
     if (run("delayed-nomination")) DelayedNomination();
     if (run("range-boundaries")) for (int type : {0, 1, 2, 3}) {
         auto d = Start();
@@ -408,6 +453,7 @@ int main(int argc, char** argv) {
         assert(q.Receive(frame, 0, b.data(), 18));
         assert(!q.Receive(frame, 0, b.data(), 18));
     }
-    if (!count) std::fprintf(stderr, "No dispatch case matches '%s'\n", filter);
-    return count ? 0 : 2;
+    run.Generate("property-incident-boundary", IncidentBoundary);
+    run.Generate("property-patrol-lifecycle", PatrolLifecycle);
+    return run.Result();
 }

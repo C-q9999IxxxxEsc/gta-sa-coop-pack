@@ -11,7 +11,7 @@ struct CanisterBuyAndRefuel final : GasolineFixture {
     bool seeded = false;
 
     void Plan() override {
-        InstallBridge();
+        InstallBridge(fueltrace::Canister);
         fixture.QuietStreet();
         EnsureMoney(1000);
         fixture.Teleport({1944.852f, -1769.554f, 13.5f});

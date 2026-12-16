@@ -6,10 +6,9 @@ namespace coop::test {
 // beside the pump, and verifies Gasoline.asi refuels to 1000, charges money, and restarts native EngineOn().
 struct StationRefuel final : GasolineFixture {
     fuel::Position pump{};
-    bool seeded = false;
 
     void Plan() override {
-        InstallBridge();
+        InstallBridge(fueltrace::Station);
         fixture.QuietStreet();
         EnsureMoney(1000);
         fixture.Teleport({1944.852f, -1769.554f, 13.5f});
@@ -29,11 +28,8 @@ struct StationRefuel final : GasolineFixture {
         });
         Wait("seed", "Gasoline.asi tracks car and accepts empty stalled seed", 3000, [this] {
             if (!sawTelemetry || lastReportedHandle != vehHandle) return false;
-            if (!seeded) {
-                SeedFuelOnce(vehHandle, 30);
-                seeded = true;
-                Record("seed stalled empty");
-            }
+            SeedFuelOnce(vehHandle, 30);
+            Record("seed stalled empty");
             return true;
         });
         Wait("restart", "refueling crosses 55 and restarts stalled engine", 5000, [this] {

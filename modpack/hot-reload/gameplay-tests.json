@@ -1,0 +1,3 @@
+{
+  "native": {"sources": ["manager.cpp"], "fixture": "test_hot_mod.cpp"}
+}

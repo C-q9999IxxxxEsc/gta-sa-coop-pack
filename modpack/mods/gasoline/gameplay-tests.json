@@ -1,0 +1,29 @@
+{
+  "live": {
+    "trigger": "synthetic fuel seed and scenario inputs",
+    "verifier": "gasoline"
+  },
+  "replay": {"capture": "fuel.gfl", "adapter": "fuel_replay.cpp", "source": "fuel_sim.cpp"},
+  "native": {
+    "sources": ["config.cpp", "stations.cpp", "coop_sync.cpp", "fuel_sim.cpp", "hud.cpp", "sound.cpp"],
+    "named": true,
+    "mutations": {
+      "station-price": {
+        "source": "fuel_sim.cpp", "case": "property-pump-billing", "assertion": "station-price",
+        "before": "std::min<int32_t>(20, f.playerMoney)", "after": "std::min<int32_t>(200, f.playerMoney)"
+      },
+      "frame-clamp": {
+        "source": "fuel_sim.cpp", "case": "property-pump-billing", "assertion": "pump-rate",
+        "before": "f.now - m_lastTickMs, 250u", "after": "f.now - m_lastTickMs, 500u"
+      },
+      "idle-rate": {
+        "source": "fuel_sim.cpp", "case": "property-idle-stall", "assertion": "idle-drain",
+        "before": "while (rec.accumMs >= threshold)", "after": "while (rec.accumMs >= threshold * 2)"
+      },
+      "ignore-release": {
+        "source": "fuel_sim.cpp", "case": "property-canister-interruption", "assertion": "canister-inventory",
+        "before": "if (stopped && input.useCanisterHeld)", "after": "if (stopped)"
+      }
+    }
+  }
+}

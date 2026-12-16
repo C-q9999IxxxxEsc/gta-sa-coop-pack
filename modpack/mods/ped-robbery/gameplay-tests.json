@@ -1,0 +1,3 @@
+{
+  "native": {"sources": ["config.cpp", "interaction.cpp", "hud.cpp"]}
+}

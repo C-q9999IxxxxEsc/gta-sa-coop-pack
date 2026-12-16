@@ -8,8 +8,12 @@ import sys
 import time
 import uuid
 
-import dev
-from modpack import ROOT, read_json, sha
+if __package__.startswith("tools."):
+    from tools import dev
+    from tools.modpack import ROOT, read_json, sha
+else:
+    import dev
+    from modpack import ROOT, read_json, sha
 from . import host
 
 STATE = ROOT / "build/test-session"

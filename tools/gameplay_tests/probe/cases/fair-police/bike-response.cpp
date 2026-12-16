@@ -3,6 +3,7 @@
 namespace coop::test {
 struct BikeResponse final : PoliceResponse {
     void Plan() override {
+        if (Paired()) return PlanPair(523);
         ArrangeDriver(523);
         Wait("selection", "one assignment to bike rider targeting suspect", 1200, [this] { return Assigned(); });
         Wait("dismount", "matching 1000 with 704 then on foot above 912", 8000, [this] {

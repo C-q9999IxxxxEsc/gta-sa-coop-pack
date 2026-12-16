@@ -2,8 +2,7 @@
 // Test-only, little-endian v1. Only value snapshots cross the process boundary.
 #include "shared/api/AmbientPedApi.h"
 #include <array>
-#include <fstream>
-#include <vector>
+#include "Trace.h"
 
 namespace flight {
 using namespace ambient;
@@ -15,7 +14,7 @@ struct Header {
     int32_t model = 0, victim = -1, suspect = -1, officer = -1;
     uint32_t truncated = 0, count = 0;
 };
-enum Marker : uint32_t { Normal, Baseline, Damage, EndIncident };
+enum Marker : uint32_t { Normal, Baseline, Damage, EndIncident, Receipt };
 struct Packet {
     uint8_t sender;
     std::array<uint8_t, 18> bytes;
@@ -41,23 +40,6 @@ struct Tick {
     std::vector<Load> loading;
 };
 
-// Keep one layout for the probe, the reader and the reducer. Hash the entire
-// payload including lengths so partial writes cannot become shorter tests.
-struct Writer {
-    std::ofstream out;
-    uint32_t hash = 2166136261u;
-    void bytes(const void* data, size_t n) {
-        auto p = static_cast<const char*>(data);
-        out.write(p, n);
-        for (size_t i = 0; i < n; ++i) hash = (hash ^ uint8_t(p[i])) * 16777619u;
-    }
-    template<class T> void list(const std::vector<T>& items) {
-        uint32_t size = items.size();
-        bytes(&size, sizeof(size));
-        if (size) bytes(items.data(), size * sizeof(T));
-    }
-};
-
 template<class IO, class T> void transfer(IO& io, T& tick) {
     io.bytes(&tick.frame, sizeof(Frame));
     io.bytes(&tick.marker, sizeof(Marker));
@@ -70,13 +52,4 @@ template<class IO, class T> void transfer(IO& io, T& tick) {
     io.list(tick.loading);
 }
 
-inline bool Save(const char* path, Header header, const std::vector<const Tick*>& ticks) {
-    Writer w{std::ofstream(path, std::ios::binary)};
-    header.count = ticks.size();
-    w.bytes(&header, sizeof(header));
-    for (auto tick : ticks) transfer(w, *tick);
-    w.out.write(reinterpret_cast<const char*>(&w.hash), sizeof(w.hash));
-    w.out.close();
-    return bool(w.out);
-}
 }  // namespace flight

@@ -14,14 +14,8 @@ class FairPoliceTests(unittest.TestCase):
         from tools.gameplay_tests import native
         self.native = native
 
-    def test_dispatch_and_relay(self):
-        self.assertEqual(self.native.run_suite("fair_police"), 0)
-
-    def test_saved_driver_regressions(self):
-        self.assertEqual(self.native.run_suite("replay"), 0)
-
     def test_invalid_capture_never_becomes_a_gameplay_failure(self):
-        exe = self.native.police_binary(True)
+        exe = self.native.binary("fair_police", self.native.suites()["fair_police"], replay=True)
         data = (self.native.TESTS / "bike-055.fpf").read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.fpf"

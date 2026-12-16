@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "VehicleFuelApi.h"
+#include "NativeCases.h"
 #include "config.h"
 #include "coop_sync.h"
 #include "fuel_sim.h"
@@ -452,6 +454,168 @@ void TestStationRefuelZonesAndMoneyBounds() {
     assert(sim.Hud().refueling);
 }
 
+void TestStationPriceAndRestart() {
+    FakeWorld w;
+    g_w = &w;
+    auto api = MakeApi();
+    FuelSim sim;
+    auto car = MakeCar(0x4101);
+    car.engineOn = 0;
+    w.PutVehicle(car);
+    w.hasPump = true;
+    w.pumpPos = car.pos;
+    sim.Tick(api, {}, FakeSend);
+    sim.ForceSetFuel(car.handle, 0, 30, true);
+
+    // A full wallet distinguishes $20 from $200 even when both would exhaust
+    // the low-balance fixture. Check each payment, not just the final balance.
+    for (int tick = 1; tick <= 162; ++tick) {
+        w.Advance(100);
+        sim.Tick(api, {}, FakeSend);
+        int expected = std::min(1000, 30 + 6 * tick);
+        assert(sim.FindByHandle(car.handle)->fuel == expected);
+        assert(w.playerVeh.engineOn == (expected >= 55));
+        assert(w.engineSetCalls == (expected >= 55 ? 1 : 0));
+        assert(w.frame.playerMoney == 500 - 20 * (tick / 10));
+        assert(w.moneyCharges == tick / 10);
+    }
+    assert(!sim.Hud().refueling);
+
+    // At 60 units/s the last 15 units take exactly 250 ms. Unlike the
+    // 200 ms remainder above this is billable, at a quarter of the price.
+    sim.ForceSetFuel(car.handle, 0, 985);
+    w.Advance(250);
+    sim.Tick(api, {}, FakeSend);
+    assert(sim.FindByHandle(car.handle)->fuel == 1000);
+    assert(w.frame.playerMoney == 175 && w.moneyCharges == 17);
+}
+
+// Compare the simulation to an elapsed-time contract, not its fractional
+// accumulators. Include exact boundaries, zero time and long frame stalls.
+int FrameStep(Property& p) {
+    constexpr int boundaries[] = {0, 1, 16, 33, 249, 250, 251, 1000};
+    int i = p.Pick(0, 11);
+    return p.Input("dt-ms", i < 8 ? boundaries[i] : p.Pick(1, 350));
+}
+
+void PumpBilling(Property& p) {
+    FakeWorld w;
+    g_w = &w;
+    auto api = MakeApi();
+    FuelSim sim;
+    auto car = MakeCar(0x4101);
+    car.engineOn = 0;
+    w.PutVehicle(car);
+    w.hasPump = true;
+    w.pumpPos = car.pos;
+    int initial = p.Input("initial-fuel", p.Pick(1, 54));
+    int cash = w.frame.playerMoney = p.Input("cash", p.Pick(200, 2000));
+    sim.Tick(api, {}, FakeSend);
+    sim.ForceSetFuel(car.handle, 0, initial, true);
+    int elapsed = 0;
+    for (int tick = 1; tick <= 64 && elapsed < 4000; ++tick) {
+        p.Input("tick", tick);
+        int dt = FrameStep(p);
+        w.Advance(dt);
+        elapsed += std::min(dt, 250);
+        p.Input("elapsed-ms", elapsed);
+        sim.Tick(api, {}, FakeSend);
+        int fuel = sim.LastFuel();
+        int whole = initial + 60 * elapsed / 1000;
+        // Floating-point accumulation can land just below a whole unit.
+        if (!(elapsed && elapsed % 50 == 0 && fuel == whole - 1))
+            p.Check("pump-rate", whole, fuel);
+        p.Check("station-price", -20 * (elapsed / 1000), w.frame.playerMoney - cash);
+        p.Check("payment-count", elapsed / 1000, w.moneyCharges);
+        p.Check("restart", fuel >= 55, w.playerVeh.engineOn);
+        p.Check("restart-count", fuel >= 55, w.engineSetCalls);
+    }
+}
+
+void IdleStall(Property& p) {
+    FakeWorld w;
+    g_w = &w;
+    auto api = MakeApi();
+    FuelSim sim;
+    auto car = MakeCar(0x4201);
+    w.PutVehicle(car);
+    sim.Tick(api, {}, FakeSend);
+    int initial = p.Input("initial-fuel", p.Pick(55, 58));
+    sim.ForceSetFuel(car.handle, 0, initial);
+    int announce = p.Input("announce-tick", p.Pick(1, 30));
+    int elapsed = 0;
+    for (int tick = 1; tick <= 100; ++tick) {
+        p.Input("tick", tick);
+        if (tick == announce) {
+            w.playerVeh.netId = 42;
+            w.PutVehicle(w.playerVeh);
+        }
+        w.frame.paused = p.Input("paused", p.Pick(0, 4) == 0);
+        int dt = FrameStep(p);
+        w.Advance(dt);
+        if (!w.frame.paused) elapsed += std::min(dt, 250);
+        p.Input("elapsed-ms", elapsed);
+        sim.Tick(api, {}, FakeSend);
+        int fuel = std::max(54, initial - elapsed / 2000);
+        auto* record = sim.FindByHandle(car.handle);
+        if (!record) record = sim.FindByNetId(42);
+        p.Check("idle-drain", fuel, record ? record->fuel : -1);
+        p.Check("stall", fuel >= 55, w.playerVeh.engineOn);
+        p.Check("stall-count", fuel < 55, w.engineSetCalls);
+        if (tick >= announce && !w.frame.paused) {
+            p.Check("announced-record", 1, sim.FindByNetId(42) != nullptr);
+            p.Check("stale-handle", 0, sim.FindByHandle(car.handle) != nullptr);
+        }
+    }
+}
+
+void CanisterInterruption(Property& p) {
+    FakeWorld w;
+    g_w = &w;
+    auto api = MakeApi();
+    FuelSim sim;
+    w.hasPump = true;
+    int cash = w.frame.playerMoney = p.Input("cash", p.Pick(150, 500));
+    InputState buy{};
+    buy.buyCanisterPressed = true;
+    sim.Tick(api, buy, FakeSend);
+    p.Check("purchase", 1, sim.HasCanister());
+    w.hasPump = false;
+    auto car = MakeCar(0x4301);
+    car.engineOn = 0;
+    w.PutVehicle(car);
+    sim.Tick(api, {}, FakeSend);
+    sim.ForceSetFuel(car.handle, 0, 30, true);
+
+    int tick = 0;
+    auto hold = [&](bool held, int dt, bool complete) {
+        p.Input("tick", ++tick);
+        p.Input("held", held);
+        w.Advance(p.Input("dt-ms", dt));
+        InputState input{};
+        input.useCanisterHeld = held;
+        sim.Tick(api, input, FakeSend);
+        p.Check("canister-inventory", !complete, sim.HasCanister());
+        p.Check("canister-fuel", complete ? 1000 : 30, sim.LastFuel());
+        p.Check("canister-restart", complete, w.engineSetCalls);
+        p.Check("canister-price", -150, w.frame.playerMoney - cash);
+    };
+    // Drop a partially completed hold. The next one must start at zero,
+    // remain incomplete at 1999 ms and consume exactly once at 2000 ms.
+    auto holdFor = [&](int remaining) {
+        while (remaining) {
+            int dt = std::min(remaining, p.Pick(1, 250));
+            remaining -= dt;
+            hold(true, dt, false);
+        }
+    };
+    holdFor(p.Input("first-hold-ms", p.Pick(1, 1999)));
+    hold(false, 1, false);
+    holdFor(1999);
+    hold(true, 1, true);
+    hold(true, 1, true);
+}
+
 void TestCanisterBuyAndUse() {
     FakeWorld w;
     g_w = &w;
@@ -498,15 +662,18 @@ void TestCanisterBuyAndUse() {
     sim.Tick(api, {}, FakeSend);
     assert(sim.Hud().canisterHoldProgress == 0.0f);
 
-    // Hold full 2.1s -> tank fills to 1000, canister consumed, engine restarted!
-    for (int i = 0; i < 66; ++i) {
-        w.Advance(33);
+    // The use sound is a one-tick pulse, on the tick that consumes the canister.
+    for (int i = 0; i < 20; ++i) {
+        w.Advance(100);
         sim.Tick(api, hold, FakeSend);
+        assert(sim.Sound().playCanisterUse == (i == 19));
+        assert(sim.HasCanister() == (i < 19));
+        assert(w.playerVeh.engineOn == (i == 19));
     }
-    assert(!sim.HasCanister());
     assert(sim.FindByHandle(0x5001)->fuel == kGasFull);
-    assert(w.playerVeh.engineOn == 1);
-    assert(sim.Sound().playCanisterUse == false || true);
+    w.Advance(33);
+    sim.Tick(api, hold, FakeSend);
+    assert(!sim.Sound().playCanisterUse && w.engineSetCalls == 1);
 }
 
 void TestCoopSyncHandoffAndPartnerCanister() {
@@ -669,11 +836,19 @@ void TestMissionSceneAndPacketSecurity() {
     assert(!DecodePacket(2, buf, 4, dec));
 
     // World generation change clears stale handle caches cleanly.
+    // Reuse the same IDs in a new world. A garage spawn has a deterministic
+    // initial value, unlike a random free-roam roll which can also equal 600.
+    w.LeaveVehicle();
     w.frame.world = 2;
     w.Advance(33);
     sim.Tick(api, {}, FakeSend);
+    assert(!sim.FindByNetId(0x0088));
+    car.isGarageSpawn = 1;
+    w.PutVehicle(car);
+    w.Advance(33);
+    sim.Tick(api, {}, FakeSend);
     assert(sim.FindByNetId(0x0088) != nullptr);
-    assert(sim.FindByNetId(0x0088)->fuel != 600 || true);  // Re-initialized for world 2
+    assert(sim.FindByNetId(0x0088)->fuel == kGasFull);
 }
 
 void TestNearbyBlipAndAudioSynth() {
@@ -715,18 +890,22 @@ void TestNearbyBlipAndAudioSynth() {
 
 }  // namespace
 
-int main() {
-    TestConfigParsing();
-    TestEligibilityAndSubclasses();
-    TestInitialSeedingAndPersistence();
-    TestFramerateIndependenceAndSpikeClamp();
-    TestConsumptionModifiersAndOilLeak();
-    TestEmptyStallHeliRotorAndSafeRestart();
-    TestStationRefuelZonesAndMoneyBounds();
-    TestCanisterBuyAndUse();
-    TestCoopSyncHandoffAndPartnerCanister();
-    TestMissionSceneAndPacketSecurity();
-    TestNearbyBlipAndAudioSynth();
-    std::printf("test_gasoline: all 11 suites passed.\n");
-    return 0;
+int main(int argc, char** argv) {
+    NativeCases run(argc, argv);
+    if (run("config-parsing")) TestConfigParsing();
+    if (run("eligibility-subclasses")) TestEligibilityAndSubclasses();
+    if (run("initial-seeding")) TestInitialSeedingAndPersistence();
+    if (run("framerate-independence")) TestFramerateIndependenceAndSpikeClamp();
+    if (run("consumption-modifiers")) TestConsumptionModifiersAndOilLeak();
+    if (run("empty-stall-and-restart")) TestEmptyStallHeliRotorAndSafeRestart();
+    if (run("station-refuel-zones")) TestStationRefuelZonesAndMoneyBounds();
+    if (run("station-price-and-restart")) TestStationPriceAndRestart();
+    if (run("canister-buy-and-use")) TestCanisterBuyAndUse();
+    if (run("coop-handoff-and-partner-canister")) TestCoopSyncHandoffAndPartnerCanister();
+    if (run("mission-and-world-reset")) TestMissionSceneAndPacketSecurity();
+    if (run("nearby-blip-and-audio")) TestNearbyBlipAndAudioSynth();
+    run.Generate("property-pump-billing", PumpBilling);
+    run.Generate("property-idle-stall", IdleStall);
+    run.Generate("property-canister-interruption", CanisterInterruption);
+    return run.Result();
 }

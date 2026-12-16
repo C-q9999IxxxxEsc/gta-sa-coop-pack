@@ -3,7 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
+
+from . import manifests
 
 if __package__.startswith("tools."):
     from tools import build
@@ -12,7 +15,6 @@ else:
 
 ROOT = build.ROOT
 TESTS = ROOT / "modpack/tests"
-POLICE = ROOT / "modpack/mods/fair-police"
 HERE = Path(__file__).parent
 OUT = ROOT / "build/gameplay-tests"
 
@@ -54,70 +56,135 @@ def compile_cached(name, sources, includes, *, dll=False):
     return binary
 
 
-def police_binary(replay=False, source=None):
-    entry = HERE / "replay.cpp" if replay else TESTS / "test_fair_police.cpp"
-    name = "replay" if replay else "fair_police"
-    return compile_cached(name + ("_comparison" if source else ""),
-                          [entry, source.resolve() if source else POLICE / "dispatch.cpp", POLICE / "coop_sync.cpp"],
-                          [POLICE, ROOT / "src/client/shared/api", ROOT / "src/client"])
+def suites():
+    return manifests.discover().native
 
 
-# test_hot_mod is a fixture DLL, not a standalone executable.
-SUITES = {
-    "directory_limits": ("directory-limits", []),
-    "discord_presence": ("src/client/features/discord", ["DiscordIpc"]),
-    "gasoline": ("mods/gasoline", ["config", "stations", "coop_sync", "fuel_sim", "hud", "sound"]),
-    "hot_reload": ("hot-reload", ["manager"]),
-    "ped_robbery": ("mods/ped-robbery", ["config", "interaction", "hud"]),
-    "pigeons": ("mods/pigeons", ["config", "flock", "coop_sync", "render3d", "sound"]),
-    "widescreen_fix": ("widescreen-fix", []),
-}
+def binary(name, suite, *, replay=False, source=None):
+    includes = [suite.directory, ROOT / "modpack/hot-reload", ROOT / "src/client/shared/api", ROOT / "src/client"]
+    if suite.directory.is_relative_to(ROOT / "src"):
+        includes.append(ROOT / "src")
+    if replay:
+        spec = suite.replay
+        sources = [source.resolve() if source and path == spec.source else path for path in suite.sources]
+        key = f"replay_{name}" + ("_comparison" if source else "")
+        return compile_cached(key, [spec.adapter, *sources], includes)
+    return compile_cached(name, [suite.entry, *suite.sources], includes)
 
 
-def run_suite(name, case=""):
-    if name == "fair_police":
-        return subprocess.run([police_binary(), case], timeout=15).returncode
-    if name == "replay":
-        exe = police_binary(True)
-        captures = sorted(TESTS.glob("*.fpf"))
+def resolve_capture(path, catalog):
+    """A directory must identify a single primary capture; ignore optional snapshots."""
+    matches = []
+    for name, suite in catalog.items():
+        if not suite.replay:
+            continue
+        if path.is_dir():
+            capture = path / suite.replay.capture
+        elif path.suffix.lower() == suite.replay.suffix:
+            capture = path
+        else:
+            continue
+        if capture.is_file():
+            matches.append((name, capture))
+    if len(matches) != 1:
+        raise ValueError(f"expected exactly one supported capture at {path}, found {len(matches)}")
+    return matches[0]
+
+
+def regressions(catalog):
+    ran = False
+    for name, suite in catalog.items():
+        if not suite.replay:
+            continue
+        captures = sorted(TESTS.glob("*" + suite.replay.suffix))
         if not captures:
-            raise RuntimeError("No saved dispatch regressions")
+            continue
+        exe = binary(name, suite, replay=True)
         for path in captures:
-            subprocess.run([exe, path], timeout=15, check=True)
-        return 0
-    folder, sources = SUITES[name]
-    if folder.startswith("src/"):
-        root = ROOT / folder
-        extra = [ROOT / "src/common/lib/log/Log.cpp", ROOT / "src/common/lib/util/Util.cpp"]
-        exe = compile_cached(name, [TESTS / f"test_{name}.cpp", *(root / f"{s}.cpp" for s in sources), *extra],
-                             [ROOT / "src", ROOT / "src/client"])
-        return subprocess.run([exe], timeout=30).returncode
-    root = ROOT / "modpack" / folder
-    exe = compile_cached(name, [TESTS / f"test_{name}.cpp", *(root / f"{s}.cpp" for s in sources)],
-                         [root, ROOT / "modpack/hot-reload", ROOT / "src/client/shared/api"])
-    args = []
-    if name == "hot_reload":
-        args.append(compile_cached("hot_mod", [TESTS / "test_hot_mod.cpp"], [root], dll=True))
+            subprocess.run([exe, path], timeout=30, check=True)
+            ran = True
+    if not ran:
+        raise RuntimeError("No saved replay regressions")
+    return 0
+
+
+def case_names(name, suite):
+    """The executable is the source of truth for named cases."""
+    output = subprocess.check_output([binary(name, suite), "--list"], text=True, timeout=15)
+    names = output.splitlines()
+    if not names or len(set(names)) != len(names) or any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*", n) for n in names):
+        raise ValueError(f"{name}: expected unique case names from --list, got {names!r}")
+    return names
+
+
+def list_native(catalog):
+    for name, suite in catalog.items():
+        slug = name.replace("_", "-")
+        if suite.named:
+            for case in case_names(name, suite):
+                yield f"{slug}/{case}"
+        else:
+            yield slug
+
+
+def select(catalog, query):
+    """Exact suite, suite/substring, or an unqualified case substring across named suites."""
+    if not catalog:
+        raise ValueError("No native suites discovered")
+    if not query:
+        return [(name, "") for name in catalog]
+    owner, slash, case = query.partition("/")
+    name = owner.replace("-", "_")
+    if name in catalog and not slash:
+        return [(name, "")]
+    pattern = case if slash else query
+    matches = [(key, pattern) for key, suite in catalog.items()
+               if pattern and (not slash or key == name) and suite.named
+               and any(pattern in n for n in case_names(key, suite))]
+    if matches:
+        return matches
+    raise ValueError(f"No native suite or case matches {query!r}; use --list-native")
+
+
+def run_suite(name, case="", *, catalog=None):
+    catalog = catalog or suites()
+    if name == "replay":
+        return regressions(catalog)
+    suite = catalog[name]
+    if case and not suite.named:
+        raise ValueError(f"{name} has no named cases")
+    exe = binary(name, suite)
+    args = [case] if case else []
+    if suite.fixture:
+        args.append(compile_cached(suite.fixture.stem, [suite.fixture], [suite.directory], dll=True))
     return subprocess.run([exe, *args], timeout=30).returncode
 
 
-def changed():
+def affected(catalog, files):
+    shared = ("tools/gameplay_tests/native.py", "tools/gameplay_tests/manifests.py", "tools/mod_registry.py",
+              "tools/build.py", "tools/test.py", "src/client/shared/api/", "modpack/hot-reload/")
+    selected = []
+    for name, suite in catalog.items():
+        prefixes = (*shared, suite.directory.relative_to(ROOT).as_posix() + "/", suite.entry.relative_to(ROOT).as_posix())
+        prefixes += tuple(p.parent.relative_to(ROOT).as_posix() + "/" for p in suite.sources
+                          if not p.is_relative_to(suite.directory))
+        if suite.fixture:
+            prefixes += (suite.fixture.relative_to(ROOT).as_posix(),)
+        if suite.named:
+            prefixes += ("modpack/tests/NativeCases.h", "modpack/tests/Property.h", "tools/gameplay_tests/properties.py")
+        if any(path.startswith(prefixes) for path in files):
+            selected.append(name)
+    suffixes = tuple(s.replay.suffix for s in catalog.values() if s.replay)
+    if (any(catalog[name].replay for name in selected) or
+            any(path.endswith(suffixes) or (path.startswith("tools/gameplay_tests/") and path.endswith((".h", ".cpp")))
+                for path in files)):
+        selected.append("replay")
+    return selected
+
+
+def changed(catalog):
     """Conservative suite-level selection, including staged and new source files."""
     def paths(*args):
         return subprocess.check_output(["git", *args, "-z"], cwd=ROOT).decode().split("\0")
-    files = paths("diff", "--name-only", "HEAD") + paths("ls-files", "--others", "--exclude-standard")
-    folders = {k: v[0] for k, v in SUITES.items()}
-    folders.update(fair_police="mods/fair-police", replay="mods/fair-police")
-    for name, folder in folders.items():
-        base_prefix = f"{folder}/" if folder.startswith("src/") else f"modpack/{folder}/"
-        prefixes = (base_prefix, f"modpack/tests/test_{name}.", "tools/gameplay_tests/native.py",
-                    "tools/build.py", "tools/test.py", "src/client/shared/api/", "modpack/hot-reload/")
-        if name == "replay":
-            prefixes += ("tools/gameplay_tests/", "modpack/tests/test_fair_police.")
-            if any(path.endswith(".fpf") for path in files):
-                yield name
-                continue
-        if name == "hot_reload":
-            prefixes += ("modpack/tests/test_hot_mod.",)
-        if any(path.startswith(prefixes) for path in files):
-            yield name
+    files = paths("diff", "--name-only", "--no-renames", "HEAD") + paths("ls-files", "--others", "--exclude-standard")
+    return affected(catalog, files)

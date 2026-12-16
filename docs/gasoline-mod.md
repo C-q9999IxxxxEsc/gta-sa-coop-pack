@@ -124,29 +124,48 @@ Uses `CoopSendModPacket` / `CoopSetModPacketCallback` with `G_MOD_DATA`, tag `GA
 
 ### A. Offline native C++ suite (`modpack/tests/test_gasoline.cpp`)
 
-Run via `python tools/test.py --native` / `python -m unittest discover -s modpack/tests`:
+```powershell
+python tools/test.py --native gasoline
+python tools/test.py --native gasoline/station-price-and-restart
+python -m unittest modpack.tests.test_gasoline_evidence
+```
 
-1. `eligibility-subclasses`: verifies all 7 fuel subclasses, INI per-class disables, BMX/Train/Trailer/RC exclusions, Vortex boat classification, and electric engine flag.
-2. `initial-seeding`: verifies free-roam `[400..1000]`, mission `[750..1000]`, garage `1000`, and persistence across exit/re-entry.
-3. `framerate-independence`: compares 30 Hz, 60 Hz, and 144 Hz stepping over 10 s; asserts identical consumption within 1 unit, and verifies 5 s Alt+Tab spike clamping.
-4. `consumption-modifiers`: verifies idle vs high-speed vs full-throttle vs oil-leaking (`< 500` HP) burn ratios.
-5. `empty-stall-and-restart`: verifies cutoff below `55` for car, bike, boat, plane, and heli (with rotor cap `0.03f`), automatic restart after refuel, and non-interference with externally stopped engines.
-6. `station-refuel-zones`: verifies land pump (`5 m`), 4 airport zones (`30 m`), 7 boat docks (`30 m`), Vortex boat-only routing, stopped check, gradual fill, `$20/s` charging without negative balance, and no-money flag.
-7. `canister-buy-and-use`: verifies on-foot pump purchase (`$150`), insufficient funds rejection, duplicate purchase prevention, 2-second hold refill, interrupted hold reset, and stalled engine restart.
-8. `coop-owner-mirror-handoff`: simulates two `FuelSim` instances (Host & Guest); verifies owner burns & broadcasts `GASF`, mirror displays synced fuel without burning or touching `EngineOn`, and Guest taking ownership continues from the exact synced fuel without re-rolling.
-9. `coop-partner-canister-assist`: Guest on foot next to Host's empty stopped car holds canister key -> sends `FUEL_REQUEST_REFUEL` -> Host refills to `1000`, restarts engine, and broadcasts `FUEL_STATE` back to Guest.
-10. `mission-scene-interior-suspend`: verifies host mission flag, cutscenes, saving/menu, and interiors pause consumption and hide HUD cleanly.
-11. `packet-validation-and-world-reset`: rejects malformed/wrong-version/spoofed-owner/duplicate packets; verifies world generation change clears stale handle mappings without affecting unrelated worlds.
-12. `nearby-blip-state-machine`: verifies low-fuel (`< 250`) nearest-station selection (`>= 170 m`, `<= 1000 m`), clearing below `150 m` or after refuel, and non-activation for aircraft/boats.
-13. `offline-replay-and-shrink`: replays captured `.gfl` fuel traces through a fresh `FuelSim` without GTA and verifies deterministic verdict reproduction.
+The first command runs the complete [C++ executable](../modpack/tests/test_gasoline.cpp) against a fake world. It covers configuration, vehicle selection and persistence, burn rates, engine control, refueling, co-op handoff, packet handling, world changes, blips and audio. The station case checks every 100 ms through a complete fill with enough cash to distinguish `$20` from `$200`, plus a billable 250 ms final fraction. The canister case checks interruption, consumption and the one-tick sound pulse. World reset reuses the same IDs with a deterministic garage spawn.
+
+The second command isolates the pricing and restart regression. Use `--list-native` for all case names. The last command tests the [evidence verifier](../tools/gameplay_tests/gasoline.py) with incomplete, contradictory and misidentified traces. Run `python tools/test.py --properties gasoline` for generated frame sequences and `python tools/test.py --mutations gasoline` to verify that the checks catch four deliberate regressions.
 
 ### B. Live isolated GTA SA scenarios (`tools/gameplay_tests/probe/cases/gasoline/`)
 
-Run via `python tools/test.py gasoline/<case> --game` (and warm `--keep-open --repeat`):
+```powershell
+python tools/test.py gasoline/canister-buy-and-refuel --game --keep-open
+python tools/test.py gasoline/fuel-drain-and-stall --game --keep-open
+python tools/test.py gasoline/station-refuel --game --keep-open
+python tools/test.py --close
+```
 
-1. `gasoline/fuel-drain-and-stall`: spawns an Admiral (`445`) on quiet Grove Street, warps player into driver seat, starts engine with probe-assisted low fuel / throttle, and asserts `Gasoline.asi` drains fuel below `55` and transitions native `CVehicle::EngineOn()` from `true` to `false` in live GTA 1.0 US, then cleanly exits and restores the world.
-2. `gasoline/station-refuel`: teleports player to Idlewood gas station `(1944.852, -1769.554, 13.5)`, spawns a stopped car next to the live world gas pump, sets initial low/stalled fuel via test hook, asserts pump detection, progressive fuel increase to `1000`, player money deduction, and native engine restart (`EngineOn() == true`).
-3. `gasoline/canister-buy-and-refuel`: teleports player on foot beside the Idlewood gas pump, triggers canister purchase, asserts `$150` deducted, moves player into a stalled empty car away from pumps, triggers canister hold, and asserts fuel fills to `1000` and native engine restarts.
+The [fixture](../tools/gameplay_tests/probe/GasolineFixture.cpp) spawns an Admiral (`445`), seeds fuel once and supplies canister inputs where needed. Fuel, inventory and stall status are plugin reports. The probe reads the driver, vehicle, engine flag and player balance from GTA. The runner compares both sources with `Gasoline.log` and the default rules:
+
+- **Drain:** idle on Grove Street, `57 → 56 → 55 → 54` at 2 s per unit. The engine stays on at 55 and shuts off at 54.
+- **Station:** stopped beside a streamed Idlewood pump, `30 → 1000` at 60 units/s. Restart on the first sample at or above 55. Debit `$20` each second, plus a rounded proportional charge if the final fraction reaches 250 ms.
+- **Canister:** pay `$150` on foot, gain one canister, enter a stalled car away from the pump and hold use while stopped. Fuel stays at 30 until 2 s, then reaches 1000, inventory clears and the engine restarts.
+
+`tick_ms` comes from the fuel frame. Count the seed tick using the preceding frame and cap each delta at 250 ms. Engine and money callbacks precede the coherent `fuel state` sample for that tick. Use `summary.json` for the final verdict; `result.json` contains only the in-game probe's verdict.
+
+### C. Offline replay
+
+Use `python tools/test.py --replay build/test-runs/RUN_ID` on a live run or pass its `fuel.gfl` directly. The [solo replay adapter](gameplay-test-architecture.md#gasoline) runs the current `FuelSim` against recorded inputs. The saved station capture came from the faulty `$200/s` ASI. Reproduce the issue without launching GTA:
+
+```powershell
+# Generate and verify the isolated comparison source.
+python tools/test.py --mutations gasoline/station-price
+$variant = "build/gameplay-tests/mutant_gasoline_station-price/source/fuel_sim.cpp"
+# Expected FAIL (exit 1) at tick 27. Choose a new output filename each time.
+python tools/test.py --replay modpack/tests/station-price.gfl --replay-source $variant --shrink build/reduced.gfl
+python tools/test.py --replay build/reduced.gfl --replay-source $variant
+# Expected PASS with the current source: $20 on the prefix, $320 for the full tank.
+python tools/test.py --replay build/reduced.gfl
+python tools/test.py --replay modpack/tests/station-price.gfl
+```
 
 ## 5. Live 1.0 US validation & discoveries
 
@@ -157,8 +176,8 @@ Validated on classic GTA San Andreas 1.0 US (`gta_sa.exe` `14,383,616` bytes) vi
 
 | Suite / Scenario | Result | Notes |
 |---|---|---|
-| `test_gasoline` (11 native C++ suites) | PASS | Includes owner/mirror/handoff, partner canister assist, FPS independence, heli rotor cap, packet security |
-| `modpack/tests` (`unittest discover`) | PASS (55 tests) | Includes registry, packaging, hot-reload, evidence, and all native C++ suites |
+| `test_gasoline` | PASS | Includes owner/mirror/handoff, partner canister assist, FPS independence, heli rotor cap, packet security |
+| `$200/s` comparison build | Expected FAIL | Native balance assertion failed at 1 s. Live `station-price` rejected the first `$200` debit even though the probe reported PASS and the tank reached 1000. Reloading the original plugin restored the `$320` total. |
 | `gasoline/canister-buy-and-refuel` (live, gen 1) | PASS (2.44 s scenario, 47 ms reset) | Bought canister at live Idlewood pump (`-$150`), refueled stalled car to `1000`, restarted engine |
 | `gasoline/fuel-drain-and-stall` (live warm, gen 2) | PASS (6.23 s scenario, 47 ms reset) | Drained low fuel across `55`, verified native `CVehicle::EngineOn()` turned off |
 | `gasoline/station-refuel` (live warm, gen 3) | PASS (16.56 s scenario, 47 ms reset) | Refueled stalled car at Idlewood pump `30 -> 1000`, restarted engine, charged cash |

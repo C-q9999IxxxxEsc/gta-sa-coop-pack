@@ -7,6 +7,7 @@ from unittest import mock
 
 from tools import modpack  # Set up the tools import path used by the command-line runner.
 from tools.gameplay_tests import host, warm
+from tools.gameplay_tests.registry import discover
 from tools.gameplay_tests.reload import confirm
 
 
@@ -51,7 +52,8 @@ class GameplayReloadTests(unittest.TestCase):
         log.write_text("previous dispatch\n")
         for name in ("result.json", "failure.bmp", "timeline.jsonl", "dispatch.fpf", "snapshot.fpf"):
             (self.root / name).write_bytes(b"stale")
-        with host.evidence(self.root, artifacts, "FairPolice", reused=True):
+        suite = discover()["fair-police/bike-response"]
+        with host.evidence(self.root, artifacts, suite.plugin, reused=True, outputs=suite.outputs):
             with log.open("a") as out:
                 out.write("current dispatch\n")
             (self.root / "timeline.jsonl").write_text("current")

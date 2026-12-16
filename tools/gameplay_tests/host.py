@@ -9,7 +9,10 @@ import tempfile
 import time
 from contextlib import contextmanager
 
-from modpack import GAME_SHA256, ROOT, read_json, sha
+if __package__.startswith("tools."):
+    from tools.modpack import GAME_SHA256, ROOT, read_json, sha
+else:
+    from modpack import GAME_SHA256, ROOT, read_json, sha
 
 ASSETS = ("anim", "audio", "data", "models", "movies", "text")
 SLOT = Path("GTA San Andreas User Files/GTASAsf1.b")
@@ -45,8 +48,14 @@ def build(artifacts, targets):
     return read_json(BIN.parent / "build-info.json")
 
 
+def connection():
+    with socket.socket(type=socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1], os.urandom(8).hex()
+
+
 @contextmanager
-def sandbox(instance, save):
+def sandbox(instance, save, *, session=None, guest=False):
     import _winapi
     base = Path(tempfile.gettempdir()) / "opencode"
     base.mkdir(exist_ok=True)
@@ -67,19 +76,18 @@ def sandbox(instance, save):
         profile = game / "p"
         (profile / SLOT).parent.mkdir(parents=True)
         shutil.copyfile(save, profile / SLOT)
-        with socket.socket(type=socket.SOCK_DGRAM) as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
+        port, password = session or connection()
         (game / "coop/server.ini").write_text(f"[server]\ninternet=0\nport={port}\n")
         (game / "coop/coop.ini").write_text(f"""[player]
-name=Probe
+name={"Partner" if guest else "Probe"}
 language=en
 [connect]
-mode=host
+mode={"join" if guest else "host"}
+host=127.0.0.1
 auto_connect=1
-load_slot=1
+load_slot={0 if guest else 1}
 port={port}
-password={os.urandom(8).hex()}
+password={password}
 [game]
 user_dir={profile}
 multi_instance=1
@@ -90,6 +98,8 @@ windowed=1
 width=800
 height=600
 [voice]
+enabled=0
+[discord]
 enabled=0
 [debug]
 firewall_prompt=0
@@ -112,9 +122,9 @@ firewall_prompt=0
 
 
 @contextmanager
-def evidence(game, artifacts, plugin, reused=False):
+def evidence(game, artifacts, plugin, reused=False, *, outputs=()):
     """Only this request's files and appended log records belong to its verdict."""
-    outputs = ["timeline.jsonl", "result.json", "failure.bmp", "dispatch.fpf", "snapshot.fpf"]
+    outputs = ["timeline.jsonl", "result.json", "failure.bmp", *outputs]
     logs = ["coop/coop.log", "coop/crash.log", "scripts/hotreload/DevHotReload.log"]
     if plugin:
         logs.append(f"scripts/{plugin}.log")
@@ -193,7 +203,7 @@ def process(game, name=""):
         job.Close()
 
 
-def wait(game, job, deadline, output="result.json", pid=None):
+def wait(game, job, deadline, output="result.json", pid=None, *, guest=False):
     while time.monotonic() < deadline:
         log = game / "coop/coop.log"
         text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
@@ -213,8 +223,9 @@ def wait(game, job, deadline, output="result.json", pid=None):
                 raise ChildProcessError("game exited before result")
             raise ValueError("launcher exited without starting probe")
         if (game / output).exists():
-            if f"Loading save {game / 'p' / SLOT}" not in text:
-                raise ValueError("host did not load the disposable slot")
+            loaded = game / "coop/world/partner_world.b" if guest else game / "p" / SLOT
+            if f"Loading save {loaded}" not in text:
+                raise ValueError(f"client did not load {loaded.name}")
             return
         time.sleep(.04)
     raise TimeoutError(f"deadline exceeded waiting for {output}")

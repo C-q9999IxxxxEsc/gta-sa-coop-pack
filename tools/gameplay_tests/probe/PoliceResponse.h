@@ -14,6 +14,7 @@ protected:
     bool EndIncident();
     bool Released() const;
     bool Walking(float metres, uint32_t duration);
+    void PlanPair(int model);
 
 private:
     struct State : PedState {
@@ -29,6 +30,16 @@ private:
     int samples = 0, attempts = 0, selected = -1, assignedTarget = -1, retired = -1;
     uint32_t token = 0;
     bool triggered = false, matched = false, sawExit = false;
+    int victim = -1;
+    uint16_t officerNet = 0, suspectNet = 0;
+    uint32_t packetTime = 0;
+    flight::Packet nomination{};
+    bool published = false, armed = false, expired = false;
+    uint32_t rejectedAt = 0;
+    bool ResolvePair(int model);
+    bool MirrorWalk();
+    void Signal(const char* name);
+    bool Signalled(const char* name);
 
     void Sample(ambient::Ped* pool, uint32_t count);
     void Observe() override;

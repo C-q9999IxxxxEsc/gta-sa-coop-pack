@@ -11,20 +11,21 @@ using namespace flight;
 static Recorder* current;
 
 void Recorder::Begin(const Frame& frame) {
-    // Keep the baseline, trigger and explicit end even if the tail rolls over.
-    while (!ticks.empty() && (ticks.size() >= 4096 || frame.now - ticks.front().frame.now > 30000)) {
-        auto it = std::find_if(ticks.begin(), ticks.end(), [](auto& t) { return t.marker == Normal; });
-        if (it == ticks.end() || (ticks.size() < 4096 && frame.now - it->frame.now <= 30000)) break;
-        header.truncated = 1;
-        ticks.erase(it);
-    }
-    auto& tick = ticks.emplace_back();
-    tick.frame = frame;
+    auto& tick = Ring::Begin(frame, [](auto& t) { return t.marker == Normal && t.incoming.empty(); });
     tick.incoming.swap(pending);
+    // Drain runs before enumeration. A build rejecting the packet early
+    // won't ask for the lookups needed to replay a corrected decision.
+    if (!tick.incoming.empty() && header.officer >= 0) {
+        tick.marker = Receipt;
+        Alternatives(tick, true);
+    }
+    if (received) for (auto& packet : tick.incoming) received(packet, frame.now);
 }
 
-void Recorder::Install(Api& bridge, const std::string& run, int model) {
+void Recorder::Install(Api& bridge, const std::string& run, int model,
+                       void (*onPacket)(const Packet&, uint32_t)) {
     current = this;
+    received = onPacket;
     std::memcpy(header.run, run.data(), sizeof(header.run));
     header.model = model;
     source = bridge;
@@ -90,26 +91,28 @@ void Recorder::Mark(Marker marker, int victim, int suspect, int officer) {
     header.victim = victim;
     header.suspect = suspect;
     header.officer = officer;
-    if (marker != Damage) return;
+    if (marker == Damage) Alternatives(tick, false);
+}
+
+void Recorder::Alternatives(Tick& tick, bool network) {
     // v0.5.5 never queried the seated candidate. Sample the alternate path
     // separately (last-resort answers), before a native assignment mutates it.
-    for (int h : {victim, suspect, officer}) {
+    for (int h : {header.victim, header.suspect, header.officer}) {
         Ped p{};
         int ok = source.resolve(h, &p);
         tick.lookups.push_back({h, 0, 0, uint8_t(ok), p});
-        if (ok && h == officer) {
+        if (ok && network) {
+            Ped net{};
+            int found = source.network(p.id.owner, p.id.netId, &net);
+            tick.lookups.push_back({-1, p.id.netId, p.id.owner, uint8_t(found), net});
+        }
+        if (ok && h == header.officer) {
             Task t{};
             int inspected = source.inspect(&p.id, 0, &t);
             tick.tasks.push_back({p.id, 0, inspected, t});
         }
     }
     tick.loading.push_back({0, source.loaded(0)});
-}
-
-void Recorder::Flush(const char* path) const {
-    std::vector<const flight::Tick*> views;
-    for (auto& tick : ticks) views.push_back(&tick);
-    Save(path, header, views);
 }
 
 void Recorder::Remove() {

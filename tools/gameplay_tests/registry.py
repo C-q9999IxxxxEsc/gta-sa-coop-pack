@@ -1,11 +1,12 @@
 """Discover cases without a build, then validate the selected case's own evidence."""
 from dataclasses import dataclass
+from importlib import import_module
 import json
 from pathlib import Path
 import re
 from typing import Callable
 
-from . import fair_police, gasoline
+from . import manifests, temporal
 
 
 @dataclass(frozen=True)
@@ -14,26 +15,42 @@ class Suite:
     target: str | None = None
     plugin: str | None = None
     verify: Callable | None = None
+    outputs: tuple[str, ...] = ()
+    hot_reload: bool = False
+    verify_pair: Callable | None = None
 
 
-SUITES = {
-    "fair-police": Suite("synthetic damage", "fair_police", "FairPolice", fair_police.verify),
-    "gasoline": Suite("in-game fuel", "gasoline", "Gasoline", gasoline.verify),
-}
+def load_suite(spec):
+    try:
+        module = import_module("." + spec.verifier, __package__)
+        verify = module.verify
+    except (ImportError, AttributeError) as exc:
+        raise ValueError(f"cannot load verifier {spec.verifier}.verify: {exc}") from exc
+    if not callable(verify):
+        raise ValueError(f"{spec.verifier}.verify is not callable")
+    paired = getattr(module, "verify_pair", None)
+    if paired is not None and not callable(paired):
+        raise ValueError(f"{spec.verifier}.verify_pair is not callable")
+    return Suite(spec.trigger, spec.target, spec.plugin, verify, spec.outputs, spec.hot_reload,
+                 paired)
 
 
-def discover(root=Path(__file__).parent / "probe/cases"):
+def discover(root=Path(__file__).parent / "probe/cases", *, catalog=None):
+    catalog = catalog or manifests.discover()
+    suites = {name: load_suite(spec) for name, spec in catalog.live.items()}
     cases = {}
     for path in sorted(root.glob("*/*.cpp")):
         name = path.relative_to(root).with_suffix("").as_posix()
         if not re.fullmatch(r"[a-z0-9-]+/[a-z0-9-]+", name):
             raise ValueError(f"invalid gameplay case path: {path}")
-        cases[name] = SUITES.get(path.parent.name, Suite())
+        owner = path.parent.name
+        if owner in catalog.mods and owner != "core" and owner not in suites:
+            raise ValueError(f"{name}: missing live settings in {owner}/gameplay-tests.json")
+        cases[name] = suites.get(owner, Suite())
     return cases
 
 
-def check(artifacts, run, scenario):
-    suite = discover()[scenario]
+def evidence(artifacts, run, scenario):
     result = json.loads((artifacts / "result.json").read_text())
     if result["run_id"] != run or result["scenario"] != scenario:
         raise ValueError("stale or unrelated probe result")
@@ -46,13 +63,23 @@ def check(artifacts, run, scenario):
     result["clean"] = (rows[-1]["event"] == "removed" and rows[-1]["step"] == "reset"
                        and rows[-1]["world"] == result["world"] and result["verdict"] != "SETUP_ERROR")
     if result["verdict"] == "SETUP_ERROR":
-        return result
+        return result, rows
     if result["verdict"] == "PASS":
         if (len(rows) < 3 or rows[-1]["event"] != "removed" or rows[-1]["step"] != "reset"
                 or rows[-2]["step"] != result["step"] or rows[-2]["event"] != "all conditions satisfied"
                 or not any(r["step"] == result["step"] and r["event"] == "enter" for r in rows[:-2])
                 or any(r["world"] != result["world"] for r in rows if r["step"] != "ready")):
             raise ValueError("world changed or completion/reset missing")
-    if suite.verify:
-        suite.verify(artifacts, result, rows)
+    return result, rows
+
+
+def check(artifacts, run, scenario, suite=None):
+    suite = suite or discover()[scenario]
+    result, rows = evidence(artifacts, run, scenario)
+    if suite.verify and result["verdict"] != "SETUP_ERROR":
+        try:
+            suite.verify(artifacts, result, rows)
+        except temporal.Violation as error:
+            result.update(verdict="FAIL", step=error.details["assertion"], divergence=error.details,
+                          expected=str(error.details["expected"]), actual=str(error))
     return result

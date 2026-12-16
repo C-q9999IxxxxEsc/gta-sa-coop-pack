@@ -9,6 +9,7 @@ The [live regressions](gameplay-testing-roadmap.md#run-the-live-regression-miles
 ```mermaid
 flowchart TD
     Cases["cases/suite/name.cpp"] --> Registry["registry.py<br/>Discover IDs and suite settings"]
+    Manifest["mod.json + gameplay-tests.json"] --> Registry
     Registry --> Run["tools/test.py<br/>Select case and create run ID"]
     Run --> Build["build.py<br/>Compile client with probe"]
     Cases --> Build
@@ -47,7 +48,7 @@ For a faster decision-only check, [test_fair_police.cpp](../modpack/tests/test_f
 1. Copy [civilian-snapshot.cpp](../tools/gameplay_tests/probe/cases/ambient/civilian-snapshot.cpp) to `tools/gameplay_tests/probe/cases/<suite>/<name>.cpp`. Use lowercase letters, digits and hyphens. Give the class a unique name. `static Registration<MyCase> myCase(__FILE__);` registers a factory under the same ID that Python derives from the path.
 2. In `Plan()`, arrange the scene with [Fixtures](../tools/gameplay_tests/probe/Fixtures.h). Add `Setup(name, goal, deadline_ms, predicate)` for prerequisites and `Wait(...)` for gameplay assertions. Return `false` to try again next tick or use `Expect(condition, reason)` for an immediate failure. Capture persistent state by value or via `[this]`; the callbacks outlive `Plan()`.
 3. Use `Observe()` for transitions that must be sampled every tick, `Record()` for named events and `Details()` for extra timeline fields. `Reset()` releases case-specific resources such as hooks. The [runtime](../tools/gameplay_tests/probe/Scenario.cpp) restores tracked entities and the teleported player on success and failure, and discards a changed world without reusing stale handles.
-4. Run `python tools/test.py --list`, then `python tools/test.py <suite>/<name> --game`. A new suite runs with the co-op client alone. To deploy a plugin or independently check its evidence, add suite settings in [registry.py](../tools/gameplay_tests/registry.py). The [bike](../tools/gameplay_tests/probe/cases/fair-police/bike-response.cpp) and [car](../tools/gameplay_tests/probe/cases/fair-police/car-response.cpp) cases share a driver-response verifier.
+4. For a plugin, use its mod ID as `<suite>` and declare [test settings](#adding-a-test-suite) once per mod. Other folders such as `ambient` run with the co-op client alone. Run `python tools/test.py --list`, then `python tools/test.py <suite>/<name> --game`. The [bike](../tools/gameplay_tests/probe/cases/fair-police/bike-response.cpp) and [car](../tools/gameplay_tests/probe/cases/fair-police/car-response.cpp) cases share a driver-response verifier.
 
 ```mermaid
 flowchart LR
@@ -65,6 +66,41 @@ flowchart LR
 ```
 
 Step deadlines use wall time. Movement duration uses game time. Multiple steps may finish in one frame so the observer can catch a short-lived exit task on the first frame after assignment.
+
+### Adding a test suite
+
+Put `gameplay-tests.json` beside the source mod's `mod.json`. Either section can stand alone. For example, a mod with ID `traffic` and build target `traffic_sim` could use:
+
+```json
+{
+  "live": {"trigger": "synthetic light change", "verifier": "traffic"},
+  "native": {"sources": ["signals.cpp"], "named": true}
+}
+```
+
+- **Live:** add `probe/cases/traffic/stop.cpp` and `traffic.py` under `tools/gameplay_tests/`. Define `verify(artifacts, result, rows)` there. The runner resolves the target, ASI name and hot-reload capability from `mod.json`, and collects the plugin log. Declare extra sandbox outputs such as `["snapshot.fpf"]` in `live.outputs` to clear and collect them per request. See [Fair Police](../modpack/mods/fair-police/gameplay-tests.json).
+- **Paired:** implement `verify_pair(artifacts, report, results, rows)` in the verifier and select the two-client plan in `Plan()` with `Paired()` and `Observer()`. The [coordinator](../tools/gameplay_tests/pair.py) checks run identity, processes, local/peer IDs, per-client evidence and cleanup. The verifier compares decisions and native results and sets the overall verdict. See the [paired fixture](#paired-live-fixture).
+- **Native:** add `modpack/tests/test_traffic_sim.cpp`. `sources` lists the mod-relative C++ files to link with the test, excluding the plugin entry point. For one executable with no filters omit `named`. A test that loads a fixture DLL can specify its source filename under `modpack/tests` as `fixture`, as in [hot reload](../modpack/hot-reload/gameplay-tests.json).
+- **Built-in client feature:** put a native-only manifest in `src/client/features/<feature>/gameplay-tests.json`. Since these features share the client target, give each a unique top-level `name` matching `test_<name>.cpp`. List feature-relative files in `native.sources` and any `src/common` translation units in `native.common`. See [Discord Presence](../src/client/features/discord/gameplay-tests.json). Disposable GTA profiles disable Discord publishing; the native IPC suite uses private test pipes.
+- **Named cases:** include [NativeCases.h](../modpack/tests/NativeCases.h), construct `NativeCases run(argc, argv);` in `main`, guard each test with `if (run("stop")) TestStop();`, then `return run.Result();`. Names stay with their tests. See [Gasoline](../modpack/tests/test_gasoline.cpp). Verify with `python tools/test.py --list-native` and `python tools/test.py --native traffic-sim/stop`. The live case is `traffic/stop`; the native name comes from the build target with underscores rendered as hyphens.
+- **Replay:** with both sections present, add `"replay": {"capture": "road.trc", "adapter": "traffic_replay.cpp", "source": "signals.cpp"}`. Choose a unique file extension. The runner collects the primary capture automatically and links the adapter under `tools/gameplay_tests/` with `native.sources`. `--replay-source` replaces just the declared source. Save regression files with that extension in `modpack/tests/`. See [Gasoline's manifest](../modpack/mods/gasoline/gameplay-tests.json).
+
+### Adding a generated check
+
+Register `run.Generate("property-stop", Stop);` alongside the ordinary native cases. In `void Stop(Property& p)`, set up a fresh fixture, vary inputs with `p.Pick(low, high)` (inclusive), record the important ones with `p.Input("delay-ms", delay)` and use `p.Check("stopped", expected, actual)` at each relevant transition. Use literal slug labels and integer values. The [trial helper](../modpack/tests/Property.h) records the first disagreement, including the latest inputs. See `IncidentBoundary` in [Fair Police](../modpack/tests/test_fair_police.cpp) and `CanisterInterruption` in [Gasoline](../modpack/tests/test_gasoline.cpp).
+
+To prove the property catches a regression, add a `mutations` mapping under `native` in `gameplay-tests.json`. For example:
+
+```json
+"mutations": {
+  "station-price": {
+    "source": "fuel_sim.cpp", "case": "property-pump-billing", "assertion": "station-price",
+    "before": "std::min<int32_t>(20, f.playerMoney)", "after": "std::min<int32_t>(200, f.playerMoney)"
+  }
+}
+```
+
+`source` must be a linked native source. Pick a unique literal `before` string and a single behavioral change. Run the [generated checks](gameplay-testing-roadmap.md#generated-checks-and-failure-diagnosis) and confirm that the counterexample makes sense. A surviving change can indicate an untested branch or a seed range that never exercises it.
 
 ### Warm reruns
 
@@ -94,6 +130,10 @@ The [session owner](../tools/gameplay_tests/warm.py) holds the Windows job betwe
 
 ### From a live incident to offline replay
 
+[Trace.h](../tools/gameplay_tests/Trace.h) provides the rolling buffer, checksummed binary I/O, bounded reader and reduction trials. Each adapter supplies a versioned header, tick layout, input validation and independent decision checks. [capture.py](../tools/gameplay_tests/capture.py) checks the run ID, version, size and checksum before the live verifier relates the capture to the scenario. Replaying a directory requires exactly one primary capture.
+
+#### Fair Police
+
 ```mermaid
 flowchart TD
     Fixture["Driver fixture<br/>Pin baseline, damage and incident end"] --> Bridge
@@ -120,9 +160,15 @@ The [recorder](../tools/gameplay_tests/probe/Recorder.cpp) sees the actual pool 
 
 The saved bike case ends at the assignment request. There is no task token from the old build to follow. The car case includes a token, task observations and the subsequent death, so it checks the retirement mode too. Only the live probe measures exit and walking. See [offline commands and comparison](gameplay-testing-roadmap.md#offline-dispatch-and-replay).
 
+#### Gasoline
+
+The [fuel fixture](../tools/gameplay_tests/probe/GasolineFixture.cpp) starts each sample when `FuelSim` consumes the test override. This avoids counting the plugin's earlier frame read twice. [GASFLT01](../tools/gameplay_tests/FuelFlight.h) stores frame and vehicle snapshots, pump and nearest-vehicle answers, the seed, buy pulse and hold input. The fixtures assume a solo host, default settings and no manual input. Incoming fuel packets mark the recording incomplete.
+
+The [adapter](../tools/gameplay_tests/fuel_replay.cpp) initializes money and engine state from the baseline. Each trial applies its own debits and engine commands, so an overcharge recorded in later frame snapshots cannot contaminate the corrected run. It checks fuel, inventory, stall, engine, price and payment count on each tick. Reduction preserves the contiguous prefix through the first failure and the seed: deleting interior ticks could change the clamped elapsed time. A prefix pass covers only the retained decisions. Use the full live case to verify the final balance and native engine state.
+
 ## 2. Who controls an NPC?
 
-The **victim's client selects** the officer. The **officer's client assigns** the task. In the solo regression these are the same client. The remote branch below is existing co-op behavior, outside the solo test.
+The **victim's client selects** the officer. The **officer's client assigns** the task. In the solo regression these are the same client. The paired fixture exercises the remote branch.
 
 ```mermaid
 sequenceDiagram
@@ -160,6 +206,39 @@ sequenceDiagram
 - [Peds.cpp](../src/client/entities/ped/Peds.cpp) tracks owners and network IDs. `ScanOwned` runs at most once per 50 ms; `Capture` includes ambient eligibility. `ApplyMirror` updates remote copies before GTA processes the frame. A mirror does not independently dispatch.
 - [AmbientPeds.cpp](../src/client/entities/ped/AmbientPeds.cpp) exposes [snapshots and task operations](../src/client/shared/api/AmbientPedApi.h). It checks local handle generations, vehicle seats and the exact task and target. A local NPC can participate before it has a network ID.
 - [dispatch.cpp](../modpack/mods/fair-police/dispatch.cpp) handles selection, reservations, cooldowns and retirement. [coop_sync.cpp](../modpack/mods/fair-police/coop_sync.cpp) handles cross-owner nominations. Those packets are separate from regular NPC movement updates.
+
+### Paired live fixture
+
+```mermaid
+sequenceDiagram
+    participant V as Observer
+    participant R as Test coordinator
+    participant O as Officer owner
+    O->>R: Roster after native seat and network announcement
+    R->>V: Run ID and NPC network IDs
+    V->>V: Resolve both mirrors and sample baseline
+    V->>R: Armed
+    R->>V: Direct path ready or guest impairment active
+    V->>V: Inject one victim observation
+    V->>O: Real FPOL via server
+    alt Fresh
+        O->>O: Assign once and observe exit
+        V->>R: Mirror on foot
+        R->>O: Exit confirmed
+        O->>O: End incident, verify release and walk
+        O->>R: Patrol confirmed
+        R->>V: Start mirror movement check
+    else Expired during fault
+        O->>R: Echoed state older than 1000 ms
+        R->>V: Observe recovery without assignment
+    end
+    V->>R: Converged
+    R->>O: Finish and restore fixtures
+```
+
+The [fixture](../tools/gameplay_tests/probe/PolicePair.cpp) exchanges one-shot barriers through atomic files. Only `armed` is acknowledged to its sender; other barriers cross games. Player and NPC updates and nomination bytes travel through the game's own session. The [verifier](../tools/gameplay_tests/fair_police.py) reconstructs the expected packet independently, compares the owner callback, then checks the two timelines. It compares visible movement instead of requiring a mirror to run the owner's task tree. See [commands and tolerances](gameplay-testing-roadmap.md#4-reproduce-multiplayer-only-bugs).
+
+Replay `observer/` to verify the outgoing channel, tag, IDs, branch and echoed time. Replay `owner/` to feed the recorded packet into `Dispatch::Receive` before `Tick`, preserving the baseline and receipt during reduction. The live comparison checks the actual sequence; a shortened observer recording starts with a different sequence clock.
 
 ## 3. Where does the bike regression diverge?
 

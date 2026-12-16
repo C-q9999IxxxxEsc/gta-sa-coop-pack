@@ -57,6 +57,17 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(cfg.getint("DirectoryLimits", "ClothesDirectory"), 800)
         self.assertEqual(cfg.getint("DirectoryLimits", "CutsceneDirectory"), 800)
 
+    def test_default_widescreen_fix_ini_is_valid(self):
+        cfg = configparser.ConfigParser()
+        cfg.read(ROOT / "modpack/widescreen-fix/WidescreenFix.ini", encoding="utf-8")
+        self.assertEqual(cfg.get("WidescreenFix", "ForceAspectRatio"), "auto")
+        self.assertEqual(cfg.getint("WidescreenFix", "HorPlusFOV"), 1)
+        self.assertEqual(cfg.getint("WidescreenFix", "RestoreCutsceneFOV"), 1)
+        self.assertAlmostEqual(cfg.getfloat("WidescreenFix", "FovMultiplier"), 1.0)
+        self.assertEqual(cfg.getint("WidescreenFix", "FixHudAspect"), 1)
+        self.assertAlmostEqual(cfg.getfloat("WidescreenFix", "HudWidthScale"), 1.0)
+        self.assertEqual(cfg.getint("WidescreenFix", "UnlockResolutions"), 1)
+
     def test_default_pigeons_ini_is_valid(self):
         cfg = configparser.ConfigParser()
         cfg.read(ROOT / "modpack/mods/pigeons/Pigeons.ini", encoding="utf-8")

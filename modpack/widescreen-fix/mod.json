@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "widescreen",
+  "name": "Native Widescreen & Aim Fix",
+  "description": "Native GTA SA 1.0 US widescreen aspect ratio, Hor+ FOV, third-person aim alignment, unstretched HUD/radar, and resolution unlock.",
+  "category": "fixes",
+  "required": false,
+  "defaultEnabled": true,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "widescreen_fix",
+    "kind": "dll",
+    "out": "WidescreenFix.asi",
+    "sources": ["widescreen_fix.cpp"],
+    "includes": ["."],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32"],
+    "hotReload": false
+  },
+  "install": [
+    {
+      "from": "build:WidescreenFix.asi",
+      "to": "scripts/WidescreenFix.asi"
+    }
+  ],
+  "configs": [
+    {
+      "from": "WidescreenFix.ini",
+      "to": "scripts/WidescreenFix.ini",
+      "preserveExisting": true
+    }
+  ]
+}

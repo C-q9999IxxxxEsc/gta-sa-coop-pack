@@ -11,6 +11,7 @@ tools/dev.py                 Dev watcher & hot-reload CLI (auto-discovers build.
 modpack/mods/                Custom repo-tracked mods (each folder has its own mod.json)
 modpack/hot-reload/          Dev-only DevHotReload.asi host & C ABI (release=false in mod.json)
 modpack/directory-limits/    Lightweight GTA SA 1.0 US Clothes & Cutscene directory limit adjuster
+modpack/widescreen-fix/      Native GTA SA 1.0 US widescreen, Hor+ FOV, and third-person aim alignment ASI
 modpack/shopping-compat/     Shopping compatibility shim (registered via mod.json)
 modpack/config/              Non-personal defaults
 modpack/launcher/            Portable GUI launcher, linked game-instance engine, reset & play scripts
@@ -177,7 +178,7 @@ optionally overlays private third-party mods from `local-mods/`.
 Rebuilding or resetting (`Reset-Instance.cmd`) unlinks all directory junctions first via
 `[IO.Directory]::Delete($path, $false)` so neither the base GTA folder nor `local-mods/` can ever be
 modified or deleted. Personal configs (`coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
-`scripts/FairPolice.ini`, `scripts/Gasoline.ini`, `scripts/PedRobbery.ini`, `scripts/Pigeons.ini`) are preserved across rebuilds, and an input fingerprint
+`scripts/WidescreenFix.ini`, `scripts/FairPolice.ini`, `scripts/Gasoline.ini`, `scripts/PedRobbery.ini`, `scripts/Pigeons.ini`) are preserved across rebuilds, and an input fingerprint
 cache skips rebuilding when nothing changed.
 
 ## Known follow-up work

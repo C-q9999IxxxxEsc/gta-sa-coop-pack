@@ -1227,6 +1227,52 @@ void __fastcall HookFixHandsToBars(game::CVehicle* bike, void* edx, game::CPed* 
     g_origFixHands(bike, edx, rider);
 }
 
+// Windowed/borderless CameraSize (0x72FD16) renders using RsGlobal width/height while stock
+// CDraw::CalculateAspectRatio (0x6FF420) keeps 4:3 unless a widescreen mod replaces its call sites.
+// Keep CDraw::ms_fAspectRatio aligned with the actual windowed viewport so third-person aiming
+// (Find3rdPersonCamTargetVector / Find3rdPersonQuickAimPitch / CCam::Process_AimWeapon) matches the
+// rendered crosshair even when the optional widescreen mod is disabled.
+using CalcAspectFn = float(__cdecl*)();
+CalcAspectFn g_origCalculateAspectRatio = nullptr;
+float __cdecl HookCalculateAspectRatio() {
+    float aspect = g_origCalculateAspectRatio();
+    if (g_windowedActive) {
+        int w = game::ScreenWidth();
+        int h = game::ScreenHeight();
+        if (w > 0 && h > 0) {
+            aspect = (float)w / (float)h;
+            game::Ref<float>(0xC3EFA4) = aspect;  // CDraw::ms_fAspectRatio
+        }
+    }
+    return aspect;
+}
+
+// Stock third-person aim math loads CCam::m_fFOV (4:3 base FOV) instead of the rendered CDraw::ms_fFOV
+// (0x8D5038). With Hor+ FOV scaling, those diverge and bullets drift off the reticle. Redirect all
+// three 1.0 US sites to CDraw::ms_fFOV; accept already-patched bytes so load order with WidescreenFix.asi
+// does not matter.
+void InstallAimAlignmentFix() {
+    static const uint8_t kCamFov7[] = {0xD9, 0x84, 0x08, 0x28, 0x02, 0x00, 0x00};  // flds 0x228(%eax,%ecx)
+    static const uint8_t kDrawFov7[] = {0xD9, 0x05, 0x38, 0x50, 0x8D, 0x00, 0x90}; // flds 0x8D5038; nop
+    static const uint8_t kCamFov6[] = {0xD9, 0x86, 0xB4, 0x00, 0x00, 0x00};        // flds 0xB4(%esi)
+    static const uint8_t kDrawFov6[] = {0xD9, 0x05, 0x38, 0x50, 0x8D, 0x00};       // flds 0x8D5038
+
+    const bool okTarget = mem::Check(0x51497D, kCamFov7, sizeof kCamFov7) ||
+                          mem::Check(0x51497D, kDrawFov7, sizeof kDrawFov7);
+    const bool okPitch = mem::Check(0x50AD4A, kCamFov7, sizeof kCamFov7) ||
+                         mem::Check(0x50AD4A, kDrawFov7, sizeof kDrawFov7);
+    const bool okAim = mem::Check(0x52198E, kCamFov6, sizeof kCamFov6) ||
+                       mem::Check(0x52198E, kDrawFov6, sizeof kDrawFov6);
+    if (!okTarget || !okPitch || !okAim) {
+        LOGW("Aim FOV alignment skipped: unexpected bytes (target=%d pitch=%d aim=%d)", okTarget, okPitch, okAim);
+        return;
+    }
+    mem::Write(0x51497D, kDrawFov7, sizeof kDrawFov7);  // CCamera::Find3rdPersonCamTargetVector
+    mem::Write(0x50AD4A, kDrawFov7, sizeof kDrawFov7);  // CCamera::Find3rdPersonQuickAimPitch
+    mem::Write(0x52198E, kDrawFov6, sizeof kDrawFov6);  // CCam::Process_AimWeapon
+    LOGI("Aim FOV alignment: third-person aim reads rendered CDraw::ms_fFOV");
+}
+
 }  // namespace
 
 bool GameMouseEnabled() { return !ui::In().MouseCaptured(); }
@@ -1375,6 +1421,8 @@ void Apply() {
     g_origSetInDriver = (CarStepFn)mem::SwapVTable((void**)0x86EE28, 7, (void*)&HookSetInDriver);
     g_origSetInPassenger = (CarStepFn)mem::SwapVTable((void**)0x86EE04, 7, (void*)&HookSetInPassenger);
     g_origSetOut = (CarStepFn)mem::SwapVTable((void**)0x86EEB8, 7, (void*)&HookSetOut);
+    InstallAimAlignmentFix();
+    mem::HookFn(0x6FF420, &HookCalculateAspectRatio, &g_origCalculateAspectRatio, "CDraw::CalculateAspectRatio");
     if (cfg.windowed) {
         InstallWindowedMode();
         mem::HookFn(0x745C70, &HookSetVideoMode, &g_origSetVideoMode, "SetVideoMode");

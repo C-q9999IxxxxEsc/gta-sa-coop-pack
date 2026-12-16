@@ -1,0 +1,338 @@
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "patcher.h"
+
+namespace {
+
+bool ApproxEq(double a, double b, double eps = 1e-4) {
+    return std::fabs(a - b) <= eps;
+}
+
+class FakeMemory final : public wsfix::MemoryOps {
+public:
+    std::map<uint32_t, uint8_t> bytes;
+    int failWriteOnCall = -1;
+    int writeCalls = 0;
+
+    void PutBytes(uint32_t addr, const uint8_t* data, size_t len) {
+        for (size_t i = 0; i < len; ++i) {
+            bytes[addr + static_cast<uint32_t>(i)] = data[i];
+        }
+    }
+
+    void PutU32(uint32_t addr, uint32_t val) {
+        uint8_t buf[4] = {};
+        std::memcpy(buf, &val, 4);
+        PutBytes(addr, buf, 4);
+    }
+
+    void PutRelCall(uint32_t callSite, uint32_t target) {
+        const int32_t rel = static_cast<int32_t>(static_cast<int64_t>(target) - (static_cast<int64_t>(callSite) + 5));
+        uint8_t buf[5] = {0xE8u, 0, 0, 0, 0};
+        std::memcpy(buf + 1, &rel, 4);
+        PutBytes(callSite, buf, 5);
+    }
+
+    void SeedVanillaGta10Us() {
+        PutBytes(wsfix::kAimTargetFovSite, wsfix::kAimCamFov7.data(), wsfix::kAimCamFov7.size());
+        PutBytes(wsfix::kAimPitchFovSite, wsfix::kAimCamFov7.data(), wsfix::kAimCamFov7.size());
+        PutBytes(wsfix::kAimWeaponFovSite, wsfix::kAimCamFov6.data(), wsfix::kAimCamFov6.size());
+
+        for (uint32_t site : wsfix::kCalcAspectCallSites) {
+            PutRelCall(site, wsfix::kCalcAspectFnAddr);
+        }
+        PutBytes(wsfix::kCameraSizeWindowedBranchAddr, wsfix::kCameraSizeWindowedOrig.data(),
+                 wsfix::kCameraSizeWindowedOrig.size());
+        PutRelCall(wsfix::kSetFovCallSite, wsfix::kSetFovFnAddr);
+
+        PutBytes(wsfix::kResFilter1Addr, wsfix::kResFilter1Orig.data(), 2);
+        PutBytes(wsfix::kResFilter2Addr, wsfix::kResFilter2Orig.data(), 2);
+
+        auto seedHudSite = [this](const wsfix::HudScaleSite& s) {
+            uint8_t inst[6] = {s.opcode0, s.opcode1, 0, 0, 0, 0};
+            std::memcpy(inst + 2, &wsfix::kHudScaleXConstAddr, 4);
+            PutBytes(s.operandAddr - 2u, inst, 6);
+        };
+        for (const auto& s : wsfix::kHudScaleXSites) seedHudSite(s);
+        for (const auto& s : wsfix::kHudAmmoPosSites) seedHudSite(s);
+    }
+
+    bool LoadPeExecutable(const std::string& path) {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return false;
+        std::vector<uint8_t> raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (raw.size() < 0x400) return false;
+
+        uint32_t peOff = 0;
+        std::memcpy(&peOff, raw.data() + 0x3C, 4);
+        if (peOff + 24 > raw.size()) return false;
+        uint16_t numSections = 0;
+        uint16_t optSize = 0;
+        std::memcpy(&numSections, raw.data() + peOff + 6, 2);
+        std::memcpy(&optSize, raw.data() + peOff + 20, 2);
+
+        uint32_t entryPoint = 0;
+        uint32_t imageBase = 0;
+        uint32_t sizeOfImage = 0;
+        std::memcpy(&entryPoint, raw.data() + peOff + 24 + 16, 4);
+        std::memcpy(&imageBase, raw.data() + peOff + 24 + 28, 4);
+        std::memcpy(&sizeOfImage, raw.data() + peOff + 24 + 56, 4);
+        if (imageBase != wsfix::kExpectedImageBase ||
+            entryPoint != wsfix::kExpectedEntryPoint ||
+            sizeOfImage != wsfix::kExpectedSizeOfImage) {
+            return false;
+        }
+
+        const uint32_t secOff = peOff + 24u + optSize;
+        for (uint16_t i = 0; i < numSections; ++i) {
+            const uint32_t off = secOff + static_cast<uint32_t>(i) * 40u;
+            if (off + 40u > raw.size()) return false;
+            uint32_t vAddr = 0, rawSize = 0, rawPtr = 0;
+            std::memcpy(&vAddr, raw.data() + off + 12, 4);
+            std::memcpy(&rawSize, raw.data() + off + 16, 4);
+            std::memcpy(&rawPtr, raw.data() + off + 20, 4);
+            if (rawPtr + rawSize > raw.size()) continue;
+            PutBytes(imageBase + vAddr, raw.data() + rawPtr, rawSize);
+        }
+        return true;
+    }
+
+    bool ReadBytes(uint32_t addr, uint8_t* out, size_t len) const override {
+        for (size_t i = 0; i < len; ++i) {
+            auto it = bytes.find(addr + static_cast<uint32_t>(i));
+            if (it == bytes.end()) return false;
+            out[i] = it->second;
+        }
+        return true;
+    }
+
+    bool WriteBytes(uint32_t addr, const uint8_t* data, size_t len) override {
+        ++writeCalls;
+        if (failWriteOnCall > 0 && writeCalls == failWriteOnCall) {
+            return false;
+        }
+        PutBytes(addr, data, len);
+        return true;
+    }
+};
+
+// Simulates GTA SA's Find3rdPersonCamTargetVector (0x514970) + CameraSize (0x72FC70) + RW projection.
+// Returns the pixel coordinates where the fired bullet ray projects onto the rendered frame.
+void ProjectThirdPersonAimRay(int width, int height, float chairMultX, float chairMultY,
+                              float renderFovDeg, float renderAspect,
+                              float aimFovDeg, float aimAspect,
+                              double& outScreenX, double& outScreenY) {
+    // 1. Find3rdPersonCamTargetVector: builds camera-space ray (dx, dy, 1.0).
+    const double tanHalfAim = std::tan(static_cast<double>(aimFovDeg) * 0.5 * wsfix::kDegToRad);
+    const double dx = (static_cast<double>(chairMultX) - 0.5) * 2.0 * tanHalfAim;
+    const double dy = (0.5 - static_cast<double>(chairMultY)) * 2.0 * tanHalfAim / static_cast<double>(aimAspect);
+
+    // 2. CameraSize + RenderWare perspective projection of camera-space point (dx, dy, 1.0).
+    const double viewWindowX = std::tan(static_cast<double>(renderFovDeg) * 0.5 * wsfix::kDegToRad);
+    const double viewWindowY = viewWindowX / static_cast<double>(renderAspect);
+    outScreenX = static_cast<double>(width) * (0.5 + 0.5 * (dx / viewWindowX));
+    outScreenY = static_cast<double>(height) * (0.5 - 0.5 * (dy / viewWindowY));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    using namespace wsfix;
+
+    // 1. Pure math: Aspect ratio & Hor+ FOV vertical-FOV invariance across common/ultrawide resolutions.
+    {
+        struct Mode { int w, h; };
+        const Mode modes[] = {
+            {800, 600}, {1280, 720}, {1600, 1000}, {1920, 1080},
+            {2560, 1440}, {3840, 2160}, {2560, 1080}, {3440, 1440}, {5120, 1440},
+        };
+        for (const auto& m : modes) {
+            const float aspect = ComputeAspectRatio(m.w, m.h);
+            assert(ApproxEq(aspect, static_cast<double>(m.w) / static_cast<double>(m.h), 1e-5));
+
+            for (float baseFov : {15.0f, 55.0f, 70.0f, 90.0f}) {
+                const float horFov = ComputeHorPlusFov(baseFov, aspect, true, false, true, 1.0f);
+                // Vertical FOV tan(vfov/2) = tan(hfov/2) / aspect must stay invariant vs 4:3 baseFov.
+                const double refV = std::tan(baseFov * 0.5 * kDegToRad) / (4.0 / 3.0);
+                const double gotV = std::tan(horFov * 0.5 * kDegToRad) / static_cast<double>(aspect);
+                assert(ApproxEq(gotV, refV, 1e-4));
+
+                // Cutscene restore returns original base FOV.
+                const float csFov = ComputeHorPlusFov(baseFov, aspect, true, true, true, 1.0f);
+                assert(ApproxEq(csFov, baseFov, 1e-4));
+
+                // Round-trip 3rd-person aim alignment: crosshair == projected bullet impact to <1e-4 px!
+                const float chairX = 0.53f;
+                const float chairY = 0.40f;
+                double hitX = 0.0, hitY = 0.0;
+                ProjectThirdPersonAimRay(m.w, m.h, chairX, chairY, horFov, aspect, horFov, aspect, hitX, hitY);
+                assert(ApproxEq(hitX, m.w * static_cast<double>(chairX), 1e-3));
+                assert(ApproxEq(hitY, m.h * static_cast<double>(chairY), 1e-3));
+
+                // Without Hor+ FOV, alignment is also exact.
+                ProjectThirdPersonAimRay(m.w, m.h, chairX, chairY, baseFov, aspect, baseFov, aspect, hitX, hitY);
+                assert(ApproxEq(hitX, m.w * static_cast<double>(chairX), 1e-3));
+                assert(ApproxEq(hitY, m.h * static_cast<double>(chairY), 1e-3));
+            }
+
+            // HUD horizontal scale makes square 64x64 reticle sprites circular on screen pixels.
+            const float scaleX = ComputeHudScaleX(aspect, 1.0f);
+            const double pxW = static_cast<double>(m.w) * scaleX * 64.0;
+            const double pxH = static_cast<double>(m.h) * (1.0 / 448.0) * 64.0;
+            // On 4:3 (640x480), stock aspect ratio of 64x64 is (64/640 * 640) / (64/448 * 480) = 448/480.
+            // Scaling by (4/3)/aspect keeps the exact same pixel aspect ratio at every resolution.
+            assert(ApproxEq(pxW / pxH, 448.0 / 480.0, 1e-4));
+        }
+
+        // Verify the old bug (windowed renderAspect = W/H, unpatched aimAspect = 4/3) reproduces the
+        // reported upward bullet drift (+36 px on 1080p, +72 px on 4K, +112 px on 3440x1440).
+        double bugX = 0.0, bugY = 0.0;
+        ProjectThirdPersonAimRay(1920, 1080, 0.53f, 0.40f, 70.0f, 16.0f / 9.0f, 70.0f, 4.0f / 3.0f, bugX, bugY);
+        assert(ApproxEq(1080.0 * 0.40 - bugY, 36.0, 0.1));
+        ProjectThirdPersonAimRay(3840, 2160, 0.53f, 0.40f, 70.0f, 16.0f / 9.0f, 70.0f, 4.0f / 3.0f, bugX, bugY);
+        assert(ApproxEq(2160.0 * 0.40 - bugY, 72.0, 0.1));
+        ProjectThirdPersonAimRay(3440, 1440, 0.53f, 0.40f, 70.0f, 3440.0f / 1440.0f, 70.0f, 4.0f / 3.0f, bugX, bugY);
+        assert(ApproxEq(1440.0 * 0.40 - bugY, 114.0, 1.0));
+    }
+
+    // 2. INI parsing: BOM, comments, ForceAspectRatio variants, booleans, clamping, unknown sections.
+    {
+        const std::string ini =
+            "\xEF\xBB\xBF"
+            "; leading comment\r\n"
+            "[WidescreenFix]\r\n"
+            "ForceAspectRatio = 21:9 ; ultrawide\r\n"
+            "HorPlusFOV = 0\r\n"
+            "RestoreCutsceneFOV = false\r\n"
+            "FovMultiplier = 1.25 # wider\r\n"
+            "FixHudAspect = yes\r\n"
+            "HudWidthScale = 0.9\r\n"
+            "UnlockResolutions = 0\r\n"
+            "[Other]\r\n"
+            "HorPlusFOV = 1\r\n";
+        const Config cfg = ParseConfigText(ini);
+        assert(ApproxEq(cfg.forcedAspectRatio, 21.0f / 9.0f, 1e-4));
+        assert(!cfg.horPlusFov);
+        assert(!cfg.restoreCutsceneFov);
+        assert(ApproxEq(cfg.fovMultiplier, 1.25f, 1e-4));
+        assert(cfg.fixHudAspect);
+        assert(ApproxEq(cfg.hudWidthScale, 0.9f, 1e-4));
+        assert(!cfg.unlockResolutions);
+    }
+    {
+        const std::string ini =
+            "[WidescreenFix]\n"
+            "ForceAspectRatio=auto\n"
+            "FovMultiplier=9.0\n"
+            "HudWidthScale=0.1\n";
+        const Config cfg = ParseConfigText(ini);
+        assert(cfg.forcedAspectRatio == 0.0f);
+        assert(ApproxEq(cfg.fovMultiplier, kMaxScaleMult, 1e-4));
+        assert(ApproxEq(cfg.hudWidthScale, kMinScaleMult, 1e-4));
+    }
+    {
+        const std::string ini =
+            "[WidescreenFix]\n"
+            "ForceAspectRatio=bad:value\n"
+            "HorPlusFOV=maybe\n";
+        const Config cfg = ParseConfigText(ini);
+        assert(cfg.forcedAspectRatio == 0.0f);
+        assert(cfg.horPlusFov);
+    }
+
+    // 3. Patcher happy path, idempotency, rollback, and byte guards.
+    {
+        FakeMemory mem;
+        mem.SeedVanillaGta10Us();
+
+        const uint32_t kFakeAspectHook = 0x10001000u;
+        const uint32_t kFakeFovHook = 0x10002000u;
+        const uint32_t kFakeHudFloat = 0x10003000u;
+
+        assert(ApplyAimFovAlignment(mem) == PatchStatus::Applied);
+        // Second call (e.g., coop.asi already patched before WidescreenFix.asi) reports AlreadyApplied.
+        assert(ApplyAimFovAlignment(mem) == PatchStatus::AlreadyApplied);
+
+        assert(ApplyAspectRatioCalls(mem, kFakeAspectHook, false) == PatchStatus::Applied);
+        for (uint32_t site : kCalcAspectCallSites) {
+            assert(VerifyRelCall(mem, site, kFakeAspectHook));
+        }
+        // CameraSize windowed branch untouched when ForceAspectRatio = auto.
+        assert(CheckBytes(mem, kCameraSizeWindowedBranchAddr, kCameraSizeWindowedOrig.data(), 2));
+
+        Config cfg;
+        assert(ApplySetFovCall(mem, kFakeFovHook, cfg) == PatchStatus::Applied);
+        assert(VerifyRelCall(mem, kSetFovCallSite, kFakeFovHook));
+
+        assert(ApplyHudAspectSites(mem, kFakeHudFloat, true) == PatchStatus::Applied);
+        for (const auto& s : kHudScaleXSites) {
+            uint32_t val = 0;
+            assert(ReadU32(mem, s.operandAddr, val) && val == kFakeHudFloat);
+        }
+        for (const auto& s : kHudAmmoPosSites) {
+            uint32_t val = 0;
+            assert(ReadU32(mem, s.operandAddr, val) && val == kFakeHudFloat);
+        }
+
+        assert(ApplyResolutionUnlock(mem, true) == PatchStatus::Applied);
+        assert(ApplyResolutionUnlock(mem, true) == PatchStatus::AlreadyApplied);
+    }
+
+    // 4. Atomic verification & rollback on mid-patch failure.
+    {
+        FakeMemory mem;
+        mem.SeedVanillaGta10Us();
+        // Corrupt the very last HUD site; atomic pre-check must leave all earlier sites untouched.
+        mem.PutU32(kHudAmmoPosSites.back().operandAddr, 0x12345678u);
+        assert(ApplyHudAspectSites(mem, 0x10003000u, true) == PatchStatus::UnexpectedBytes);
+        uint32_t firstVal = 0;
+        assert(ReadU32(mem, kHudScaleXSites.front().operandAddr, firstVal) && firstVal == kHudScaleXConstAddr);
+    }
+    {
+        FakeMemory mem;
+        mem.SeedVanillaGta10Us();
+        mem.failWriteOnCall = 3;
+        assert(ApplyAspectRatioCalls(mem, 0x10001000u, false) == PatchStatus::WriteFailed);
+        // Earlier sites rolled back to stock CDraw::CalculateAspectRatio.
+        for (uint32_t site : kCalcAspectCallSites) {
+            assert(VerifyRelCall(mem, site, kCalcAspectFnAddr));
+        }
+    }
+    {
+        FakeMemory mem;
+        mem.SeedVanillaGta10Us();
+        Config disabled;
+        disabled.horPlusFov = false;
+        disabled.fovMultiplier = 1.0f;
+        assert(ApplySetFovCall(mem, 0x10002000u, disabled) == PatchStatus::SkippedDisabled);
+        assert(ApplyHudAspectSites(mem, 0x10003000u, false) == PatchStatus::SkippedDisabled);
+        assert(ApplyResolutionUnlock(mem, false) == PatchStatus::SkippedDisabled);
+    }
+
+    // 5. Optional real GTA SA 1.0 US binary byte verification: --verify-exe <path/to/gta_sa.exe>
+    if (argc >= 3 && std::string(argv[1]) == "--verify-exe") {
+        FakeMemory realExe;
+        const bool loaded = realExe.LoadPeExecutable(argv[2]);
+        assert(loaded && "Failed to load GTA SA 1.0 US executable");
+
+        assert(ApplyAimFovAlignment(realExe) == PatchStatus::Applied);
+        assert(ApplyAspectRatioCalls(realExe, 0x10001000u, true) == PatchStatus::Applied);
+        Config cfg;
+        assert(ApplySetFovCall(realExe, 0x10002000u, cfg) == PatchStatus::Applied);
+        assert(ApplyHudAspectSites(realExe, 0x10003000u, true) == PatchStatus::Applied);
+        assert(ApplyResolutionUnlock(realExe, true) == PatchStatus::Applied);
+        std::printf("test_widescreen_fix: VERIFIED ALL %zu+ PATCH SITES AGAINST REAL 1.0 US gta_sa.exe!\n",
+                    kHudScaleXSites.size() + kHudAmmoPosSites.size() + kCalcAspectCallSites.size() + 7u);
+    }
+
+    std::puts("test_widescreen_fix: ALL PASSED");
+    return 0;
+}

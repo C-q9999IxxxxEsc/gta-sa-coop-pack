@@ -15,19 +15,6 @@
       "files": ["SilentPatchSA.asi", "SilentPatchSA.ini", "ReadMe/SilentPatchSA.txt"]
     },
     {
-      "id": "widescreen",
-      "name": "Widescreen Fix (archived)",
-      "description": "Proper widescreen aspect ratio and HUD scaling (archived gtasa-wshps build).",
-      "category": "fixes",
-      "required": false,
-      "defaultEnabled": true,
-      "dependsOn": [],
-      "version": "gtasa-wshps",
-      "author": "ThirteenAG and contributors",
-      "upstream": "https://github.com/ThirteenAG/WidescreenFixesPack/releases/tag/gtasa-wshps",
-      "files": ["scripts/GTASA.WidescreenFix.asi", "scripts/GTASA.WidescreenFix.ini"]
-    },
-    {
       "id": "modloader",
       "name": "Mod Loader",
       "description": "Loads mods from modloader/ without modifying base game archives.",

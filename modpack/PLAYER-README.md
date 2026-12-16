@@ -96,9 +96,9 @@ enabling the native version. Customize burn rates, prices, HUD style, and keys i
 `instance/scripts/Gasoline.ini`.
 
 Existing `coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
-`scripts/FairPolice.ini`, `scripts/Gasoline.ini`, `scripts/PedRobbery.ini`, and
-`scripts/Pigeons.ini` inside `instance/` are preserved automatically across mod toggles
-and rebuilds.
+`scripts/WidescreenFix.ini`, `scripts/FairPolice.ini`, `scripts/Gasoline.ini`,
+`scripts/PedRobbery.ini`, and `scripts/Pigeons.ini` inside `instance/` are preserved
+automatically across mod toggles and rebuilds.
 
 ## CLI usage (optional)
 

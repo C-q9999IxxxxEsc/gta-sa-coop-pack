@@ -69,6 +69,7 @@ SUITES = {
     "hot_reload": ("hot-reload", ["manager"]),
     "ped_robbery": ("mods/ped-robbery", ["config", "interaction", "hud"]),
     "pigeons": ("mods/pigeons", ["config", "flock", "coop_sync", "render3d", "sound"]),
+    "widescreen_fix": ("widescreen-fix", []),
 }
 
 

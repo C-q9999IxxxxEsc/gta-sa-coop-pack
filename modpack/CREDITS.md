@@ -7,7 +7,6 @@ over third-party mods. Each component retains its own terms.
 |---|---|---|
 | SA:COOP | [Karimov-Akbar and contributors](https://github.com/Karimov-Akbar/sa-coop) | Upstream 0.3.5, base commit `da08189`, plus local fixes |
 | SilentPatch | [Silent](https://github.com/CookiePLMonster/SilentPatch) | Audited installed binary, SHA-256 pinned |
-| Widescreen Fix | [ThirteenAG and contributors](https://github.com/ThirteenAG/WidescreenFixesPack/releases/tag/gtasa-wshps) | Archived `gtasa-wshps` |
 | Mod Loader | [LINK/2012 and contributors](https://github.com/thelink2012/modloader) | 0.3.10 |
 | Framerate Vigilante | Junior_Djjr / MixMods | 01/10/26 (MM/DD/YY), GTA SA build |
 | Fair Police | Junior_Djjr / MixMods (original gameplay design) | v1.2 reference; native co-op implementation maintained here |
@@ -29,9 +28,9 @@ associates, ebrahem1, crow-crow, subhuman67859, Kalikokyle, Talha Hyder,
 Slurpaza and Tony Iron. The readme links to
 https://gtaforums.com/topic/985222-endochronics-thrift-store/.
 
-The custom mouse/car-entry changes, `PedRobbery.asi`, `DirectoryLimits.asi`, and
-the shopping compatibility loader are maintained in this repository. The shopping
-vendor DLL is unmodified, only renamed from `.asi` to `.dll` for controlled
+The custom mouse/car-entry/aim-alignment changes, `WidescreenFix.asi`, `PedRobbery.asi`,
+`DirectoryLimits.asi`, and the shopping compatibility loader are maintained in this repository.
+The shopping vendor DLL is unmodified, only renamed from `.asi` to `.dll` for controlled
 initialization.
 
 Co-op animation, skin and voice content is inherited from upstream's `package/coop`.

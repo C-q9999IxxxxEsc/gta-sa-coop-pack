@@ -95,7 +95,7 @@ struct LocalContext {
     float shake;
     uint32_t shakeStart;
     float myHealth;  // an ambulance it gets into heals "the player" (CVehicle::SetDriver's freebies: Players[0])
-    float fov, orientation, alpha, beta;
+    float fov, drawFov, orientation, alpha, beta;
     CVector front, source, up;
     uint8_t mouse3rd;
     float chairX, chairY;
@@ -116,6 +116,7 @@ void SaveLocal(LocalContext& c) {
     c.shakeStart = Ref<uint32_t>(kCamShakeStart);
     c.myHealth = PlayerInfo(0)->ped ? PlayerInfo(0)->ped->Health() : 0.0f;
     c.fov = cam::Fov();
+    c.drawFov = Ref<float>(0x8D5038);  // CDraw::ms_fFOV
     c.orientation = cam::Orientation();
     c.alpha = cam::Alpha();
     c.beta = cam::Beta();
@@ -142,6 +143,7 @@ void RestoreLocal(const LocalContext& c) {
     Ref<uint32_t>(kCamShakeStart) = c.shakeStart;
     if (PlayerInfo(0)->ped) PlayerInfo(0)->ped->Health() = c.myHealth;
     cam::Fov() = c.fov;
+    Ref<float>(0x8D5038) = c.drawFov;  // CDraw::ms_fFOV
     cam::Orientation() = c.orientation;
     cam::Alpha() = c.alpha;
     cam::Beta() = c.beta;
@@ -175,6 +177,7 @@ void ApplyRemote(RemotePlayer& rp) {
     cam::Mode() = c.mode;
     cam::WeaponMode() = c.weaponMode;
     cam::Fov() = c.fov;
+    Ref<float>(0x8D5038) = c.fov;  // CDraw::ms_fFOV (remote player gun replay uses its camera FOV)
     cam::Orientation() = c.orientation;
     cam::Alpha() = c.alpha;
     cam::Beta() = c.beta;

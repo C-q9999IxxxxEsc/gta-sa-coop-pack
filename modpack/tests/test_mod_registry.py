@@ -34,8 +34,12 @@ class ModRegistryTests(unittest.TestCase):
         self.assertIn("shopping-compat", reg)
         self.assertEqual(reg["shopping-compat"]["kind"], "source")
         self.assertEqual(reg["shopping-compat"]["dependsOn"], ["shopping"])
-        for dep_id in ("silentpatch", "widescreen", "modloader", "framerate", "clothing", "shopping"):
+        for dep_id in ("silentpatch", "modloader", "framerate", "clothing", "shopping"):
             self.assertIn(dep_id, reg)
+            self.assertEqual(reg[dep_id]["kind"], "dependency")
+        self.assertIn("widescreen", reg)
+        self.assertEqual(reg["widescreen"]["kind"], "source")
+        self.assertTrue(reg["widescreen"]["defaultEnabled"])
         self.assertNotIn("fastman92", reg)
         self.assertIn("directory-limits", reg)
         self.assertEqual(reg["directory-limits"]["kind"], "source")
@@ -48,6 +52,9 @@ class ModRegistryTests(unittest.TestCase):
         self.assertIn("directory_limits", targets)
         self.assertEqual(targets["directory_limits"]["out"], "DirectoryLimits.asi")
         self.assertEqual(targets["directory_limits"]["sources"], ["modpack/directory-limits/directory_limits.cpp"])
+        self.assertIn("widescreen_fix", targets)
+        self.assertEqual(targets["widescreen_fix"]["out"], "WidescreenFix.asi")
+        self.assertEqual(targets["widescreen_fix"]["sources"], ["modpack/widescreen-fix/widescreen_fix.cpp"])
 
         self.assertIn("ped-robbery", reg)
         self.assertEqual(reg["ped-robbery"]["kind"], "source")

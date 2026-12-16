@@ -102,6 +102,14 @@ bool ClientConfig::Load(const std::wstring& coopDirectory) {
     playerListKey = ini.GetInt("keys", "player_list", playerListKey);
     skinsKey = ini.GetInt("keys", "skins", skinsKey);
 
+    discordEnabled = ini.GetBool("discord", "enabled", discordEnabled);
+    discordAppId = ini.Get("discord", "app_id", discordAppId);
+    discordLargeImage = ini.Get("discord", "large_image", discordLargeImage);
+    discordButtonLabel = ini.Get("discord", "button_label", discordButtonLabel);
+    discordButtonUrl = ini.Get("discord", "button_url", discordButtonUrl);
+    discordButton2Label = ini.Get("discord", "button2_label", discordButton2Label);
+    discordButton2Url = ini.Get("discord", "button2_url", discordButton2Url);
+
     debugOverlay = ini.GetBool("debug", "overlay", debugOverlay);
     cleanScreen = ini.GetBool("debug", "clean_screen", cleanScreen);
     verboseLog = ini.GetBool("debug", "verbose_log", verboseLog);

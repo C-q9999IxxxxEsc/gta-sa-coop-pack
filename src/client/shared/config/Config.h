@@ -70,6 +70,15 @@ struct ClientConfig {
     int playerListKey = 0x71;         // F2
     int skinsKey = 0x73;              // F4: not a letter, a cheat code being typed never opens the skins
 
+    // [discord]
+    bool discordEnabled = true;       // publish live status via Discord Desktop local IPC
+    std::string discordAppId;         // numeric Application ID from Discord Developer Portal
+    std::string discordLargeImage;    // optional Rich Presence art asset key
+    std::string discordButtonLabel = "GitHub / Download";
+    std::string discordButtonUrl = "https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack";
+    std::string discordButton2Label;  // optional second button (e.g. website or Discord invite)
+    std::string discordButton2Url;
+
     // [debug]
     bool debugOverlay = false;
     bool cleanScreen = false;         // the mod draws nothing over the game (chat, names, menus): video recording

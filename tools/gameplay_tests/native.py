@@ -65,6 +65,7 @@ def police_binary(replay=False, source=None):
 # test_hot_mod is a fixture DLL, not a standalone executable.
 SUITES = {
     "directory_limits": ("directory-limits", []),
+    "discord_presence": ("src/client/features/discord", ["DiscordIpc"]),
     "gasoline": ("mods/gasoline", ["config", "stations", "coop_sync", "fuel_sim", "hud", "sound"]),
     "hot_reload": ("hot-reload", ["manager"]),
     "ped_robbery": ("mods/ped-robbery", ["config", "interaction", "hud"]),
@@ -85,6 +86,12 @@ def run_suite(name, case=""):
             subprocess.run([exe, path], timeout=15, check=True)
         return 0
     folder, sources = SUITES[name]
+    if folder.startswith("src/"):
+        root = ROOT / folder
+        extra = [ROOT / "src/common/lib/log/Log.cpp", ROOT / "src/common/lib/util/Util.cpp"]
+        exe = compile_cached(name, [TESTS / f"test_{name}.cpp", *(root / f"{s}.cpp" for s in sources), *extra],
+                             [ROOT / "src", ROOT / "src/client"])
+        return subprocess.run([exe], timeout=30).returncode
     root = ROOT / "modpack" / folder
     exe = compile_cached(name, [TESTS / f"test_{name}.cpp", *(root / f"{s}.cpp" for s in sources)],
                          [root, ROOT / "modpack/hot-reload", ROOT / "src/client/shared/api"])
@@ -102,7 +109,8 @@ def changed():
     folders = {k: v[0] for k, v in SUITES.items()}
     folders.update(fair_police="mods/fair-police", replay="mods/fair-police")
     for name, folder in folders.items():
-        prefixes = (f"modpack/{folder}/", f"modpack/tests/test_{name}.", "tools/gameplay_tests/native.py",
+        base_prefix = f"{folder}/" if folder.startswith("src/") else f"modpack/{folder}/"
+        prefixes = (base_prefix, f"modpack/tests/test_{name}.", "tools/gameplay_tests/native.py",
                     "tools/build.py", "tools/test.py", "src/client/shared/api/", "modpack/hot-reload/")
         if name == "replay":
             prefixes += ("tools/gameplay_tests/", "modpack/tests/test_fair_police.")

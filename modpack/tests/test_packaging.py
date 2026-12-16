@@ -42,6 +42,17 @@ class PackagingTests(unittest.TestCase):
         self.assertFalse(cfg.has_option("game", "width"))
         self.assertFalse(cfg.has_option("game", "height"))
 
+    def test_default_coop_ini_has_discord_defaults(self):
+        cfg = configparser.ConfigParser()
+        cfg.read(ROOT / "modpack/config/coop/coop.ini", encoding="utf-8")
+        self.assertEqual(cfg.get("discord", "enabled"), "1")
+        self.assertEqual(cfg.get("discord", "large_image"), "sa_coop_logo")
+        self.assertEqual(cfg.get("discord", "button_label"), "GitHub / Download")
+        self.assertEqual(cfg.get("discord", "button_url"), "https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack")
+        self.assertTrue(cfg.has_option("discord", "app_id"))
+        self.assertTrue(cfg.has_option("discord", "button2_label"))
+        self.assertTrue(cfg.has_option("discord", "button2_url"))
+
     def test_default_ped_robbery_ini_is_valid(self):
         cfg = configparser.ConfigParser()
         cfg.read(ROOT / "modpack/mods/ped-robbery/PedRobbery.ini", encoding="utf-8")

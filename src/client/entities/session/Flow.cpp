@@ -361,6 +361,7 @@ void SaveConnectSettings() {
     ini.SetInt("voice", "enabled", cfg.voiceEnabled);
     ini.SetInt("voice", "always_on", cfg.voiceAlwaysOn);
     ini.SetInt("voice", "toggle", cfg.voiceToggle);
+    ini.SetInt("discord", "enabled", cfg.discordEnabled);
     // the radar's route switch for those whose coop.ini was made before it had one (a player looked for it, 07.11); only
     // when missing: the file's value is read at the start, an edit made since would be undone
     if (ini.Get("game", "gps").empty()) ini.SetInt("game", "gps", cfg.gps);

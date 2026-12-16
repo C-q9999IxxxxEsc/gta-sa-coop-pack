@@ -17,6 +17,7 @@
 #include "entities/profile/Profile.h"
 #include "entities/session/Flow.h"
 #include "features/anims/Emotes.h"
+#include "features/discord/DiscordPresence.h"
 #include "features/story/contest/Contest.h"
 #include "features/story/missions/Missions.h"
 #include "features/teleport/Teleport.h"
@@ -231,6 +232,7 @@ void LeaveOnExit() {
         if (IsPlayerReady()) SaveProfileNow();
         Net().Close();
     }
+    discord::Shutdown();
     flow::OnGameExit();
 }
 
@@ -370,6 +372,7 @@ void CommonFrame() {
 
     Net().Update();
     flow::Update();
+    discord::Update();
 
     ui::TheChat().ProcessInput();
     ui::ProcessConnectMenu();
@@ -446,6 +449,19 @@ void WriteDefaultConfig(const std::wstring& path) {
         "chat = 84\r\n"
         "enter_as_passenger = 71\r\n"
         "player_list = 113\r\n"
+        "\r\n"
+        "[discord]\r\n"
+        "; Показывать активность в Discord Desktop (переключается в окне F9 -> Клавиши или командой /discord).\r\n"
+        "enabled = 1\r\n"
+        "; Числовой Application ID из Discord Developer Portal (пусто = использовать встроенный).\r\n"
+        "app_id =\r\n"
+        "; Имя загруженного изображения (Art Asset) для большой иконки (пусто = sa_coop_logo, none = скрыть).\r\n"
+        "large_image = sa_coop_logo\r\n"
+        "; До двух кнопок со ссылками (label до 32 символов, url с https://).\r\n"
+        "button_label = GitHub / Download\r\n"
+        "button_url = https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack\r\n"
+        "button2_label =\r\n"
+        "button2_url =\r\n"
         "\r\n"
         "[debug]\r\n"
         "; Отладочная информация на экране и подробный лог. Включайте, если вас попросили прислать лог.\r\n"

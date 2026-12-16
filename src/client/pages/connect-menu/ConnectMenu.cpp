@@ -9,6 +9,7 @@
 #include "common/lib/util/Util.h"
 #include "entities/player/Players.h"
 #include "entities/session/Flow.h"
+#include "features/discord/DiscordPresence.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
@@ -256,7 +257,15 @@ void RenderConnectMenu() {
             cfg.voiceToggle = mode == 1;
             flow::SaveConnectSettings();
         }
-        cy += rowH;
+        cy += rowH + 18 * s;
+        caption(cx, "Discord");
+        cy += ch + 8 * s;
+        if (w::Checkbox("discord", cx, cy, TR("Показывать активность в Discord", "Show activity in Discord"),
+                        cfg.discordEnabled)) {
+            flow::SaveConnectSettings();
+            discord::NotifyConfigChanged();
+        }
+        cy += lh + 10 * s;
     } else if (online) {
         // ---- in a session: who we are, the code for the friend, the players
         bool host = net.IsHost();

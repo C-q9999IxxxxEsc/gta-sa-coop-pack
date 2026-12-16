@@ -178,7 +178,7 @@ optionally overlays private third-party mods from `local-mods/`.
 Rebuilding or resetting (`Reset-Instance.cmd`) unlinks all directory junctions first via
 `[IO.Directory]::Delete($path, $false)` so neither the base GTA folder nor `local-mods/` can ever be
 modified or deleted. Personal configs (`coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
-`scripts/WidescreenFix.ini`, `scripts/FairPolice.ini`, `scripts/Gasoline.ini`, `scripts/PedRobbery.ini`, `scripts/Pigeons.ini`) are preserved across rebuilds, and an input fingerprint
+`scripts/WidescreenFix.ini`, `scripts/FairPolice.ini`, `scripts/Gasoline.ini`, `scripts/RandomEvents.ini`, `scripts/PedRobbery.ini`, `scripts/Pigeons.ini`) are preserved across rebuilds, and an input fingerprint
 cache skips rebuilding when nothing changed.
 
 ## Known follow-up work

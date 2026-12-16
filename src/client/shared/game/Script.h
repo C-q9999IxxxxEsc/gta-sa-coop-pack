@@ -120,6 +120,9 @@ int32_t* OutVar(const uint8_t* arg);
 bool ArgValue(const uint8_t* arg, int32_t& value);
 
 bool Running();  // one of our commands runs now (a game function it calls may ask)
+// A mod that runs its scripted people and cars on one client only (CoopShareScriptEntities) makes them now: they go over
+// to the other games as the game's own do, not kept in this game as another mod's script's are.
+bool SharedByMod();
 // tests: our commands count as a mission script's (m_bIsMission) while on, as the host's mission would run them
 void AsMission(bool on);
 

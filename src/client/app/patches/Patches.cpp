@@ -935,7 +935,8 @@ game::CVehicle* __cdecl HookCreateCarForScript(int model, game::CVector pos, uin
     // Another mod's script (Busy Pedestrian, Urbanize: CLEO scripts that park cars at fixed spots and send garbage trucks
     // out): each game makes its own, and the copies of the other game's stood inside them and blew up (30.10).
     // Its code lies outside main.scm's space and it is not a streamed script (m_bIsExternal), as in #36.
-    if (v && s && !game::Field<uint8_t>(s, 0xC7)) {
+    // One that runs in one game only and shares its cars (CoopShareScriptEntities) is shown as the game's own.
+    if (v && s && !game::Field<uint8_t>(s, 0xC7) && !game::script::SharedByMod()) {
         auto* ip = game::Field<uint8_t*>(s, 0x14);  // CRunningScript::m_pCurrentIP
         if (ip < (uint8_t*)game::addr::ScriptSpace || ip >= (uint8_t*)game::addr::ScriptSpace + 200000 + 69000)
             Vehicles::Instance().KeepLocal(v);

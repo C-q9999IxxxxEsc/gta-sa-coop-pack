@@ -95,8 +95,17 @@ nearby stations show on the radar. Remove the old CLEO Gasoline Mod scripts befo
 enabling the native version. Customize burn rates, prices, HUD style, and keys in
 `instance/scripts/Gasoline.ini`.
 
+**Random Events** is off by default. Enable it on both PCs in the launcher. Every few
+minutes of free roam a **?** appears on the radar: a hitchhiker, a broken-down car, a
+street fight, a running thief, a gang shakedown, a street race, a drunk or someone
+throwing you car keys. Go near it; the choices show bottom-right (**Y** / **N**, the horn
+in a car). Helping usually pays, exploiting pays more and may bring the police. In co-op
+the player nearest to an event runs it, everyone sees the same people, and a partner
+within 60 m gets half of the reward. Customize timing, rewards, language (`en`/`pl`),
+keys and the event list in `instance/scripts/RandomEvents.ini`.
+
 Existing `coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
-`scripts/WidescreenFix.ini`, `scripts/FairPolice.ini`, `scripts/Gasoline.ini`,
+`scripts/WidescreenFix.ini`, `scripts/FairPolice.ini`, `scripts/Gasoline.ini`, `scripts/RandomEvents.ini`,
 `scripts/PedRobbery.ini`, and `scripts/Pigeons.ini` inside `instance/` are preserved
 automatically across mod toggles and rebuilds.
 
@@ -141,4 +150,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Instance.ps1 -Reset
 - Pigeon flock mod: `%TEMP%\Pigeons.log`.
 - Fair Police: set `Debug=1` in `instance/scripts/FairPolice.ini` to log decisions in `instance/scripts/FairPolice.log`.
 - Gasoline Mod: `instance/scripts/Gasoline.log` (set `Debug=1` in `instance/scripts/Gasoline.ini` for verbose logging).
+- Random Events: `instance/scripts/RandomEvents.log` (set `Debug=1` in `instance/scripts/RandomEvents.ini` to log every event).
 - Server progress may live in `%LOCALAPPDATA%\SA-COOP\server-data`.

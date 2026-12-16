@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "shared/game/Types.h"
+#include "shared/api/RoadGeometry.h"
 
 namespace coop::gps::logic {
 
@@ -37,7 +38,10 @@ constexpr uint32_t kNumLinksMask = 0x0000000Fu;   // +0x18 bits 0..3: connected 
 constexpr uint32_t kDeadEnd = 0x00000010u;        // +0x18 bit 4: dead-end spur / off-road stub
 constexpr uint32_t kSwitchedOff = 0x00000020u;    // +0x18 bit 5: no ambient traffic (alleys, cul-de-sacs, dirt tracks)
 constexpr uint32_t kWaterNode = 0x00000080u;      // +0x18 bit 7: boat water path
-constexpr uint32_t kDisabled = 0x00000200u;       // +0x19 bit 1: runtime SWITCH_ROADS_OFF / disabled
+// FindNthNodeClosestToCoors clears this scratch bit, then sets it on each
+// nearest result so the next lookup skips it (1.0 US 44F926, 44F992–44F9D7).
+// It can remain set on the roads immediately around a stationary player.
+constexpr uint32_t kSearchMark = 0x00000200u;
 constexpr uint32_t kRoadBlock = 0x00000400u;      // +0x19 bit 2: runtime roadblock / dont-wander
 constexpr uint32_t kTrafficLevelShift = 12u;      // +0x19 bits 4..5: 0=non-road, 1=street, 2=highway
 constexpr uint32_t kTrafficLevelMask = 0x3u;
@@ -73,7 +77,7 @@ struct RequestRect {
 
 struct RouteSlot {
     const char* name = "";
-    std::vector<game::CVector2D> nodes;  // nodes from the player's end
+    std::vector<drive::RoadPoint> nodes;  // nodes from the player's end
     std::vector<uint32_t> nodeAddrs;     // corresponding CNodeAddress values in ThePaths
     game::CVector2D target{};
     game::CRGBA colour{};
@@ -130,6 +134,7 @@ struct ArrivalInput {
     bool inCutscene = false;
     bool inInterior = false;
     uint64_t nowMs = 0;
+    bool otherLevel = false;
 };
 
 struct RoadNodeInfo {
@@ -142,6 +147,9 @@ struct RoadNodeInfo {
 struct RoadLink {
     uint32_t to = kNoNode;
     uint8_t length = 1;
+    uint8_t lanesForward = 1;   // legal lanes from current node -> to (0 = wrong-way on one-way road)
+    uint8_t lanesOpposite = 1;  // oncoming lanes from to -> current node (0 = one-way road)
+    uint8_t medianWidth = 0;    // CCarPathLink +0x0A width byte (used in OneWayLaneOffset at 0x44DB46)
 };
 
 struct IRoadGraph {
@@ -153,7 +161,7 @@ struct IRoadGraph {
 
 struct PlannedRoute {
     std::vector<uint32_t> nodeAddrs;
-    std::vector<game::CVector2D> positions;
+    std::vector<drive::RoadPoint> positions;
     float reach = -1.0f;
     bool exactTarget = false;
 };
@@ -161,19 +169,19 @@ struct PlannedRoute {
 float Dist(game::CVector2D a, game::CVector2D b);
 bool SameColour(const game::CRGBA& a, const game::CRGBA& b);
 
-size_t Beside(const std::vector<game::CVector2D>& nodes, game::CVector2D p, game::CVector2D& at);
-float OffRoute(const std::vector<game::CVector2D>& nodes, game::CVector2D p);
+inline game::CVector2D XY(drive::RoadPoint p) { return {p.x, p.y}; }
+bool TrimOnRoute(RouteSlot& slot, drive::RoadPoint here);
 
 TargetChoice SelectWaypointTarget(bool localActive, game::CVector2D localPos, const game::CRGBA& localColour,
                                   bool partnerActive, game::CVector2D partnerPos, const game::CRGBA& partnerColour);
 TargetChoice SelectQuestTarget(const TraceSample* traces, size_t count, int targetBlipHandle, game::CVector2D from);
 
-bool IsRouteUrgent(const RouteSlot& slot, game::CVector2D to, const game::CRGBA& colour, game::CVector2D here);
-bool ShouldSearchNow(const RouteSlot& slot, game::CVector2D to, const game::CRGBA& colour, game::CVector2D here,
+bool IsRouteUrgent(const RouteSlot& slot, game::CVector2D to, const game::CRGBA& colour, drive::RoadPoint here);
+bool ShouldSearchNow(const RouteSlot& slot, game::CVector2D to, const game::CRGBA& colour, drive::RoadPoint here,
                      uint64_t nowMs);
 SlotKind PickSearchSlot(const RouteSlot& quest, bool hasQuest, game::CVector2D questPos, const game::CRGBA& questColour,
                         const RouteSlot& waypoint, bool hasWp, game::CVector2D wpPos, const game::CRGBA& wpColour,
-                        game::CVector2D here, uint64_t nowMs);
+                        drive::RoadPoint here, uint64_t nowMs);
 
 RequestRect ComputeRequestRect(game::CVector2D from, const game::CVector2D* targets, size_t count);
 bool RectEqual(const RequestRect& a, const RequestRect& b);
@@ -193,6 +201,8 @@ bool IsSwitchedOffNode(uint32_t flags);
 bool IsValidRoadNode(uint32_t area, uint32_t flags);
 bool IsPreferredRoadNode(uint32_t area, uint32_t flags);
 float RoadEdgeCostMultiplier(uint32_t toFlags);
+float RoadLinkCostMultiplier(uint32_t toFlags, const RoadLink& link);
+float ComputeRoadLaneOffset(uint8_t lanesForward, uint8_t lanesOpposite, uint8_t medianWidth);
 
 uint32_t SelectStartRoadNode(const IRoadGraph& graph, const game::CVector& from);
 uint32_t SelectTargetRoadNode(const IRoadGraph& graph, game::CVector2D to, uint8_t floodFill, float* outDist = nullptr);

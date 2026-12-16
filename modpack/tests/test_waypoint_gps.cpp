@@ -47,9 +47,9 @@ public:
         order_.push_back(addr);
     }
 
-    void Connect(uint32_t a, uint32_t b, uint8_t len = 20) {
-        nodes_[a].links.push_back({b, len});
-        nodes_[b].links.push_back({a, len});
+    void Connect(uint32_t a, uint32_t b, uint8_t len = 20, uint8_t fwd = 1, uint8_t opp = 1, uint8_t width = 0) {
+        nodes_[a].links.push_back({b, len, fwd, opp, width});
+        nodes_[b].links.push_back({a, len, opp, fwd, width});
     }
 
     bool HasEdge(uint32_t a, uint32_t b) const {
@@ -116,7 +116,7 @@ void PropertyEmptyRouteRetry(Property& p) {
     slot.colour = kYellow;
     slot.searchMs = (uint64_t)p.Input("search_ms", p.Pick(1000, 50000));
     int nodeCount = p.Input("nodes", p.Pick(0, 1));
-    if (nodeCount == 1) slot.nodes.push_back(slot.target);
+    if (nodeCount == 1) slot.nodes.push_back({slot.target.x, slot.target.y, 0});
 
     uint64_t dt = (uint64_t)p.Input("dt", p.Pick(250, 999));
     bool urgent = IsRouteUrgent(slot, slot.target, slot.colour, {0.0f, 0.0f});
@@ -179,12 +179,12 @@ void PropertySchedulerFairness(Property& p) {
     quest.on = wp.on = true;
     quest.colour = kYellow;
     wp.colour = kRed;
-    CVector2D here{0.0f, 0.0f};
+    drive::RoadPoint here{};
     CVector2D qPos{500.0f, 0.0f}, wPos{0.0f, 500.0f};
     quest.target = qPos;
     wp.target = wPos;
-    quest.nodes = {here, qPos};
-    wp.nodes = {here, wPos};
+    quest.nodes = {here, {qPos.x, qPos.y, 0}};
+    wp.nodes = {here, {wPos.x, wPos.y, 0}};
 
     uint64_t t = (uint64_t)p.Input("start_ms", p.Pick(2000, 20000));
     int ticks = p.Input("ticks", p.Pick(20, 80));
@@ -298,14 +298,14 @@ void PropertyNodeFilterRejectsInvalid(Property& p) {
     uint32_t beh = (uint32_t)p.Input("behaviour", p.Pick(0, 3));
     uint32_t extra = 0u;
     if (p.Input("water", p.Pick(0, 1))) extra |= node_flags::kWaterNode;
-    if (p.Input("disabled", p.Pick(0, 1))) extra |= node_flags::kDisabled;
+    if (p.Input("search_mark", p.Pick(0, 1))) extra |= node_flags::kSearchMark;
     if (p.Input("roadblock", p.Pick(0, 1))) extra |= node_flags::kRoadBlock;
     if (p.Input("deadend", p.Pick(0, 1))) extra |= node_flags::kDeadEnd;
     if (p.Input("switchedoff", p.Pick(0, 1))) extra |= node_flags::kSwitchedOff;
 
     uint32_t flags = MakeFlags(links, tl, extra, beh);
     bool shouldBeValid = (area < 64u) && (links > 0u) && ((extra & node_flags::kWaterNode) == 0u) &&
-                         ((extra & node_flags::kDisabled) == 0u) && ((extra & node_flags::kRoadBlock) == 0u) &&
+                         ((extra & node_flags::kRoadBlock) == 0u) &&
                          (tl != 0u) && (beh != node_flags::kBehaviourParking);
     p.Check("matches-valid-road-rules", int(shouldBeValid), int(IsValidRoadNode(area, flags)));
 }
@@ -313,10 +313,10 @@ void PropertyNodeFilterRejectsInvalid(Property& p) {
 void PropertyRouteStaysOnValidRoads(Property& p) {
     MockRoadGraph g;
     int cols = p.Input("cols", p.Pick(6, 12));
-    int badKind = p.Input("bad_kind", p.Pick(0, 3));  // 0=water, 1=disabled, 2=roadblock, 3=parking
+    int badKind = p.Input("bad_kind", p.Pick(0, 3));  // 0=water, 1=no traffic, 2=roadblock, 3=parking
     uint32_t badFlags = 0u;
     if (badKind == 0) badFlags = MakeFlags(2, 1, node_flags::kWaterNode);
-    else if (badKind == 1) badFlags = MakeFlags(2, 1, node_flags::kDisabled);
+    else if (badKind == 1) badFlags = MakeFlags(2, 0);
     else if (badKind == 2) badFlags = MakeFlags(2, 1, node_flags::kRoadBlock);
     else badFlags = MakeFlags(2, 1, 0u, node_flags::kBehaviourParking);
 
@@ -351,7 +351,7 @@ void PropertyRouteStaysOnValidRoads(Property& p) {
     p.Check("all-route-nodes-valid", 1, allValid);
     p.Check("all-route-edges-connected", 1, allConnected);
     int progressed =
-        (route.positions.size() >= 2u && Dist(route.positions.back(), {targetX, 0.0f}) < Dist({0.0f, 0.0f}, {targetX, 0.0f}))
+        (route.positions.size() >= 2u && Dist(XY(route.positions.back()), {targetX, 0.0f}) < Dist({0.0f, 0.0f}, {targetX, 0.0f}))
             ? 1
             : 0;
     p.Check("makes-forward-progress", 1, progressed);
@@ -426,6 +426,10 @@ int main(int argc, char** argv) {
         assert(!StepWaypointArrival(tr, in));  // 35m > 30m driving radius
         in.playerPos = {175.0f, 0.0f};
         in.nowMs = 2500u;
+        in.otherLevel = true;
+        assert(!StepWaypointArrival(tr, in));  // under the marked bridge
+        in.otherLevel = false;
+        in.nowMs = 2700u;
         assert(StepWaypointArrival(tr, in));   // 25m <= 30m driving radius -> clear
 
         // On-foot uses tighter 15m radius
@@ -459,6 +463,10 @@ int main(int argc, char** argv) {
         // Deliberately drives 14m toward waypoint (now 8m away <= 11m) -> clears
         in.playerPos = {14.0f, 0.0f};
         in.nowMs = 7000u;
+        in.otherLevel = true;
+        assert(!StepWaypointArrival(tr, in));
+        in.otherLevel = false;
+        in.nowMs = 7200u;
         assert(StepWaypointArrival(tr, in));
 
         // Moving waypoint onto self while in pause menu resets tracking and won't auto-clear on unpause
@@ -485,7 +493,7 @@ int main(int argc, char** argv) {
         uint32_t quiet = MakeFlags(2, 1, node_flags::kSwitchedOff);
         uint32_t deadEnd = MakeFlags(1, 1, node_flags::kDeadEnd);
         uint32_t water = MakeFlags(2, 1, node_flags::kWaterNode);
-        uint32_t disabled = MakeFlags(2, 1, node_flags::kDisabled);
+        uint32_t marked = MakeFlags(2, 1, node_flags::kSearchMark);
         uint32_t roadblock = MakeFlags(2, 1, node_flags::kRoadBlock);
         uint32_t parking = MakeFlags(1, 1, node_flags::kDeadEnd | node_flags::kSwitchedOff, node_flags::kBehaviourParking);
         uint32_t noLinks = MakeFlags(0, 1);
@@ -497,7 +505,7 @@ int main(int argc, char** argv) {
         assert(IsValidRoadNode(10, deadEnd) && !IsPreferredRoadNode(10, deadEnd));
         assert(!IsValidRoadNode(64, street));  // interior area
         assert(!IsValidRoadNode(10, water));
-        assert(!IsValidRoadNode(10, disabled));
+        assert(IsPreferredRoadNode(10, marked));
         assert(!IsValidRoadNode(10, roadblock));
         assert(!IsValidRoadNode(10, parking));
         assert(!IsValidRoadNode(10, noLinks));
@@ -511,14 +519,73 @@ int main(int argc, char** argv) {
 
     if (cases("start-node-avoids-isolated-tarmac-and-invalid-nodes")) {
         MockRoadGraph g;
-        // Very close parking & disabled & isolated airport tarmac (flood=3) nodes
+        // Very close parking & roadblock & isolated airport tarmac (flood=3) nodes
         g.AddNode(6, 0, {2.0f, 0.0f, 10.0f}, MakeFlags(1, 1, 0u, node_flags::kBehaviourParking), 1);
-        g.AddNode(6, 1, {4.0f, 0.0f, 10.0f}, MakeFlags(2, 1, node_flags::kDisabled), 1);
+        g.AddNode(6, 1, {4.0f, 0.0f, 10.0f}, MakeFlags(2, 1, node_flags::kRoadBlock), 1);
         g.AddNode(6, 2, {5.0f, 0.0f, 10.0f}, MakeFlags(2, 1), /*floodFill=*/3);
         // Main road network (flood=1) 120m away
         g.AddNode(6, 3, {120.0f, 0.0f, 10.0f}, MakeFlags(2, 1), /*floodFill=*/1);
         uint32_t picked = SelectStartRoadNode(g, {0.0f, 0.0f, 10.0f});
         assert(picked == MakeAddr(6, 3));
+
+        // GTA marks the nearest nodes while looking for spawn locations.
+        // Don't start on the opposite carriageway or skip marked links.
+        MockRoadGraph ramp;
+        ramp.AddNode(14, 487, {1893.75f, -1500, 2.125f}, 0xf1202);
+        ramp.AddNode(14, 486, {1878.625f, -1500, 2.125f}, 0xf1202);
+        ramp.AddNode(14, 485, {1864.375f, -1500.375f, 2.25f}, 0xf1002);
+        ramp.AddNode(14, 495, {1883.5f, -1516.375f, 2.125f}, 0xf1002);
+        ramp.Connect(MakeAddr(14, 487), MakeAddr(14, 486));
+        ramp.Connect(MakeAddr(14, 486), MakeAddr(14, 485));
+        auto route = PlanRoadRoute(ramp, {1890, -1498, 3.2f}, {1864.375f, -1500.375f});
+        assert(route.exactTarget && route.nodeAddrs.size() == 3 && route.nodeAddrs.front() == MakeAddr(14, 487));
+    }
+
+    if (cases("san-fierro-airport-stacked-roads")) {
+        MockRoadGraph g;
+        // 1.0 US nodes25.dat: a quiet ramp under the expressway. The two
+        // roads share flood fill 1, but there is no turn at the crossing.
+        g.AddNode(25, 745, {-1511.125f, -295.375f, 4.75f}, 0xf1122);
+        g.AddNode(25, 746, {-1510.375f, -290.625f, 4.75f}, 0xf1122);
+        g.AddNode(25, 747, {-1510.875f, -284.5f, 4.75f}, 0xf1122);
+        g.AddNode(25, 408, {-1501.375f, -289.5f, 11.f}, 0xf1002);
+        g.AddNode(25, 409, {-1514.75f, -291.125f, 11.f}, 0xf1002);
+        g.Connect(MakeAddr(25, 745), MakeAddr(25, 746));
+        g.Connect(MakeAddr(25, 746), MakeAddr(25, 747));
+        g.Connect(MakeAddr(25, 408), MakeAddr(25, 409));
+        auto lower = PlanRoadRoute(g, {-1510.4f, -290.6f, 5.9f}, {-1510.875f, -284.5f});
+        assert(lower.exactTarget && lower.nodeAddrs.front() == MakeAddr(25, 746));
+        assert(lower.nodeAddrs.back() == MakeAddr(25, 747) && lower.positions.front().z == 4.75f);
+        auto upper = PlanRoadRoute(g, {-1510.4f, -290.6f, 12.f}, {-1501.375f, -289.5f});
+        assert(upper.exactTarget && upper.nodeAddrs.front() == MakeAddr(25, 409));
+        assert(upper.positions.back().z == 11.f);
+
+        RouteSlot slot{"waypoint"};
+        slot.on = true;
+        slot.nodes = upper.positions;
+        slot.nodeAddrs = upper.nodeAddrs;
+        drive::RoadPoint below{-1510.4f, -290.6f, 5.9f};
+        assert(IsRouteUrgent(slot, slot.target, slot.colour, below));
+        assert(!TrimOnRoute(slot, below));
+        // The same route returns above itself. Even when the upper segment is
+        // closer in XY, keep the lower path until the vehicle climbs the ramp.
+        slot.nodes = {{2,-25,5}, {2,25,5}, {30,25,8}, {30,0,12}, {-30,0,12}};
+        slot.nodeAddrs = {1, 2, 3, 4, 5};
+        assert(TrimOnRoute(slot, {0,0,6}) && slot.nodeAddrs.front() == 1);
+        assert(TrimOnRoute(slot, {2,1,13}) && slot.nodeAddrs.front() == 4);
+        assert(slot.nodes.size() == 2 && slot.nodes.front().z == 12);
+    }
+
+    if (cases("sloping-link-below-bridge")) {
+        MockRoadGraph g;
+        g.AddNode(1, 0, {-22,0,0}, MakeFlags(2));
+        g.AddNode(1, 1, {18,0,8}, MakeFlags(2));
+        g.AddNode(1, 2, {0,0,11}, MakeFlags(2));
+        g.Connect(MakeAddr(1, 0), MakeAddr(1, 1), 40);
+        // Both actual endpoints are further away than the bridge node.
+        // The link is 4.4 m high where the car crosses the bridge's XY.
+        assert(SelectStartRoadNode(g, {0,0,5.4f}) == MakeAddr(1, 1));
+        assert(SelectStartRoadNode(g, {0,0,12}) == MakeAddr(1, 2));
     }
 
     if (cases("frontier-fallback-avoids-bay-midpoint-snap")) {
@@ -543,6 +610,35 @@ int main(int argc, char** argv) {
         assert(r.nodeAddrs.size() == 4u);
         assert(r.nodeAddrs.front() == n0 && r.nodeAddrs.back() == n3);
         assert(r.reach > 0.1f && r.reach < 1.0f);
+    }
+
+    if (cases("one-way-freeway-avoids-wrong-way-and-sets-lane-offset")) {
+        // Verified against GTA SA 1.0 US CCarPathLink::OneWayLaneOffset (0x44DB00).
+        assert(std::fabs(ComputeRoadLaneOffset(1, 0, 0) - 0.0f) < 0.05f);   // 1-way 1-lane ramp -> centerline
+        assert(std::fabs(ComputeRoadLaneOffset(2, 0, 0) - 2.1f) < 0.05f);   // 1-way 2-lane freeway -> right lane
+        assert(std::fabs(ComputeRoadLaneOffset(3, 0, 0) - 0.0f) < 0.05f);   // 1-way 3-lane freeway -> middle lane
+        assert(std::fabs(ComputeRoadLaneOffset(1, 1, 0) - 2.1f) < 0.05f);   // 2-way 2-lane street -> +2.1 m right
+        assert(ComputeRoadLaneOffset(2, 2, 32) > 3.2f);                     // 2-way boulevard with median -> wider right
+
+        // Parallel divided freeway: wrong-way northbound link is shorter (40 m), legal carriageway is 120 m -> MUST pick legal!
+        MockRoadGraph g;
+        uint32_t s = MakeAddr(1, 0), w1 = MakeAddr(1, 1), goal = MakeAddr(1, 2);
+        uint32_t l1 = MakeAddr(1, 3), l2 = MakeAddr(1, 4);
+        g.AddNode(1, 0, {0.f, 0.f, 10.f}, MakeFlags(2, 2));
+        g.AddNode(1, 1, {0.f, 20.f, 10.f}, MakeFlags(2, 2));
+        g.AddNode(1, 2, {0.f, 40.f, 10.f}, MakeFlags(2, 2));
+        g.AddNode(1, 3, {15.f, 20.f, 10.f}, MakeFlags(2, 2));
+        g.AddNode(1, 4, {15.f, 40.f, 10.f}, MakeFlags(2, 2));
+        g.Connect(s, w1, 20, 0, 2, 0);
+        g.Connect(w1, goal, 20, 0, 2, 0);
+        g.Connect(s, l1, 40, 2, 0, 0);
+        g.Connect(l1, l2, 40, 2, 0, 0);
+        g.Connect(l2, goal, 40, 2, 0, 0);
+
+        PlannedRoute r = PlanRoadRoute(g, {0.f, 0.f, 10.f}, {0.f, 40.f});
+        assert(r.exactTarget && r.nodeAddrs.size() == 4u);
+        assert(r.nodeAddrs[1] == l1 && r.nodeAddrs[2] == l2);
+        assert(r.positions[0].forwardLanes == 2u && r.positions[0].oppositeLanes == 0u);
     }
 
     cases.Generate("property-quest-excludes-waypoint-blip", PropertyQuestExcludesWaypointBlip);

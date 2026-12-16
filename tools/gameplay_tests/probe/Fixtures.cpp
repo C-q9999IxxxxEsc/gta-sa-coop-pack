@@ -11,12 +11,14 @@ using namespace game::script;
 static float& PedDensity() { return Ref<float>(0x8D2530); }
 static float& CarDensity() { return Ref<float>(0x8A5B20); }
 
-void Fixtures::QuietStreet() {
-    if (quiet) return;
-    oldPeds = PedDensity();
-    oldCars = CarDensity();
-    quiet = true;
-    PedDensity() = CarDensity() = 0;
+void Fixtures::SetTraffic(float cars, float peds) {
+    if (!savedDensity) {
+        oldPeds = PedDensity();
+        oldCars = CarDensity();
+        savedDensity = true;
+    }
+    PedDensity() = peds;
+    CarDensity() = cars;
 }
 
 void Fixtures::Begin(uint32_t generation) {
@@ -66,14 +68,14 @@ int Fixtures::Civilian(int model, CVector p) {
     return h;
 }
 
-int Fixtures::Vehicle(int model, CVector p) {
+int Fixtures::Vehicle(int model, CVector p, bool keepUntilReset) {
     if (!IsModelLoaded(model) || !HasRoom(VehiclePool(), 1, "vehicle")) return -1;
     int h = -1;
     Cmd(OP_CREATE_CAR).I(model).F(p.x).F(p.y).F(p.z + .1f).Out(&h).Run();
     if (!GetVehicle(h)) return -1;
     vehicles.push_back(h);
     if (GetVehicle(h)->ModelIndex() != model) return -1;
-    Cmd(OP_MARK_CAR_AS_NO_LONGER_NEEDED).I(h).Run();
+    if (!keepUntilReset) Cmd(OP_MARK_CAR_AS_NO_LONGER_NEEDED).I(h).Run();
     return h;
 }
 
@@ -96,7 +98,7 @@ int Fixtures::PoliceDriver(int vehicle) {
 
 bool Fixtures::Restore(const ambient::Frame& frame) {
     if (frame.restarting || world != frame.world) return false;
-    if (quiet) {
+    if (savedDensity) {
         PedDensity() = oldPeds;
         CarDensity() = oldCars;
     }

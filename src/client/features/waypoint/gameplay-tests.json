@@ -16,7 +16,7 @@
         "case": "property-empty-route-retry",
         "assertion": "empty-route-urgent",
         "before": "if (!slot.on || slot.nodes.size() < 2) return true;",
-        "after": "if (!slot.on) return true;"
+        "after": "if (!slot.on) return true; if (slot.nodes.size() < 2) return false;"
       },
       "overwrite-script-node-request": {
         "source": "GpsLogic.cpp",
@@ -29,8 +29,8 @@
         "source": "GpsLogic.cpp",
         "case": "property-union-request-rect",
         "assertion": "covers-all-clamped-targets",
-        "before": "    float minX = from.x, maxX = from.x, minY = from.y, maxY = from.y;\n    for (size_t i = 0; i < count; ++i) {",
-        "after": "    float minX = from.x, maxX = from.x, minY = from.y, maxY = from.y;\n    for (size_t i = 0; i < (count ? 1u : 0u); ++i) {"
+        "before": "float minX = from.x, maxX = from.x, minY = from.y, maxY = from.y;",
+        "after": "float minX = from.x, maxX = from.x, minY = from.y, maxY = from.y; count = count ? 1u : 0u;"
       },
       "starve-quest-route": {
         "source": "GpsLogic.cpp",
@@ -60,12 +60,12 @@
         "before": "float radius = in.inVehicle ? kDrivingArrivalRadius : kOnFootArrivalRadius;",
         "after": "float radius = kDrivingArrivalRadius;"
       },
-      "allow-disabled-road-nodes": {
+      "allow-roadblock-nodes": {
         "source": "GpsLogic.cpp",
         "case": "property-node-filter-rejects-invalid",
         "assertion": "matches-valid-road-rules",
-        "before": "if ((flags & node_flags::kDisabled) != 0u) return false;",
-        "after": "if (false && (flags & node_flags::kDisabled) != 0u) return false;"
+        "before": "if ((flags & node_flags::kRoadBlock) != 0u) return false;",
+        "after": "if (false && (flags & node_flags::kRoadBlock) != 0u) return false;"
       },
       "skip-astar-node-validity-check": {
         "source": "GpsLogic.cpp",

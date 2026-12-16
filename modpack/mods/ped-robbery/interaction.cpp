@@ -156,17 +156,15 @@ bool CanTalkToDriver(bool targetInVehicle, bool isDriver, float targetVehSpeedMp
     return targetInVehicle && isDriver && CanTalkFromVehicle(targetVehSpeedMps, maxSpeedMps);
 }
 
-bool CanOfferRide(bool playerInVehicle, bool targetInVehicle, bool hasFreeSeat, PedDisposition state) {
-    if (playerInVehicle || !targetInVehicle || !hasFreeSeat) return false;
-    return state == PedDisposition::Idle || state == PedDisposition::Friendly;
-}
-
-float RideDistance2D(float ax, float ay, float bx, float by) {
-    return std::hypot(bx - ax, by - ay);
-}
-
-bool HasArrivedAtWaypoint(float dist2D, float thresholdMeters) {
-    return dist2D >= 0.0f && dist2D <= thresholdMeters;
+int ResolveExtensionOfferVk(const Config& cfg, uint8_t keySlot, int32_t customVk) {
+    switch (keySlot) {
+        case api::KeySlotRob: return cfg.robKey;
+        case api::KeySlotGreet: return cfg.greetKey;
+        case api::KeySlotAntagonize: return cfg.antagonizeKey;
+        case api::KeySlotDefuse: return cfg.defuseKey;
+        case api::KeySlotCustom: return customVk > 0 ? static_cast<int>(customVk) : 0;
+        default: return 0;
+    }
 }
 
 float ScoreInCarCandidate(float playerToPedDist, float maxRange, float forwardDot) {
@@ -210,6 +208,8 @@ uint32_t g_stickyMs = 0;
 uint32_t g_lastActionMs = 0;
 
 ActionKind g_flashKind = ActionKind::Greet;
+uint32_t g_flashExtToken = 0;
+uint32_t g_flashExtActionId = 0;
 uint32_t g_flashUntilMs = 0;
 
 std::string g_feedbackText;
@@ -232,6 +232,7 @@ bool g_prevRobDown = false;
 bool g_prevGreetDown = false;
 bool g_prevAntagDown = false;
 bool g_prevDefuseDown = false;
+std::unordered_map<int, bool> g_prevExtKeyDown;
 
 // Optional SA:COOP interop resolved dynamically from coop.asi / coop.dll (null in single-player).
 using CoopGetPedOwnershipFn = int(__cdecl*)(void*);
@@ -247,33 +248,31 @@ struct PendingCoopAction {
     int handle = -1;
     ActionKind kind = ActionKind::Greet;
     int weapClass = 0;
+    uint32_t extToken = 0;
+    uint32_t extActionId = 0;
     uint32_t expireMs = 0;
 };
 PendingCoopAction g_pendingAction;
 
-enum class RidePhase : uint8_t {
-    None = 0,
-    Boarding,
-    WaitingForWaypoint,
-    Driving,
-    Arrived,
+struct RegisteredExtension {
+    uint32_t token = 0;
+    std::string id;
+    api::Extension ext{};
 };
 
-struct ActiveRide {
-    RidePhase phase = RidePhase::None;
-    int driverHandle = -1;
-    int vehHandle = -1;
-    int seatIdx = 0;
-    int32_t driverPedType = PED_TYPE_CIVMALE;
-    bool hurry = false;
-    bool hasDest = false;
-    float destX = 0.0f;
-    float destY = 0.0f;
-    uint32_t startedMs = 0;
-    uint32_t lastDriveCmdMs = 0;
-    uint32_t lastHoldCmdMs = 0;
+std::vector<RegisteredExtension> g_extensions;
+uint32_t g_nextExtToken = 1;
+uint32_t g_hostGeneration = 0;
+
+struct ProbeBridge {
+    bool active = false;
+    DWORD updatedTick = 0;
+    api::ProbeInput input{};
 };
-ActiveRide g_ride;
+ProbeBridge g_probe;
+uint32_t g_tickCount = 0;
+int g_lastTargetHandle = -1;
+bool g_lastExtOwnsHud = false;
 
 void EnsureCoopInterop() {
     if (g_coopResolved) return;
@@ -399,8 +398,13 @@ void ResetAll() {
     g_sweetCounterScanned = false;
     g_sweetCounterOffset = -1;
     g_pendingAction = PendingCoopAction{};
-    g_ride = ActiveRide{};
+    g_prevExtKeyDown.clear();
+    g_lastTargetHandle = -1;
+    g_lastExtOwnsHud = false;
     g_hud = HudModel{};
+    for (const RegisteredExtension& re : g_extensions) {
+        if (re.ext.onReset) re.ext.onReset();
+    }
 }
 
 bool IsLowriderCompleted() {
@@ -1413,320 +1417,208 @@ void DoDefuseAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t no
     }
 }
 
-void IssueRideDriveCmd(CVehicle* veh, int carHandle, float destX, float destY, float fallbackZ, bool hurry) {
-    if (!veh || carHandle < 0) return;
-    CVector carPos = veh->GetPosition();
-    float dist2D = RideDistance2D(carPos.x, carPos.y, destX, destY);
-    float targetZ = fallbackZ;
-    if (dist2D < 200.0f) {
-        bool found = false;
-        float gz = FindGroundZFor3DCoord(destX, destY, 450.0f, found);
-        if (found) targetZ = gz;
+const RegisteredExtension* FindExtension(uint32_t token) {
+    for (const RegisteredExtension& re : g_extensions) {
+        if (re.token == token) return &re;
     }
-    ScriptCmd(op::CAR_GOTO_COORDINATES).I(carHandle).F(destX).F(destY).F(targetZ).Run();
-    ScriptCmd(op::SET_CAR_DRIVING_STYLE).I(carHandle).I(hurry ? 2 : 0).Run();
-    ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(carHandle).F(hurry ? 30.0f : 18.0f).Run();
+    return nullptr;
 }
 
-void ReleaseRideDriver(int vehHandle) {
-    if (vehHandle >= 0) {
-        CVehicle* veh = GetVehicle(vehHandle);
-        CPed* me = FindPlayerPed(0);
-        if (veh && IsVehicleValid(veh) && veh->Driver() && veh->Driver() != me) {
-            ScriptCmd(op::CAR_WANDER_RANDOMLY).I(vehHandle).Run();
-            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(vehHandle).F(14.0f).Run();
-            ScriptCmd(op::SET_CAR_DRIVING_STYLE).I(vehHandle).I(0).Run();
-        }
-    }
-    g_ride = ActiveRide{};
+api::TargetContext BuildTargetContext(CPed* me, CPed* ped, int handle, const TrackedPed& tp, int weapClass,
+                                      float dist, bool inVehicle, uint32_t now) {
+    api::TargetContext ctx{};
+    ctx.playerPed = me;
+    ctx.playerHandle = GetPedRef(me);
+    ctx.targetPed = ped;
+    ctx.targetHandle = handle;
+    bool targetInVehicle = ped && ped->InVehicle();
+    CVehicle* targetVeh = targetInVehicle ? ped->Vehicle() : nullptr;
+    if (targetVeh && !IsVehicleValid(targetVeh)) targetVeh = nullptr;
+    ctx.targetVehicle = targetVeh;
+    ctx.targetVehicleHandle = targetVeh ? GetVehicleRef(targetVeh) : -1;
+    int32_t pt = ped ? ped->PedType() : PED_TYPE_CIVMALE;
+    ctx.targetPedType = pt;
+    ctx.disposition = static_cast<uint8_t>(tp.state);
+    ctx.playerInVehicle = inVehicle ? 1 : 0;
+    ctx.targetInVehicle = targetInVehicle ? 1 : 0;
+    ctx.targetIsDriver = (targetVeh && targetVeh->Driver() == ped) ? 1 : 0;
+    ctx.targetIsAlliedGang = (ped && IsAlliedGangPed(ped)) ? 1 : 0;
+    ctx.targetIsGang = IsGangPedType(pt) ? 1 : 0;
+    ctx.weapClass = static_cast<uint8_t>(std::clamp(weapClass, 0, 2));
+    ctx.coopOwnership = static_cast<uint8_t>(std::clamp(GetCoopOwnership(ped), 0, 255));
+    ctx.distance = dist;
+    ctx.nowMs = now;
+    return ctx;
 }
 
-void DoAskRideAction(CPed* me, CPed* ped, int handle, TrackedPed& tp, uint32_t now) {
-    if (!me || me->InVehicle() || !ped || !ped->InVehicle()) return;
-    CVehicle* veh = ped->Vehicle();
-    if (!veh || !IsVehicleValid(veh) || veh->Driver() != ped || !veh->IsRoadRideable() || veh->DoorLock() == 2) {
-        ShowFeedback("CANNOT RIDE IN THIS VEHICLE", 0xE8A848, now, 2000);
-        return;
-    }
-
-    int seat = veh->FindFreePassengerSeat();
-    if (seat < 0) {
-        ShowFeedback("NO FREE PASSENGER SEAT", 0xE8A848, now, 2000);
-        return;
-    }
-
-    int32_t pt = ped->PedType();
-    SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
-
-    if (pt == PED_TYPE_COP) {
-        ShowSubtitle("CJ", "Hey officer, any chance of a lift?", 0x8ED498, now, 2200);
-        QueueNpcReply(tp, pt, g_cfg.speechDefuse, "Sorry citizen, this ain't a taxi!", now, 1100, true);
-        ShowFeedback("OFFICER REFUSED RIDE", 0xE8A848, now, 2200);
-        return;
-    }
-
-    if (IsGangPedType(pt) && !IsAlliedGangPed(ped)) {
-        ShowSubtitle("CJ", "Yo, mind giving me a lift?", 0x8ED498, now, 2200);
-        QueueNpcReply(tp, pt, g_cfg.speechAntagonize, "Do I look like your chauffeur, fool?!", now, 1100, true);
-        ShowFeedback("RIVAL GANG REFUSED RIDE", 0xE8A848, now, 2200);
-        return;
-    }
-
-    int carHandle = GetVehicleRef(veh);
-    int meHandle = GetPedRef(me);
-    if (carHandle < 0 || meHandle < 0) return;
-
-    tp.state = PedDisposition::Friendly;
-    ScriptCmd(op::TASK_LOOK_AT_CHAR).I(handle).I(meHandle).I(4500).Run();
-    ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(carHandle).F(0.0f).Run();
-    ScriptCmd(op::SET_CAR_DRIVING_STYLE).I(carHandle).I(0).Run();
-    ScriptCmd(op::TASK_ENTER_CAR_AS_PASSENGER).I(meHandle).I(carHandle).I(10000).I(seat).Run();
-
-    g_ride = ActiveRide{};
-    g_ride.phase = RidePhase::Boarding;
-    g_ride.driverHandle = handle;
-    g_ride.vehHandle = carHandle;
-    g_ride.seatIdx = seat;
-    g_ride.driverPedType = pt;
-    g_ride.startedMs = now;
-    g_ride.lastHoldCmdMs = now;
-
-    float wpX = 0.0f, wpY = 0.0f;
-    bool hasWp = GetMapWaypoint(wpX, wpY);
-    ShowSubtitle("CJ", "Hey, mind giving me a lift?", 0x8ED498, now, 2200);
-    QueueNpcReply(tp, pt, g_cfg.speechGreet,
-                  hasWp ? "Sure, hop in! I'll take you right to your marker."
-                        : "Sure, hop in! Mark where you wanna go on the map.",
-                  now, 1100, true);
-    ShowFeedback(hasWp ? "HOP IN! HEADING TO WAYPOINT" : "HOP IN! (SET WAYPOINT ON MAP)", 0x8ED498, now, 2800);
+void InvokeExtensionAction(uint32_t extToken, uint32_t extActionId, CPed* me, CPed* ped, int handle,
+                           const TrackedPed& tp, int weapClass, uint32_t now) {
+    const RegisteredExtension* re = FindExtension(extToken);
+    if (!re || !re->ext.onAction || !me || !ped) return;
+    float dist = (ped->GetPosition() - me->GetPosition()).Length();
+    api::TargetContext ctx = BuildTargetContext(me, ped, handle, tp, weapClass, dist, me->InVehicle(), now);
+    re->ext.onAction(&ctx, extActionId);
 }
 
-bool UpdateActiveRide(CPed* me, bool controlsOk, bool greetPressed, bool defusePressed, uint32_t now) {
-    if (g_ride.phase == RidePhase::None) return false;
-
-    CPed* driver = GetPed(g_ride.driverHandle);
-    CVehicle* veh = GetVehicle(g_ride.vehHandle);
-    if (!driver || !IsPedValid(driver) || !driver->IsAlive() || !veh || !IsVehicleValid(veh) ||
-        veh->Health() <= 250.0f || veh->Driver() != driver) {
-        bool wasSeated = (g_ride.phase != RidePhase::Boarding);
-        ReleaseRideDriver(g_ride.vehHandle);
-        if (wasSeated) {
-            ShowFeedback("RIDE ENDED", 0xE8A848, now, 2200);
-        }
-        return false;
-    }
-
-    auto pushRideAction = [&](ActionKind kind, int vk, const char* label, bool enabled) {
-        HudAction a;
-        a.kind = kind;
-        a.vk = vk;
-        a.keyLabel = KeyLabel(vk);
-        a.label = label;
-        a.enabled = enabled;
-        a.danger = false;
-        a.justPressed = (now < g_flashUntilMs && g_flashKind == kind);
-        g_hud.actions.push_back(std::move(a));
-    };
-
-    CVector mePos = me->GetPosition();
-    CVector carPos = veh->GetPosition();
-
-    if (g_ride.phase == RidePhase::Boarding) {
-        if (me->InVehicle() && me->Vehicle() == veh) {
-            float wpX = 0.0f, wpY = 0.0f;
-            if (GetMapWaypoint(wpX, wpY)) {
-                float dist2D = RideDistance2D(carPos.x, carPos.y, wpX, wpY);
-                g_ride.destX = wpX;
-                g_ride.destY = wpY;
-                g_ride.hasDest = true;
-                if (!HasArrivedAtWaypoint(dist2D)) {
-                    g_ride.phase = RidePhase::Driving;
-                    g_ride.lastDriveCmdMs = now;
-                    IssueRideDriveCmd(veh, g_ride.vehHandle, wpX, wpY, carPos.z, g_ride.hurry);
-                    SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
-                    ShowSubtitle("CJ", "Take me to the spot I marked on the map.", 0x8ED498, now, 2200);
-                    QueueNpcReply(g_peds[g_ride.driverHandle], g_ride.driverPedType, g_cfg.speechGreet,
-                                  "You got it! Sit back and relax.", now, 1100, true);
-                    ShowFeedback("DRIVING TO WAYPOINT", 0x8ED498, now, 2400);
-                } else {
-                    g_ride.phase = RidePhase::Arrived;
-                    g_ride.lastHoldCmdMs = now;
-                    ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
-                    ShowFeedback("ALREADY AT WAYPOINT - MARK NEW SPOT", 0xE8C266, now, 2800);
-                }
-            } else {
-                g_ride.phase = RidePhase::WaitingForWaypoint;
-                g_ride.hasDest = false;
-                g_ride.lastHoldCmdMs = now;
-                ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
-                ShowFeedback("OPEN MAP (ESC) TO SET DESTINATION", 0xE8C266, now, 3200);
-            }
-        } else {
-            // Still walking over to enter passenger seat.
-            if (me->InVehicle() || (carPos - mePos).Length() > 22.0f || now - g_ride.startedMs > 14000) {
-                ReleaseRideDriver(g_ride.vehHandle);
-                ShowFeedback("RIDE CANCELLED", 0xD8D4C8, now, 1800);
-                return false;
-            }
-            if (now - g_ride.lastHoldCmdMs >= 400) {
-                g_ride.lastHoldCmdMs = now;
-                ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
-            }
-
-            g_hud.visible = true;
-            g_hud.armedMode = false;
-            g_hud.targetTitle = "RIDE";
-            g_hud.statusBadge = "BOARDING";
-            g_hud.statusColor = 0x8ED498;
-            g_hud.actions.clear();
-            pushRideAction(ActionKind::Defuse, g_cfg.defuseKey, "Cancel Ride", true);
-
-            if (controlsOk && defusePressed && now - g_lastActionMs >= 450) {
-                g_lastActionMs = now;
-                ScriptCmd(op::CLEAR_CHAR_TASKS).I(GetPedRef(me)).Run();
-                ReleaseRideDriver(g_ride.vehHandle);
-                ShowFeedback("RIDE CANCELLED", 0xD8D4C8, now, 1800);
-                return false;
-            }
-            return true;
-        }
-    }
-
-    // CJ must still be seated in the driver's vehicle for WaitingForWaypoint / Driving / Arrived.
-    if (!me->InVehicle() || me->Vehicle() != veh) {
-        ReleaseRideDriver(g_ride.vehHandle);
-        return false;
-    }
-
-    // Poll the pause-menu map waypoint so CJ can pick or change destination anytime via ESC -> Map.
-    float wpX = 0.0f, wpY = 0.0f;
-    bool hasWp = GetMapWaypoint(wpX, wpY);
-    if (hasWp) {
-        bool changed = !g_ride.hasDest || RideDistance2D(wpX, wpY, g_ride.destX, g_ride.destY) > 15.0f;
-        if (changed) {
-            float dist2D = RideDistance2D(carPos.x, carPos.y, wpX, wpY);
-            g_ride.destX = wpX;
-            g_ride.destY = wpY;
-            g_ride.hasDest = true;
-            if (!HasArrivedAtWaypoint(dist2D)) {
-                bool wasDriving = (g_ride.phase == RidePhase::Driving);
-                g_ride.phase = RidePhase::Driving;
-                g_ride.lastDriveCmdMs = now;
-                IssueRideDriveCmd(veh, g_ride.vehHandle, wpX, wpY, carPos.z, g_ride.hurry);
-                SaySafe(me, g_cfg.speechGreet, g_cfg.speechDefuse);
-                ShowSubtitle("CJ",
-                             wasDriving ? "Change of plans - head to the new spot on the map."
-                                        : "Take me to the spot I marked on the map.",
-                             0x8ED498, now, 2200);
-                QueueNpcReply(g_peds[g_ride.driverHandle], g_ride.driverPedType, g_cfg.speechGreet,
-                              "You got it! Heading there now.", now, 1100, true);
-                ShowFeedback(wasDriving ? "DESTINATION UPDATED" : "DRIVING TO WAYPOINT", 0x8ED498, now, 2400);
-            }
-        }
-    } else if (g_ride.phase == RidePhase::Driving) {
-        g_ride.phase = RidePhase::WaitingForWaypoint;
-        g_ride.hasDest = false;
-        g_ride.lastHoldCmdMs = now;
-        ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
-        ShowFeedback("WAYPOINT CLEARED - MARK NEW SPOT", 0xE8C266, now, 2400);
-    }
-
-    float distToDest = g_ride.hasDest ? RideDistance2D(carPos.x, carPos.y, g_ride.destX, g_ride.destY) : 0.0f;
-
-    if (g_ride.phase == RidePhase::Driving) {
-        if (HasArrivedAtWaypoint(distToDest)) {
-            g_ride.phase = RidePhase::Arrived;
-            g_ride.lastHoldCmdMs = now;
-            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
-            SaySafe(driver, g_cfg.speechDefuse, g_cfg.speechGreet);
-            const char* speaker =
-                (g_ride.driverPedType == PED_TYPE_CIVMALE || g_ride.driverPedType == PED_TYPE_CIVFEMALE)
-                    ? "Driver"
-                    : SpeakerNameForPedType(g_ride.driverPedType);
-            ShowSubtitle(speaker, "Here we are! Watch yourself out there.", 0xE8C266, now, 3000);
-            ShowFeedback("ARRIVED AT DESTINATION!", 0x7ED97E, now, 3200);
-        } else if (now - g_ride.lastDriveCmdMs >= 3000) {
-            g_ride.lastDriveCmdMs = now;
-            IssueRideDriveCmd(veh, g_ride.vehHandle, g_ride.destX, g_ride.destY, carPos.z, g_ride.hurry);
-        }
-    } else {
-        // Hold parked while waiting for map destination or after arrival.
-        if (now - g_ride.lastHoldCmdMs >= 500) {
-            g_ride.lastHoldCmdMs = now;
-            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
-        }
-    }
-
-    // Build Ride HUD panel (keeps robKey 'R' unbound so car radio still works).
+void ApplyHudOverride(const api::HudOverride& ov) {
     g_hud.visible = true;
-    g_hud.armedMode = false;
-    g_hud.targetTitle = "RIDE";
+    g_hud.armedMode = ov.armedMode != 0;
+    g_hud.targetTitle = ov.targetTitle;
+    g_hud.statusBadge = ov.statusBadge;
+    g_hud.statusColor = ov.statusColor;
     g_hud.actions.clear();
 
-    auto pushRideHint = [&](const char* keyText, const char* label) {
-        HudAction a;
-        a.kind = ActionKind::Talk;
-        a.vk = 0;
-        a.keyLabel = keyText;
-        a.label = label;
-        a.enabled = true;
-        a.danger = false;
-        a.justPressed = false;
-        g_hud.actions.push_back(std::move(a));
-    };
-
-    if (g_ride.phase == RidePhase::Driving) {
-        char badge[32];
-        std::snprintf(badge, sizeof(badge), "%s %dm", g_ride.hurry ? "HURRY" : "EN ROUTE",
-                      static_cast<int>(distToDest + 0.5f));
-        g_hud.statusBadge = badge;
-        g_hud.statusColor = g_ride.hurry ? 0xE8C266 : 0x8ED498;
-        pushRideAction(ActionKind::Greet, g_cfg.greetKey, g_ride.hurry ? "Slow Down" : "Hurry Up!", true);
-        pushRideHint("ESC", "Change Map Marker");
-        pushRideAction(ActionKind::Defuse, g_cfg.defuseKey, "Stop & Get Out", true);
-    } else if (g_ride.phase == RidePhase::Arrived) {
-        g_hud.statusBadge = "ARRIVED";
-        g_hud.statusColor = 0x7ED97E;
-        pushRideHint("ESC", "Mark New Destination");
-        pushRideAction(ActionKind::Defuse, g_cfg.defuseKey, "Get Out", true);
-    } else {
-        g_hud.statusBadge = "SET DESTINATION";
-        g_hud.statusColor = 0xE8C266;
-        pushRideHint("ESC", "Mark Spot on Map");
-        pushRideAction(ActionKind::Defuse, g_cfg.defuseKey, "Get Out", true);
+    uint32_t count = std::min(ov.actionCount, api::kMaxHudActions);
+    g_hud.actions.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const api::HudActionDesc& src = ov.actions[i];
+        HudAction dst;
+        dst.kind = ActionKind::Extension;
+        dst.vk = src.vk;
+        dst.keyLabel = src.keyLabel;
+        dst.label = src.label;
+        dst.enabled = src.enabled != 0;
+        dst.danger = src.danger != 0;
+        dst.justPressed = src.justPressed != 0;
+        g_hud.actions.push_back(std::move(dst));
     }
+}
 
-    if (controlsOk && now - g_lastActionMs >= 550) {
-        if (greetPressed && g_ride.phase == RidePhase::Driving) {
-            g_lastActionMs = now;
-            g_flashKind = ActionKind::Greet;
-            g_flashUntilMs = now + 200;
-            g_ride.hurry = !g_ride.hurry;
-            g_ride.lastDriveCmdMs = now;
-            IssueRideDriveCmd(veh, g_ride.vehHandle, g_ride.destX, g_ride.destY, carPos.z, g_ride.hurry);
-            SaySafe(me, g_ride.hurry ? g_cfg.speechAntagonize : g_cfg.speechDefuse, g_cfg.speechGreet);
-            ShowSubtitle("CJ", g_ride.hurry ? "Step on it! I'm in a hurry!" : "Easy now, slow it down a bit.",
-                         0x8ED498, now, 2200);
-            QueueNpcReply(g_peds[g_ride.driverHandle], g_ride.driverPedType, g_cfg.speechGreet,
-                          g_ride.hurry ? "Hold on tight, I'm punching it!" : "Alright, taking it nice and easy.",
-                          now, 1000, true);
-            ShowFeedback(g_ride.hurry ? "DRIVER HURRYING!" : "NORMAL CRUISE SPEED", 0xE8C266, now, 2000);
-        } else if (defusePressed) {
-            g_lastActionMs = now;
-            g_flashKind = ActionKind::Defuse;
-            g_flashUntilMs = now + 200;
-            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(0.0f).Run();
-            ScriptCmd(op::TASK_LEAVE_CAR).I(GetPedRef(me)).I(g_ride.vehHandle).Run();
-            SaySafe(me, g_cfg.speechDefuse, g_cfg.speechGreet);
-            ShowSubtitle("CJ", "Appreciate the lift! Catch you later.", 0x8ED498, now, 2200);
-            QueueNpcReply(g_peds[g_ride.driverHandle], g_ride.driverPedType, g_cfg.speechDefuse,
-                          "Anytime! Take it easy.", now, 1000, true);
-            ShowFeedback("THANKS FOR THE RIDE", 0x8ED498, now, 2200);
+bool UpdateExtensions(CPed* me, bool controlsOk, bool focused, bool robPressed, bool greetPressed, bool antagPressed,
+                      bool defusePressed, uint32_t now) {
+    if (g_extensions.empty()) return false;
+    api::FrameInput input{};
+    input.playerPed = me;
+    input.playerHandle = GetPedRef(me);
+    input.nowMs = now;
+    input.controlsOk = controlsOk ? 1 : 0;
+    input.focused = focused ? 1 : 0;
+    input.robPressed = robPressed ? 1 : 0;
+    input.greetPressed = greetPressed ? 1 : 0;
+    input.antagonizePressed = antagPressed ? 1 : 0;
+    input.defusePressed = defusePressed ? 1 : 0;
+    input.robKey = g_cfg.robKey;
+    input.greetKey = g_cfg.greetKey;
+    input.antagonizeKey = g_cfg.antagonizeKey;
+    input.defuseKey = g_cfg.defuseKey;
+
+    bool claimedHud = false;
+    for (size_t i = 0; i < g_extensions.size(); ++i) {
+        auto onTick = g_extensions[i].ext.onTick;
+        if (!onTick) continue;
+        api::HudOverride ov{};
+        uint8_t active = onTick(&input, &ov);
+        if (!claimedHud && active != 0 && ov.active != 0) {
+            ApplyHudOverride(ov);
+            claimedHud = true;
         }
     }
-
-    return true;
+    return claimedHud;
 }
+
+uint32_t __cdecl HostRegisterExtension(const api::Extension* ext) {
+    if (!ext || ext->size != sizeof(api::Extension) || ext->version != api::kVersion) return 0;
+    std::string id = ext->id ? ext->id : "";
+    if (!id.empty()) {
+        for (RegisteredExtension& existing : g_extensions) {
+            if (existing.id == id) {
+                existing.ext = *ext;
+                return existing.token;
+            }
+        }
+    }
+    RegisteredExtension entry;
+    entry.token = g_nextExtToken++;
+    if (g_nextExtToken == 0) g_nextExtToken = 1;
+    entry.id = std::move(id);
+    entry.ext = *ext;
+    g_extensions.push_back(std::move(entry));
+    return g_extensions.back().token;
+}
+
+void __cdecl HostUnregisterExtension(uint32_t token) {
+    if (token == 0) return;
+    g_extensions.erase(std::remove_if(g_extensions.begin(), g_extensions.end(),
+                                      [token](const RegisteredExtension& re) { return re.token == token; }),
+                       g_extensions.end());
+}
+
+void __cdecl HostShowFeedback(const char* text, uint32_t colorRgb, uint32_t nowMs, uint32_t durationMs) {
+    if (!text) return;
+    ShowFeedback(text, colorRgb, nowMs, durationMs);
+}
+
+void __cdecl HostShowSubtitle(const char* speaker, const char* line, uint32_t speakerRgb, uint32_t nowMs,
+                              uint32_t durationMs) {
+    if (!line) return;
+    ShowSubtitle(speaker ? speaker : "", line, speakerRgb, nowMs, durationMs);
+}
+
+void __cdecl HostQueueNpcReply(int32_t pedHandle, int32_t pedType, uint16_t speechCtx, const char* line,
+                               uint32_t nowMs, uint32_t delayMs, uint8_t targetInVehicle) {
+    if (pedHandle < 0) return;
+    QueueNpcReply(g_peds[pedHandle], pedType, speechCtx, line, nowMs, delayMs, targetInVehicle != 0);
+}
+
+void __cdecl HostSaySafe(void* ped, uint16_t primaryCtx, uint16_t fallbackCtx) {
+    SaySafe(static_cast<CPed*>(ped), primaryCtx, fallbackCtx);
+}
+
+void __cdecl HostSetPedDisposition(int32_t pedHandle, uint8_t disposition) {
+    if (pedHandle < 0 || disposition > static_cast<uint8_t>(PedDisposition::Fleeing)) return;
+    g_peds[pedHandle].state = static_cast<PedDisposition>(disposition);
+}
+
+const char* __cdecl HostSpeakerNameForPedType(int32_t pedType) { return SpeakerNameForPedType(pedType); }
+
+void __cdecl HostFormatKeyLabel(int32_t vk, char* outBuf, uint32_t bufSize) {
+    if (!outBuf || bufSize == 0) return;
+    std::string lbl = KeyLabel(static_cast<int>(vk));
+    std::snprintf(outBuf, bufSize, "%s", lbl.c_str());
+}
+
+void __cdecl HostExcludeAmbientPed(int32_t pedHandle) {
+    if (pedHandle < 0) return;
+    EnsureCoopInterop();
+    if (g_ambient) g_ambient->exclude(pedHandle);
+}
+
+void __cdecl HostGetSpeechIds(api::SpeechIds* outSpeech) {
+    if (!outSpeech) return;
+    outSpeech->greet = g_cfg.speechGreet;
+    outSpeech->antagonize = g_cfg.speechAntagonize;
+    outSpeech->rob = g_cfg.speechRob;
+    outSpeech->robAlt = g_cfg.speechRobAlt;
+    outSpeech->robbed = g_cfg.speechRobbed;
+    outSpeech->panic = g_cfg.speechPanic;
+    outSpeech->defuse = g_cfg.speechDefuse;
+}
+
+void __cdecl HostGetKeys(api::HostKeys* outKeys) {
+    if (!outKeys) return;
+    outKeys->robKey = g_cfg.robKey;
+    outKeys->greetKey = g_cfg.greetKey;
+    outKeys->antagonizeKey = g_cfg.antagonizeKey;
+    outKeys->defuseKey = g_cfg.defuseKey;
+}
+
+api::HostApi g_hostApi = {
+    sizeof(api::HostApi),
+    api::kVersion,
+    0,
+    &HostRegisterExtension,
+    &HostUnregisterExtension,
+    &HostShowFeedback,
+    &HostShowSubtitle,
+    &HostQueueNpcReply,
+    &HostSaySafe,
+    &HostSetPedDisposition,
+    &HostSpeakerNameForPedType,
+    &HostFormatKeyLabel,
+    &HostExcludeAmbientPed,
+    &HostGetSpeechIds,
+    &HostGetKeys,
+};
 
 void UpdateTrackedPeds(CPed* me, int currentTargetHandle, int weapClass, uint32_t now) {
     int meHandle = GetPedRef(me);
@@ -1858,7 +1750,8 @@ void ScanActiveFighters(CPed* me, uint32_t now) {
     }
 }
 
-void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dist, bool inVehicle, uint32_t now) {
+void BuildHudForTarget(CPed* me, CPed* ped, int handle, const TrackedPed& tp, int weapClass, float dist,
+                       bool inVehicle, uint32_t now) {
     int32_t pt = ped->PedType();
     PedProfile prof = ProfileForPedType(pt);
     bool nonGang = !IsGangPedType(pt);
@@ -1968,14 +1861,37 @@ void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dis
                        TalkOptionLabel(pt, tp.state, tp.specialTalkDone, targetInVehicle), true, false);
         }
         pushAction(ActionKind::Antagonize, g_cfg.antagonizeKey, "Antagonize", true, false);
-        CVehicle* targetVeh = targetInVehicle ? ped->Vehicle() : nullptr;
-        int pedOwn = GetCoopOwnership(ped);
-        bool localDriver = (pedOwn == 0 || pedOwn == 1);
-        bool hasFreeSeat = localDriver && targetVeh && IsVehicleValid(targetVeh) && targetVeh->IsRoadRideable() &&
-                           targetVeh->DoorLock() != 2 && targetVeh->FindFreePassengerSeat() >= 0;
-        if (CanOfferRide(inVehicle, targetInVehicle, hasFreeSeat, tp.state)) {
-            pushAction(ActionKind::AskRide, g_cfg.defuseKey, "Ask for Ride", true, false);
-        } else if (!inVehicle && nonGang) {
+
+        // Query registered sub-mod extensions (e.g. AskForRide) for contextual actions on this target.
+        bool defuseSlotReplaced = false;
+        if (!g_extensions.empty()) {
+            api::TargetContext ctx = BuildTargetContext(me, ped, handle, tp, weapClass, dist, inVehicle, now);
+            for (const RegisteredExtension& re : g_extensions) {
+                if (!re.ext.queryAction) continue;
+                api::ActionOffer offer{};
+                if (re.ext.queryAction(&ctx, &offer) == 0 || offer.label[0] == '\0') continue;
+                int vk = ResolveExtensionOfferVk(g_cfg, offer.keySlot, offer.customVk);
+                if (vk <= 0) continue;
+                if (offer.replacesHostSlot != 0 && vk == g_cfg.defuseKey) {
+                    defuseSlotReplaced = true;
+                }
+                HudAction a;
+                a.kind = ActionKind::Extension;
+                a.vk = vk;
+                a.keyLabel = KeyLabel(vk);
+                a.label = offer.label;
+                a.enabled = offer.enabled != 0;
+                a.danger = offer.danger != 0;
+                a.justPressed = (now < g_flashUntilMs && g_flashKind == ActionKind::Extension &&
+                                 g_flashExtToken == re.token && g_flashExtActionId == offer.actionId);
+                a.extToken = re.token;
+                a.extActionId = offer.actionId;
+                a.extRequireOwnership = offer.requireOwnership != 0;
+                g_hud.actions.push_back(std::move(a));
+            }
+        }
+
+        if (!defuseSlotReplaced && !inVehicle && nonGang) {
             const char* idleDefuse = targetInVehicle ? "Wave On" : "Move Along";
             pushAction(ActionKind::Defuse, g_cfg.defuseKey,
                        tp.state == PedDisposition::Friendly ? "Farewell" : idleDefuse, true, false);
@@ -1985,8 +1901,46 @@ void BuildHudForTarget(CPed* ped, const TrackedPed& tp, int weapClass, float dis
 
 }  // namespace
 
+const api::HostApi* GetHostApi(uint32_t size, uint32_t version) {
+    if (size != sizeof(api::HostApi) || version != api::kVersion) return nullptr;
+    return &g_hostApi;
+}
+
+void SetProbeInput(const api::ProbeInput* in) {
+    if (!in || in->size != sizeof(api::ProbeInput)) {
+        g_probe = ProbeBridge{};
+        return;
+    }
+    g_probe.active = true;
+    g_probe.updatedTick = GetTickCount();
+    g_probe.input = *in;
+}
+
+int GetProbeState(api::ProbeState* out) {
+    if (!out || out->size != sizeof(api::ProbeState)) return 0;
+    std::memset(out, 0, sizeof(api::ProbeState));
+    out->size = sizeof(api::ProbeState);
+    out->tickCount = g_tickCount;
+    out->extensionCount = static_cast<uint32_t>(g_extensions.size());
+    out->currentTargetHandle = g_lastTargetHandle;
+    out->hudVisible = g_hud.visible ? 1u : 0u;
+    out->extOwnsHud = g_lastExtOwnsHud ? 1u : 0u;
+    out->armedMode = g_hud.armedMode ? 1u : 0u;
+    uint32_t n = static_cast<uint32_t>(std::min<size_t>(g_hud.actions.size(), api::kMaxHudActions));
+    out->actionCount = static_cast<uint8_t>(n);
+    std::snprintf(out->targetTitle, sizeof(out->targetTitle), "%s", g_hud.targetTitle.c_str());
+    std::snprintf(out->statusBadge, sizeof(out->statusBadge), "%s", g_hud.statusBadge.c_str());
+    std::snprintf(out->feedbackText, sizeof(out->feedbackText), "%s", g_feedbackText.c_str());
+    for (uint32_t i = 0; i < n; ++i) {
+        std::snprintf(out->actionLabels[i], sizeof(out->actionLabels[i]), "%s", g_hud.actions[i].label.c_str());
+    }
+    return 1;
+}
+
 void InitInteraction(const Config& cfg) {
     g_cfg = cfg;
+    ++g_hostGeneration;
+    g_hostApi.generation = g_hostGeneration;
     ResetAll();
 }
 
@@ -1999,8 +1953,10 @@ void ReloadInteractionConfig(const Config& cfg) {
 }
 
 void ShutdownInteraction() {
-    if (g_ride.phase != RidePhase::None) {
-        ReleaseRideDriver(g_ride.vehHandle);
+    auto exts = g_extensions;
+    g_extensions.clear();
+    for (const RegisteredExtension& re : exts) {
+        if (re.ext.onHostShutdown) re.ext.onHostShutdown();
     }
     ResetAll();
 }
@@ -2035,7 +1991,11 @@ void TickInteraction() {
     g_lastTimeMs = now;
 
     // Sample key states every tick so pre-aim holds never false-fire.
-    bool focused = IsWindowFocused();
+    ++g_tickCount;
+    bool probeActive = g_probe.active && (GetTickCount() - g_probe.updatedTick) <= 250;
+    if (!probeActive) g_probe.active = false;
+
+    bool focused = IsWindowFocused() || (probeActive && g_probe.input.forceFocused != 0);
     bool robDown = focused && ((GetAsyncKeyState(g_cfg.robKey) & 0x8000) != 0);
     bool greetDown = focused && ((GetAsyncKeyState(g_cfg.greetKey) & 0x8000) != 0);
     bool antagDown = focused && ((GetAsyncKeyState(g_cfg.antagonizeKey) & 0x8000) != 0);
@@ -2046,10 +2006,37 @@ void TickInteraction() {
     bool antagPressed = antagDown && !g_prevAntagDown;
     bool defusePressed = defuseDown && !g_prevDefuseDown;
 
+    if (probeActive) {
+        if (g_probe.input.robPulse) {
+            robPressed = true;
+            g_probe.input.robPulse = 0;
+        }
+        if (g_probe.input.greetPulse) {
+            greetPressed = true;
+            g_probe.input.greetPulse = 0;
+        }
+        if (g_probe.input.antagonizePulse) {
+            antagPressed = true;
+            g_probe.input.antagonizePulse = 0;
+        }
+        if (g_probe.input.defusePulse) {
+            defusePressed = true;
+            g_probe.input.defusePulse = 0;
+        }
+    }
+
     g_prevRobDown = robDown;
     g_prevGreetDown = greetDown;
     g_prevAntagDown = antagDown;
     g_prevDefuseDown = defuseDown;
+
+    // Refresh previously seen custom extension VKs every tick so releases outside aiming are never missed.
+    std::vector<int> pressedCustomVks;
+    for (auto& [vk, prevDown] : g_prevExtKeyDown) {
+        bool down = focused && ((GetAsyncKeyState(vk) & 0x8000) != 0);
+        if (down && !prevDown) pressedCustomVks.push_back(vk);
+        prevDown = down;
+    }
 
     CPad* pad = GetPad(0);
     bool controlsOk = focused && pad && pad->DisablePlayerControls == 0;
@@ -2059,10 +2046,19 @@ void TickInteraction() {
     int targetHandle = -1;
     bool inVehicle = me->InVehicle();
 
-    if (controlsOk && g_ride.phase == RidePhase::None) {
-        if (!inVehicle && IsPlayerAiming(me, pad)) {
+    // Active sub-mod extension (e.g. passenger ride) may claim the HUD and suppress aim-targeting.
+    bool extOwnsHud = UpdateExtensions(me, controlsOk, focused, robPressed, greetPressed, antagPressed, defusePressed, now);
+    g_lastExtOwnsHud = extOwnsHud;
+
+    if (controlsOk && !extOwnsHud) {
+        if (!inVehicle && (IsPlayerAiming(me, pad) || (probeActive && g_probe.input.forceAiming != 0))) {
             float maxRange = (weapClass >= 2) ? g_cfg.armedRange : std::max(g_cfg.talkRange, g_cfg.meleeRange);
-            target = FindAimedPed(me, maxRange, now);
+            if (probeActive && g_probe.input.forceTargetHandle >= 0) {
+                CPed* forced = GetPed(g_probe.input.forceTargetHandle);
+                if (forced && IsInteractablePed(me, forced, maxRange)) target = forced;
+            } else {
+                target = FindAimedPed(me, maxRange, now);
+            }
         } else if (inVehicle && g_cfg.inCarTalkRange > 0.0f) {
             CVehicle* veh = me->Vehicle();
             float speedMps = veh ? (veh->MoveSpeed().Length() * 50.0f) : 0.0f;
@@ -2078,12 +2074,10 @@ void TickInteraction() {
             }
         }
     }
+    g_lastTargetHandle = targetHandle;
 
     ScanActiveFighters(me, now);
     UpdateTrackedPeds(me, targetHandle, weapClass, now);
-
-    // Active passenger ride owns the HUD and Y/X controls while boarding or riding with an NPC driver.
-    bool rideActive = UpdateActiveRide(me, controlsOk, greetPressed, defusePressed, now);
 
     // Execute a deferred action once a co-op mirror finishes transferring ownership to this client.
     if (g_pendingAction.active) {
@@ -2112,8 +2106,9 @@ void TickInteraction() {
                     case ActionKind::Antagonize:
                         DoAntagonizeAction(me, pendingPed, g_pendingAction.handle, tp, now);
                         break;
-                    case ActionKind::AskRide:
-                        DoAskRideAction(me, pendingPed, g_pendingAction.handle, tp, now);
+                    case ActionKind::Extension:
+                        InvokeExtensionAction(g_pendingAction.extToken, g_pendingAction.extActionId, me, pendingPed,
+                                              g_pendingAction.handle, tp, g_pendingAction.weapClass, now);
                         break;
                 }
                 g_pendingAction.active = false;
@@ -2123,37 +2118,58 @@ void TickInteraction() {
         }
     }
 
-    if (rideActive) {
+    if (extOwnsHud) {
         g_hud.alpha = std::min(1.0f, g_hud.alpha + dtSec * 8.5f);
     } else if (target && targetHandle >= 0) {
         // Looking at the same passer-by (including automatic in-car targeting) must not
         // bounce it between clients. Only triggerOrDefer requests it on an action.
         TrackedPed& tp = g_peds[targetHandle];
         float dist = (target->GetPosition() - me->GetPosition()).Length();
-        BuildHudForTarget(target, tp, weapClass, dist, inVehicle, now);
+        BuildHudForTarget(me, target, targetHandle, tp, weapClass, dist, inVehicle, now);
+
+        // Register any newly offered custom VKs without firing on frame 1 so pre-held keys never false-fire.
+        auto isHostVk = [&](int vk) {
+            return vk == g_cfg.robKey || vk == g_cfg.greetKey || vk == g_cfg.antagonizeKey || vk == g_cfg.defuseKey;
+        };
+        int pressedCustomVk = 0;
+        for (const HudAction& a : g_hud.actions) {
+            if (a.vk <= 0 || isHostVk(a.vk)) continue;
+            auto it = g_prevExtKeyDown.find(a.vk);
+            if (it == g_prevExtKeyDown.end()) {
+                bool down = focused && ((GetAsyncKeyState(a.vk) & 0x8000) != 0);
+                g_prevExtKeyDown[a.vk] = down;
+            } else if (pressedCustomVk == 0 &&
+                       std::find(pressedCustomVks.begin(), pressedCustomVks.end(), a.vk) != pressedCustomVks.end()) {
+                pressedCustomVk = a.vk;
+            }
+        }
 
         // Process key press for any enabled action currently listed on the HUD.
         if (controlsOk && now - g_lastActionMs >= 550) {
-            auto findActionForVk = [&](int vk, ActionKind& outKind) -> bool {
+            auto findActionForVk = [&](int vk, HudAction& outAction) -> bool {
                 for (const HudAction& a : g_hud.actions) {
                     if (a.enabled && a.vk == vk) {
-                        outKind = a.kind;
+                        outAction = a;
                         return true;
                     }
                 }
                 return false;
             };
 
-            auto triggerOrDefer = [&](ActionKind k) {
+            auto triggerOrDefer = [&](const HudAction& chosen) {
                 g_lastActionMs = now;
-                g_flashKind = k;
+                g_flashKind = chosen.kind;
+                g_flashExtToken = chosen.extToken;
+                g_flashExtActionId = chosen.extActionId;
                 g_flashUntilMs = now + 200;
-                if (GetCoopOwnership(target) == 2) {
+                bool needsOwn = (chosen.kind != ActionKind::Extension) || chosen.extRequireOwnership;
+                if (needsOwn && GetCoopOwnership(target) == 2) {
                     RequestCoopOwnership(target);
-                    g_pendingAction = {true, targetHandle, k, weapClass, now + 1500};
+                    g_pendingAction = {true, targetHandle, chosen.kind, weapClass, chosen.extToken, chosen.extActionId,
+                                       now + 1500};
                     return;
                 }
-                switch (k) {
+                switch (chosen.kind) {
                     case ActionKind::Rob:
                         DoRobAction(me, target, targetHandle, tp, now, weapClass);
                         break;
@@ -2169,16 +2185,17 @@ void TickInteraction() {
                     case ActionKind::Antagonize:
                         DoAntagonizeAction(me, target, targetHandle, tp, now);
                         break;
-                    case ActionKind::AskRide:
-                        DoAskRideAction(me, target, targetHandle, tp, now);
+                    case ActionKind::Extension:
+                        InvokeExtensionAction(chosen.extToken, chosen.extActionId, me, target, targetHandle, tp,
+                                              weapClass, now);
                         break;
                 }
-                if (g_ride.phase == RidePhase::None) {
-                    BuildHudForTarget(target, tp, weapClass, dist, inVehicle, now);
+                if (chosen.kind != ActionKind::Extension) {
+                    BuildHudForTarget(me, target, targetHandle, tp, weapClass, dist, inVehicle, now);
                 }
             };
 
-            ActionKind chosen = ActionKind::Greet;
+            HudAction chosen;
             if (robPressed && findActionForVk(g_cfg.robKey, chosen)) {
                 triggerOrDefer(chosen);
             } else if (defusePressed && findActionForVk(g_cfg.defuseKey, chosen)) {
@@ -2186,6 +2203,8 @@ void TickInteraction() {
             } else if (greetPressed && findActionForVk(g_cfg.greetKey, chosen)) {
                 triggerOrDefer(chosen);
             } else if (antagPressed && findActionForVk(g_cfg.antagonizeKey, chosen)) {
+                triggerOrDefer(chosen);
+            } else if (pressedCustomVk != 0 && findActionForVk(pressedCustomVk, chosen)) {
                 triggerOrDefer(chosen);
             }
         }
@@ -2200,7 +2219,6 @@ void TickInteraction() {
     if (g_ambient) {
         for (auto& [handle, tp] : g_peds)
             if (tp.decisionOverridden || tp.handsUp) g_ambient->exclude(handle);
-        if (g_ride.phase != RidePhase::None) g_ambient->exclude(g_ride.driverHandle);
     }
 
     // Update feedback toast fade.

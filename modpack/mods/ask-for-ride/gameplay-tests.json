@@ -1,0 +1,7 @@
+{
+  "live": {
+    "trigger": "live PedRobbery driver ask + GPS waypoint + physics driving",
+    "verifier": "ask_for_ride"
+  },
+  "native": {"sources": ["config.cpp", "driver_ai.cpp", "traffic_plan.cpp", "ride.cpp"]}
+}

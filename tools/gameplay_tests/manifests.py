@@ -49,6 +49,7 @@ class Live:
     verifier: str
     outputs: tuple[str, ...]
     hot_reload: bool
+    deps: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ def filenames(values, pattern):
     return tuple(values)
 
 
-def live_suite(data, build, replay=None):
+def live_suite(data, build, replay=None, deps=()):
     fields(data, ("trigger", "verifier"), ("outputs",))
     if not isinstance(data["trigger"], str) or not data["trigger"].strip():
         raise ValueError("expected a descriptive live trigger")
@@ -88,7 +89,7 @@ def live_suite(data, build, replay=None):
     if any(name.lower() == "timeline.jsonl" for name in outputs):
         raise ValueError("timeline.jsonl is already collected")
     return Live(data["trigger"], build["target"], Path(build["out"]).stem, data["verifier"],
-                outputs, build["hotReload"])
+                outputs, build["hotReload"], tuple(deps))
 
 
 def native_suite(data, directory, entry, replay=None, *, common=None):
@@ -162,7 +163,13 @@ def discover(root=mod_registry.ROOT):
                     raise ValueError("missing adapter or duplicate replay extension")
                 suffixes.add(replay.suffix)
             if "live" in data:
-                live[mod_id] = live_suite(data["live"], mod["build"], replay)
+                deps = []
+                for dep_id in mod.get("dependsOn", []):
+                    dep = mods.get(dep_id)
+                    dep_build = dep.get("build") if dep else None
+                    if dep_build and dep_build.get("kind") == "dll" and str(dep_build.get("out", "")).endswith(".asi"):
+                        deps.append((dep_build["target"], Path(dep_build["out"]).stem))
+                live[mod_id] = live_suite(data["live"], mod["build"], replay, deps=deps)
             if "native" in data:
                 register(mod["build"]["target"], data["native"], directory, replay)
         except ValueError as exc:

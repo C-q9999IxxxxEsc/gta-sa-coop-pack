@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "config.h"
+#include "ped_robbery_api.h"
 
 namespace pedrob {
 
@@ -25,7 +26,7 @@ enum class ActionKind : uint8_t {
     Greet,
     Antagonize,
     Defuse,
-    AskRide,
+    Extension,
 };
 
 struct HudAction {
@@ -36,6 +37,9 @@ struct HudAction {
     bool enabled = true;
     bool danger = false;
     bool justPressed = false;
+    uint32_t extToken = 0;
+    uint32_t extActionId = 0;
+    bool extRequireOwnership = true;
 };
 
 struct HudModel {
@@ -97,15 +101,18 @@ bool CanTalkFromVehicle(float speedMetersPerSec, float maxSpeedMps);
 // Pure helper: returns true if a seated ped is a driver moving slowly enough to talk to.
 bool CanTalkToDriver(bool targetInVehicle, bool isDriver, float targetVehSpeedMps, float maxSpeedMps);
 
-// Pure helper: returns true if CJ can ask this driver for a ride.
-bool CanOfferRide(bool playerInVehicle, bool targetInVehicle, bool hasFreeSeat, PedDisposition state);
-
-// Pure helper: 2D distance (meters) between car and map waypoint, and arrival threshold check.
-float RideDistance2D(float ax, float ay, float bx, float by);
-bool HasArrivedAtWaypoint(float dist2D, float thresholdMeters = 18.0f);
+// Pure helper: resolves an extension ActionOffer KeySlot to a Win32 VK code.
+int ResolveExtensionOfferVk(const Config& cfg, uint8_t keySlot, int32_t customVk);
 
 // Pure helper: scores a nearby ped/driver for in-car talking (lower is better; <0 means out of range).
 float ScoreInCarCandidate(float playerToPedDist, float maxRange, float forwardDot);
+
+// Returns the versioned C ABI host table for PedRobbery sub-mods (or nullptr on size/version mismatch).
+const api::HostApi* GetHostApi(uint32_t size, uint32_t version);
+
+// Optional live gameplay-test probe helpers (inert during normal play).
+void SetProbeInput(const api::ProbeInput* in);
+int GetProbeState(api::ProbeState* out);
 
 // Initializes the interaction subsystem with the loaded configuration.
 void InitInteraction(const Config& cfg);

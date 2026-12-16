@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "ask-for-ride",
+  "name": "Ask for Ride",
+  "description": "Sub-mod for Pedestrian Robbery: ask stopped NPC drivers for a ride to your map waypoint, control pace or pull over, and exit anytime.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": true,
+  "dependsOn": ["ped-robbery"],
+  "release": true,
+  "build": {
+    "target": "ask_for_ride",
+    "kind": "dll",
+    "out": "AskForRide.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:modpack/hot-reload", "repo:modpack/mods/ped-robbery", "repo:src/client", "repo:src/client/shared/api"],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32"],
+    "hotReload": true
+  },
+  "install": [
+    {
+      "from": "build:AskForRide.asi",
+      "to": "scripts/AskForRide.asi"
+    }
+  ],
+  "configs": [
+    {
+      "from": "AskForRide.ini",
+      "to": "scripts/AskForRide.ini",
+      "preserveExisting": true
+    }
+  ]
+}

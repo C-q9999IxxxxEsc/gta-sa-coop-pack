@@ -5,6 +5,7 @@
 
 #include "entities/vehicle/StateAge.h"
 #include "entities/vehicle/VehicleState.h"
+#include "shared/api/VehicleDriveApi.h"
 #include "shared/game/Game.h"
 #include "shared/lib/core/Core.h"
 
@@ -171,5 +172,7 @@ private:
 // Vehicles that are synchronised at all (trains are left to each game). An RC toy is its player's game's car with
 // nobody in it: that player stays on foot in it (CPed::bInVehicle), and the other game sees the toy fly or drive.
 bool IsSyncableVehicle(game::CVehicle* v);
+int SetDriveControlOverride(int32_t vehHandle, const drive::ControlOverride* ctrl);
+void ClearDriveControlOverride(int32_t vehHandle);
 
 }  // namespace coop

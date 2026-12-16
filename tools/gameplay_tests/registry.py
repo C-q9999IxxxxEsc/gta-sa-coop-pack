@@ -18,6 +18,7 @@ class Suite:
     outputs: tuple[str, ...] = ()
     hot_reload: bool = False
     verify_pair: Callable | None = None
+    deps: tuple[tuple[str, str], ...] = ()
 
 
 def load_suite(spec):
@@ -32,7 +33,7 @@ def load_suite(spec):
     if paired is not None and not callable(paired):
         raise ValueError(f"{spec.verifier}.verify_pair is not callable")
     return Suite(spec.trigger, spec.target, spec.plugin, verify, spec.outputs, spec.hot_reload,
-                 paired)
+                 paired, spec.deps)
 
 
 def discover(root=Path(__file__).parent / "probe/cases", *, catalog=None):

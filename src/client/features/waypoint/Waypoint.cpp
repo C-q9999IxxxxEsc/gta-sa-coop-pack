@@ -221,6 +221,7 @@ public:
             in.inCutscene = Ref<uint8_t>(0xB5F851) != 0;
             in.inInterior = (me && me->AreaCode() != 0) || Ref<int32_t>(0xB72914) != 0;
             in.nowMs = NowMs();
+            in.otherLevel = car && localOn && gps::WaypointOnOtherLevel(playerPos, wpPos);
             if (gps::logic::StepWaypointArrival(g_arrival, in)) {
                 int& target = Ref<int32_t>(kTargetBlip);
                 if (target) {

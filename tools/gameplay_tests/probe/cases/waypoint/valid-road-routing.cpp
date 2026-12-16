@@ -97,7 +97,7 @@ RouteAudit AuditLiveRoute(const std::vector<uint32_t>& addrs, game::CVector2D ta
         lastPos = {game::Field<int16_t>(n, 0x08) / 8.0f, game::Field<int16_t>(n, 0x0A) / 8.0f};
         if (flags & node_flags::kWaterNode) ++a.waterNodes;
         if (IsParkingNode(flags)) ++a.parkingNodes;
-        if (flags & (node_flags::kDisabled | node_flags::kRoadBlock)) ++a.disabledNodes;
+        if (flags & node_flags::kRoadBlock) ++a.disabledNodes;
         if (!IsValidRoadNode(area, flags) || flood != a.startFlood) ++a.invalidNodes;
 
         if (i + 1 < addrs.size()) {

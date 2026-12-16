@@ -1,3 +1,7 @@
 {
+  "live": {
+    "trigger": "synthetic aim and interaction key pulses",
+    "verifier": "ped_robbery"
+  },
   "native": {"sources": ["config.cpp", "interaction.cpp", "hud.cpp"]}
 }

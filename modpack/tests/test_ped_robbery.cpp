@@ -147,20 +147,60 @@ int main() {
     assert(CanTalkToDriver(true, false, 0.0f, 5.5f) == false);  // passenger, not driver
     assert(CanTalkToDriver(false, true, 0.0f, 5.5f) == false);  // not in vehicle
 
-    // 8. Ask-for-ride eligibility and waypoint distance/arrival checks.
-    assert(CanOfferRide(false, true, true, PedDisposition::Idle) == true);
-    assert(CanOfferRide(false, true, true, PedDisposition::Friendly) == true);
-    assert(CanOfferRide(false, true, true, PedDisposition::Agitated) == false);
-    assert(CanOfferRide(false, true, true, PedDisposition::Hostile) == false);
-    assert(CanOfferRide(true, true, true, PedDisposition::Idle) == false);   // player already in car
-    assert(CanOfferRide(false, false, true, PedDisposition::Idle) == false); // target on foot
-    assert(CanOfferRide(false, true, false, PedDisposition::Idle) == false); // no free seat
+    // 8. PedRobbery extension API (KeySlot resolution, registration, reset & shutdown callbacks).
+    assert(ResolveExtensionOfferVk(cfg, api::KeySlotRob, 0) == cfg.robKey);
+    assert(ResolveExtensionOfferVk(cfg, api::KeySlotGreet, 0) == cfg.greetKey);
+    assert(ResolveExtensionOfferVk(cfg, api::KeySlotAntagonize, 0) == cfg.antagonizeKey);
+    assert(ResolveExtensionOfferVk(cfg, api::KeySlotDefuse, 0) == cfg.defuseKey);
+    assert(ResolveExtensionOfferVk(cfg, api::KeySlotCustom, 'G') == 'G');
+    assert(ResolveExtensionOfferVk(cfg, api::KeySlotCustom, 0) == 0);
 
-    assert(std::fabs(RideDistance2D(0.0f, 0.0f, 3.0f, 4.0f) - 5.0f) < 0.001f);
-    assert(HasArrivedAtWaypoint(12.0f) == true);
-    assert(HasArrivedAtWaypoint(18.0f) == true);
-    assert(HasArrivedAtWaypoint(18.5f) == false);
-    assert(HasArrivedAtWaypoint(-1.0f) == false);
+    // Reject mismatched ABI size/version; accept valid v1 request.
+    assert(GetHostApi(sizeof(api::HostApi) - 4, api::kVersion) == nullptr);
+    assert(GetHostApi(sizeof(api::HostApi), api::kVersion + 1) == nullptr);
+    const api::HostApi* host = GetHostApi(sizeof(api::HostApi), api::kVersion);
+    assert(host != nullptr);
+    assert(host->registerExtension != nullptr);
+    assert(host->unregisterExtension != nullptr);
+
+    static int resetCalls = 0;
+    static int shutdownCalls = 0;
+    api::Extension fakeExt{};
+    fakeExt.size = sizeof(api::Extension);
+    fakeExt.version = api::kVersion;
+    fakeExt.id = "test-ext";
+    fakeExt.onReset = []() { ++resetCalls; };
+    fakeExt.onHostShutdown = []() { ++shutdownCalls; };
+
+    uint32_t tok1 = host->registerExtension(&fakeExt);
+    assert(tok1 != 0);
+    // Re-registering the same id updates in place and keeps the same token.
+    assert(host->registerExtension(&fakeExt) == tok1);
+
+    InitInteraction(cfg);
+    assert(host->generation >= 1);
+    assert(resetCalls == 1);
+
+    api::HostKeys keys{};
+    host->getHostKeys(&keys);
+    assert(keys.robKey == cfg.robKey && keys.defuseKey == cfg.defuseKey);
+
+    api::SpeechIds speech{};
+    host->getHostSpeechIds(&speech);
+    assert(speech.rob == cfg.speechRob);
+
+    char keyBuf[16] = {};
+    host->formatKeyLabel(0x20, keyBuf, sizeof(keyBuf));
+    assert(std::string(keyBuf) == "SPC");
+
+    ShutdownInteraction();
+    assert(shutdownCalls == 1);
+
+    // Invalid extension struct is rejected cleanly.
+    api::Extension badExt{};
+    badExt.size = sizeof(api::Extension) - 4;
+    badExt.version = api::kVersion;
+    assert(host->registerExtension(&badExt) == 0);
 
     assert(ScoreInCarCandidate(0.3f, 8.5f, 1.0f) < 0.0f);   // too close / inside car
     assert(ScoreInCarCandidate(9.0f, 8.5f, 1.0f) < 0.0f);   // out of range

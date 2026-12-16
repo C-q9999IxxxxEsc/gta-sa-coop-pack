@@ -6,6 +6,44 @@ import subprocess
 from . import native
 
 
+DECISIONS = ("cruise", "approach", "yield", "commit", "clear", "queue", "recover")
+CONFLICTS = ("clear", "traffic", "crossing", "pedestrian", "wall", "rear", "bend")
+
+
+def traffic_stop(rows):
+    """Keep the scene before recovery moves the car or the ride gets released."""
+    for i in reversed(range(len(rows))):
+        row = rows[i]
+        if not (row["event"] in ("stalled", "driver left the ride", "passenger left the ride",
+                                 "lost ride before arrival") or
+                (row["event"] == "recovery change" and row.get("recovery") == 1)):
+            continue
+        if "nearby" not in row:
+            continue
+        closest = sorted(row["nearby"], key=lambda ob: ob["ahead"]**2 + ob["right"]**2)[:6]
+        tracked = {(ob["kind"], ob["id"]) for ob in closest}
+        history = []
+        for j in range(i, -1, -1):
+            sample = rows[j]
+            if row["game_ms"] - sample["game_ms"] > 2000:
+                break
+            if "nearby" not in sample:
+                continue
+            positions = {f"{ob['kind']}:{ob['id']}": [round(ob["ahead"], 2), round(ob["right"], 2)]
+                         for ob in sample["nearby"] if (ob["kind"], ob["id"]) in tracked}
+            decision = sample.get("decision")
+            history.append(dict(line=j + 1, ms=sample["game_ms"] - row["game_ms"], speed=sample["speed_mps"],
+                                target=sample["target_mps"], ahead_right=positions,
+                                decision=DECISIONS[decision] if decision in range(len(DECISIONS)) else decision,
+                                front=sample.get("rays", [None] * 3)[2]))
+        paths = {side: dict(meters=distance, conflict=CONFLICTS[reason] if reason in range(len(CONFLICTS)) else reason)
+                 for side, (distance, reason) in zip(("lane", "left", "right"), row.get("candidates", []))}
+        return {"stop": dict(line=i + 1, event=row["event"], history=history[::-1], closest=closest,
+                             rays=row.get("rays"), candidates=paths, pursuit=row.get("pursuit"),
+                             shift=row.get("shift"), lane_shift=row.get("lane_shift"))}
+    return {}
+
+
 def timeline(path, summary):
     rows = []
     with path.open(encoding="utf-8") as file:
@@ -35,11 +73,14 @@ def timeline(path, summary):
     previous = {}
     for i in range(max(0, focus - 3), min(len(rows), focus + 2)):
         row = rows[i]
-        fields = {k: v for k, v in row.items() if k not in ("run_id", "scenario")
+        fields = {k: v for k, v in row.items() if k not in ("run_id", "scenario", "nearby")
                   and (k in ("tick", "event", "step", "elapsed_ms") or previous.get(k) != v)}
         context.append(dict(line=i + 1, **fields))
         previous = row
-    return {label: focus + 1, "timeline_changes": context}
+    result = {label: focus + 1, "timeline_changes": context}
+    if summary["scenario"].startswith("ask-for-ride/downtown-"):
+        result.update(traffic_stop(rows[:focus + 1]))
+    return result
 
 
 def describe(directory):

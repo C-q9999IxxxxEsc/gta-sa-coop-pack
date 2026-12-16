@@ -1,11 +1,13 @@
 import hashlib
 import json
+from argparse import Namespace
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
 from tools import modpack  # Set up the tools import path used by the command-line runner.
+from tools import test as runner
 from tools.gameplay_tests import host, warm
 from tools.gameplay_tests.registry import discover
 from tools.gameplay_tests.reload import confirm
@@ -89,7 +91,42 @@ class GameplayReloadTests(unittest.TestCase):
             initial = key()
             (self.root / "FairPolice.asi").write_bytes(b"recompiled")
             self.assertEqual(initial, key())
+            # The ride reloads independently, but its statically loaded host
+            # cannot be replaced without a fresh game process.
+            def ride_key():
+                return warm.identity(self.root, self.root / "save", "AskForRide", ["PedRobbery"])
+
+            (self.root / "PedRobbery.asi").write_bytes(b"original")
+            ride = ride_key()
+            (self.root / "AskForRide.asi").write_bytes(b"recompiled")
+            self.assertEqual(ride, ride_key())
+            (self.root / "PedRobbery.asi").write_bytes(b"updated")
+            self.assertNotEqual(ride, ride_key())
             for name in files:
                 (self.root / name).write_bytes(b"updated")
                 self.assertNotEqual(initial, key(), name)
                 (self.root / name).write_bytes(b"original")
+
+    @mock.patch("builtins.print")
+    def test_benchmark_tolerates_one_clean_failure_but_requires_five_completed_runs(self, _print):
+        args = Namespace(scenario=runner.DOWNTOWN, timeout=190, repeat=5)
+        success = dict(run_id="ride", verdict="PASS", travel_ms=80000, clean=True)
+        failure = dict(run_id="ride", verdict="FAIL", travel_ms=16000, clean=True)
+        with mock.patch.object(runner, "atomic") as write, mock.patch.object(runner, "run_case") as run:
+            run.side_effect = [failure] + [success] * 4
+            self.assertEqual(runner.benchmark(args, None), 0)
+            self.assertEqual(json.loads(write.call_args.args[1])["arrivals"], 4)
+            run.side_effect = [failure] * 2 + [success] * 3
+            self.assertNotEqual(runner.benchmark(args, None), 0)
+            run.side_effect = [success] * 4 + [dict(run_id="ride", verdict="TIMEOUT")]
+            self.assertNotEqual(runner.benchmark(args, None), 0)
+            run.side_effect = [success]
+            with mock.patch.object(runner.time, "monotonic", side_effect=[0, 721, 721]):
+                self.assertNotEqual(runner.benchmark(args, None), 0)
+            self.assertEqual(json.loads(write.call_args.args[1])["attempts"], 1)
+            args.scenario = runner.JUNCTION
+            run.side_effect = [success]
+            with mock.patch.object(runner.time, "monotonic", side_effect=[0, 301, 301]):
+                self.assertNotEqual(runner.benchmark(args, None), 0)
+            self.assertEqual(args.timeout, 95)
+            self.assertEqual(json.loads(write.call_args.args[1])["attempts"], 1)

@@ -64,6 +64,14 @@ class ModRegistryTests(unittest.TestCase):
         hr_ids = {m["id"] for m in registry_mod.hot_reload_mods(ROOT)}
         self.assertIn("ped-robbery", hr_ids)
 
+        self.assertIn("ask-for-ride", reg)
+        self.assertEqual(reg["ask-for-ride"]["kind"], "source")
+        self.assertTrue(reg["ask-for-ride"]["defaultEnabled"])
+        self.assertEqual(reg["ask-for-ride"]["dependsOn"], ["ped-robbery"])
+        self.assertIn("ask_for_ride", targets)
+        self.assertEqual(targets["ask_for_ride"]["out"], "AskForRide.asi")
+        self.assertIn("ask-for-ride", hr_ids)
+
         self.assertIn("pigeons", reg)
         self.assertEqual(reg["pigeons"]["kind"], "source")
         self.assertTrue(reg["pigeons"]["defaultEnabled"])
@@ -106,6 +114,18 @@ class ModRegistryTests(unittest.TestCase):
         self.assertIn("framerate", auto_dis)
         self.assertIn("clothing", auto_dis)
         self.assertIn("silentpatch", no_ml)
+
+        # Enabling ask-for-ride from minimal auto-enables ped-robbery.
+        with_ride, auto_en, _ = registry_mod.resolve_selection(reg, mods=["ask-for-ride"])
+        self.assertIn("ask-for-ride", with_ride)
+        self.assertIn("ped-robbery", with_ride)
+        self.assertIn("ped-robbery", auto_en)
+
+        # Disabling ped-robbery from default auto-disables ask-for-ride.
+        no_robbery, _, auto_dis = registry_mod.resolve_selection(reg, disable=["ped-robbery"])
+        self.assertNotIn("ped-robbery", no_robbery)
+        self.assertNotIn("ask-for-ride", no_robbery)
+        self.assertIn("ask-for-ride", auto_dis)
 
         # Disabling required core fails.
         with self.assertRaises(ValueError):

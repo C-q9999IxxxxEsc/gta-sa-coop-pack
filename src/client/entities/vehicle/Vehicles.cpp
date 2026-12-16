@@ -11,6 +11,7 @@
 #include "entities/mission/Mission.h"
 #include "entities/ped/Peds.h"
 #include "entities/player/Players.h"
+#include "shared/api/VehicleDriveApi.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/game/Script.h"
 #include "shared/lib/memory/Memory.h"
@@ -166,6 +167,69 @@ __attribute__((naked)) CVehicle* __cdecl TrafficPlayerStub(int, bool) {
         "ret\n\t");
 }
 
+// Short-TTL physics drive override for locally owned AI vehicles (CoopGetVehicleDriveApiV1).
+// Auto-expires after 250 ms so hot-reload or mod unload never leaves a vehicle stuck under stale inputs.
+constexpr uint64_t kDriveOverrideTtlMs = 250;
+struct DriveOverrideSlot {
+    bool active = false;
+    int32_t handle = -1;
+    uint64_t updatedMs = 0;
+    drive::ControlOverride ctrl{};
+};
+DriveOverrideSlot g_driveOverride;
+
+float VehicleSteeringLockRad(CVehicle* v) {
+    void* handling = v ? Field<void*>(v, 0x384) : nullptr;  // CVehicle::m_pHandlingData
+    if (!handling) return 0.61f;
+    float deg = Field<float>(handling, 0xA0);  // tHandlingData::m_fSteeringLock (degrees)
+    if (!(deg >= 10.0f && deg <= 75.0f)) return 0.61f;
+    return deg * 0.0174532925f;
+}
+
+bool ApplyDriveControlOverride(CVehicle* v) {
+    if (!g_driveOverride.active || !v) return false;
+    uint64_t now = NowMs();
+    if (now < g_driveOverride.updatedMs || (now - g_driveOverride.updatedMs) > kDriveOverrideTtlMs) {
+        g_driveOverride.active = false;
+        return false;
+    }
+    if (GetVehicleRef(v) != g_driveOverride.handle) return false;
+    if (!v->Driver() || v->Driver()->IsPlayer()) {
+        g_driveOverride.active = false;
+        return false;
+    }
+
+    float maxLock = VehicleSteeringLockRad(v);
+    v->SteerAngle() = std::clamp(g_driveOverride.ctrl.steerAngle, -maxLock, maxLock);
+    v->GasPedal() = std::clamp(g_driveOverride.ctrl.gasPedal, -1.0f, 1.0f);
+    v->BrakePedal() = std::clamp(g_driveOverride.ctrl.brakePedal, 0.0f, 1.0f);
+    if (g_driveOverride.ctrl.handbrake) v->VehicleFlagsLo() |= 0x20u;
+    else v->VehicleFlagsLo() &= ~0x20u;
+    return true;
+}
+
+int SetDriveControlOverride(int32_t vehHandle, const drive::ControlOverride* ctrl) {
+    if (!ctrl || vehHandle < 0) return 0;
+    CVehicle* v = GetVehicle(vehHandle);
+    if (!v || !IsVehicleValid(v)) return 0;
+    if (Net().Online()) {
+        if (NetVehicle* nv = Vehicles::Instance().Find(v); nv && Vehicles::Instance().IsMirror(*nv)) return 0;
+    }
+    if (v->Status() == 4 /* STATUS_SIMPLE */) v->SetStatus(STATUS_PHYSICS);
+    g_driveOverride.active = true;
+    g_driveOverride.handle = vehHandle;
+    g_driveOverride.updatedMs = NowMs();
+    g_driveOverride.ctrl = *ctrl;
+    return 1;
+}
+
+void ClearDriveControlOverride(int32_t vehHandle) {
+    if (vehHandle < 0 || g_driveOverride.handle == vehHandle) {
+        g_driveOverride.active = false;
+        g_driveOverride.handle = -1;
+    }
+}
+
 // A mirror has the AI-driven status (STATUS_PHYSICS), so every physics step ran its AI steering
 // (CCarCtrl::SteerAICarWithPhysics): with no mission it brakes and pulls the handbrake, and the next frame's
 // network speed pushed it on, so a mirror lurched like a car that keeps braking. Mirrors are driven by the network.
@@ -174,6 +238,7 @@ SteerFn g_origSteerAI = nullptr;
 void __cdecl HookSteerAICarWithPhysics(CVehicle* v) {
     if (Net().Online() && v)
         if (NetVehicle* nv = Vehicles::Instance().Find(v); nv && Vehicles::Instance().IsMirror(*nv)) return;
+    if (v && ApplyDriveControlOverride(v)) return;
     g_origSteerAI(v);
 }
 
@@ -1428,6 +1493,7 @@ void Vehicles::OnSessionStart() {
 }
 
 void Vehicles::OnGameStarted() {
+    g_driveOverride = DriveOverrideSlot{};
     m_lastDriven = m_kept = -1;  // a new world: the old handles mean other cars
     m_lastArea = 0;
     m_heldNoGround.clear();

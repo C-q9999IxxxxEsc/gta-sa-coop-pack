@@ -15,12 +15,13 @@ public:
     int player = -1;
     uint32_t world = 0;
     void Begin(uint32_t generation);
-    void QuietStreet();
+    void SetTraffic(float cars, float peds);
+    void QuietStreet() { SetTraffic(0, 0); }
     void Teleport(game::CVector to, int area = 0);
     bool Stream(std::initializer_list<int> models);
     bool Ground(game::CVector& point);
     int Civilian(int model, game::CVector position);
-    int Vehicle(int model, game::CVector position);
+    int Vehicle(int model, game::CVector position, bool keepUntilReset = false);
     int PoliceDriver(int vehicle);
     bool Restore(const ambient::Frame& frame);
 
@@ -29,7 +30,7 @@ private:
     int32_t oldMoney = 0;
     game::CVector oldPos;
     bool moved = false;
-    bool quiet = false;
+    bool savedDensity = false;
     float oldPeds = 0, oldCars = 0;
     std::vector<int> peds, vehicles;
 };

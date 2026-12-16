@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -41,22 +42,32 @@ def exclusive():
         yield
 
 
-def identity(instance, save, plugin):
+def identity(instance, save, plugin, dependencies=()):
     # Exclude the reloadable mod itself. Everything else is immutable while GTA runs.
     files = [instance / "gta_sa.exe", instance / "vorbisFile.dll", instance / "Play-Modpack.cmd",
              host.BIN / "coop.dll", host.BIN / "coop-server.exe", save]
     if plugin:
         files.append(host.BIN / dev.HOST_ASI_NAME)
-    values = [str(instance), plugin, *(sha(p) for p in files)]
+    files.extend(host.BIN / f"{dep}.asi" for dep in dependencies)
+    values = [str(instance), plugin, dependencies, *(sha(p) for p in files)]
     return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
-def keeper(name, key, instance, save, plugin):
+def install_dependencies(game, dependencies):
+    # Static ASIs must be present before the loader runs. Windows locks them
+    # for the process lifetime, so never overwrite them on a warm repeat.
+    for dep in dependencies:
+        shutil.copyfile(host.BIN / f"{dep}.asi", game / f"scripts/{dep}.asi")
+        (game / f"scripts/{dep}.ini").write_text("[General]\nEnabled=1\n")
+
+
+def keeper(name, key, instance, save, plugin, *dependencies):
     """Detached lifetime owner. This process never runs builds or accepts commands."""
     stop = STATE / (name + ".stop")
     try:
         with host.sandbox(Path(instance), Path(save)) as game:
             (game / "warm.txt").write_text(name)
+            install_dependencies(game, dependencies)
             if plugin:
                 if not dev.deploy_host(game, debug=False):
                     raise ValueError("could not deploy reload host")
@@ -124,8 +135,8 @@ def reusable(state, job, key):
     return report["run_id"] == run and report.get("game_pid") == pid and report.get("clean", False)
 
 
-def acquire(instance, save, plugin, artifacts, repeating):
-    key = identity(instance, save, plugin)
+def acquire(instance, save, plugin, artifacts, repeating, dependencies=()):
+    key = identity(instance, save, plugin, dependencies)
     info = current()
     if info:
         state, job = info
@@ -138,7 +149,7 @@ def acquire(instance, save, plugin, artifacts, repeating):
         raise RuntimeError("lost compatible warm session during repeat")
 
     name = "SA-Coop-Test-" + uuid.uuid4().hex
-    cmd = [sys.executable, "-m", "gameplay_tests.warm", name, key, str(instance), str(save), plugin or ""]
+    cmd = [sys.executable, "-m", "gameplay_tests.warm", name, key, str(instance), str(save), plugin or "", *dependencies]
     with (artifacts / "owner.log").open("w") as log:
         proc = subprocess.Popen(cmd, cwd=ROOT / "tools", stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, creationflags=subprocess.DETACHED_PROCESS)

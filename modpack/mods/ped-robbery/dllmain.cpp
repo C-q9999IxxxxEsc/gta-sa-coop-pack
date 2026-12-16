@@ -113,6 +113,18 @@ void InstallStandalonePlugin(HMODULE self) {
 
 extern "C" {
 
+__declspec(dllexport) const pedrob::api::HostApi* __cdecl PedRobberyGetHostApiV1(uint32_t size, uint32_t version) {
+    return pedrob::GetHostApi(size, version);
+}
+
+__declspec(dllexport) void __cdecl PedRobberySetProbeInputV1(const pedrob::api::ProbeInput* in) {
+    pedrob::SetProbeInput(in);
+}
+
+__declspec(dllexport) int __cdecl PedRobberyGetProbeStateV1(pedrob::api::ProbeState* out) {
+    return pedrob::GetProbeState(out);
+}
+
 __declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() {
     return hotreload::kApiVersion;
 }

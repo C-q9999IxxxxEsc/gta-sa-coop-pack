@@ -16,6 +16,7 @@
 
 #include "entities/player/Players.h"
 #include "features/waypoint/Gps.h"
+#include "features/waypoint/GpsLogic.h"
 #include "shared/api/VehicleFuelApi.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
@@ -38,6 +39,7 @@ std::map<uint8_t, Remote> g_remote;  // the other players' waypoints
 bool g_sentOn = false;
 CVector2D g_sent;
 uint64_t g_pollMs = 0;
+gps::logic::ArrivalTracker g_arrival{};
 
 // the blip the map menu placed, while it is still in use
 bool LocalWaypoint(CVector2D& out) {
@@ -185,13 +187,16 @@ public:
     void OnSessionStart() override {
         g_remote.clear();
         g_sentOn = false;
+        g_arrival.Reset();
     }
     void OnSessionEnd() override { g_remote.clear(); }
+    void OnGameShutdown() override { g_arrival.Reset(); }
     void OnPeerJoin(uint8_t) override { g_sentOn = false; }  // a newcomer gets the current one
     void OnPeerLeave(uint8_t id) override { g_remote.erase(id); }
 
     // a save keeps its waypoint, so the host's world gave the partner the host's waypoint as his own
     void OnGameStarted() override {
+        g_arrival.Reset();
         int& h = Ref<int32_t>(kTargetBlip);
         if (!Net().Online() || Net().IsHost() || !h) return;
         Call<0x587CE0>(h);  // CRadar::ClearBlip
@@ -199,6 +204,35 @@ public:
     }
 
     void OnPostProcess() override {
+        if (core::IsPlayerReady()) {
+            CPlayerPed* me = FindPlayerPed(0);
+            CVehicle* car = me ? me->VehicleIfIn() : nullptr;
+            CVector2D wpPos{};
+            int h = Ref<int32_t>(kTargetBlip);
+            bool localOn = LocalWaypoint(wpPos);
+            CVector playerPos = car ? car->GetPosition() : (me ? me->GetPosition() : CVector{});
+            gps::logic::ArrivalInput in{};
+            in.hasLocalWaypoint = localOn;
+            in.localBlipHandle = localOn ? h : 0;
+            in.wpPos = wpPos;
+            in.playerPos = {playerPos.x, playerPos.y};
+            in.inVehicle = car != nullptr;
+            in.menuActive = Ref<uint8_t>(addr::MenuManager + 0x5C) != 0 || Ref<uint8_t>(addr::MenuManager + 0x59) != 0;
+            in.inCutscene = Ref<uint8_t>(0xB5F851) != 0;
+            in.inInterior = (me && me->AreaCode() != 0) || Ref<int32_t>(0xB72914) != 0;
+            in.nowMs = NowMs();
+            in.otherLevel = car && localOn && gps::WaypointOnOtherLevel(playerPos, wpPos);
+            if (gps::logic::StepWaypointArrival(g_arrival, in)) {
+                int& target = Ref<int32_t>(kTargetBlip);
+                if (target) {
+                    Call<0x587CE0>(target);  // CRadar::ClearBlip
+                    target = 0;
+                }
+                LOGI("Waypoint: auto-cleared on arrival at %.0f, %.0f (%s)", wpPos.x, wpPos.y,
+                     in.inVehicle ? "vehicle" : "on-foot");
+                g_pollMs = 0;  // immediately propagate G_WAYPOINT clear if online
+            }
+        }
         if (!Net().Online() || NowMs() - g_pollMs < 500) return;
         g_pollMs = NowMs();
         CVector2D p;

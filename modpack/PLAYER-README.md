@@ -65,12 +65,17 @@ without opening the **Tab** radio wheel. Scroll without Alt to change stations.
 Aim at any on-foot pedestrian or stopped/slow driver (**Right Mouse Button**) for
 RDR2-style interaction prompts in the bottom-right corner: **R** to Rob/Threaten/Shake
 Down (when armed on foot) or Talk, **Y** to Greet, **N** to Antagonize, and **X** to
-Defuse, Ask for Ride (when aiming at a driver with a free seat), or Let Go. During a
-ride, place a marker on the pause map (**ESC -> Map**) and the driver will drive you
-there (**Y** to toggle Hurry/Slow, **X** to Stop & Get Out). When stopped or cruising
-slowly in a vehicle, prompts also appear for nearby pedestrians and drivers (**Y** to
-Greet, **N** to Antagonize, **X** to Talk or Defuse — leaving **R** free for the car
-radio). Keybinds and witness settings can be customized in `instance/scripts/PedRobbery.ini`.
+Defuse or Let Go. When stopped or cruising slowly in a vehicle, prompts also appear
+for nearby pedestrians and drivers (**Y** to Greet, **N** to Antagonize, **X** to Talk
+or Defuse — leaving **R** free for the car radio). Keybinds and witness settings can
+be customized in `instance/scripts/PedRobbery.ini`.
+
+With the **Ask for Ride** sub-mod (`AskForRide.asi`, enabled by default alongside
+Pedestrian Robbery), aiming on foot at a stopped or slow driver with a free passenger
+seat adds **X** to **Ask for Ride**. Place a marker on the pause map (**ESC -> Map**)
+and the driver will take you there (**Y** to toggle Hurry/Slow Down, **N** to Pull
+Over/Resume, **X** to Stop & Get Out). Cruise speeds, driving styles, arrival radius,
+and custom keys can be tuned in `instance/scripts/AskForRide.ini`.
 
 Animated 3D city pigeons roam outdoors across San Andreas (`Pigeons.asi`): press
 **J** to toss bread crumbs and bond pigeons into loyal allies (they automatically
@@ -97,7 +102,7 @@ enabling the native version. Customize burn rates, prices, HUD style, and keys i
 
 Existing `coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
 `scripts/WidescreenFix.ini`, `scripts/FairPolice.ini`, `scripts/Gasoline.ini`,
-`scripts/PedRobbery.ini`, and `scripts/Pigeons.ini` inside `instance/` are preserved
+`scripts/PedRobbery.ini`, `scripts/AskForRide.ini`, and `scripts/Pigeons.ini` inside `instance/` are preserved
 automatically across mod toggles and rebuilds.
 
 ## CLI usage (optional)
@@ -138,6 +143,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Instance.ps1 -Reset
 - Directory limits adjuster: `%TEMP%\DirectoryLimits.log`.
 - Shopping loader: `%TEMP%\ShoppingDatCompatibility.log`.
 - Ped robbery mod: `%TEMP%\PedRobbery.log`.
+- Ask for Ride sub-mod: `%TEMP%\AskForRide.log`.
 - Pigeon flock mod: `%TEMP%\Pigeons.log`.
 - Fair Police: set `Debug=1` in `instance/scripts/FairPolice.ini` to log decisions in `instance/scripts/FairPolice.log`.
 - Gasoline Mod: `instance/scripts/Gasoline.log` (set `Debug=1` in `instance/scripts/Gasoline.ini` for verbose logging).

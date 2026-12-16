@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from tools.gameplay_tests.capture import checksum
+from tools.gameplay_tests.diagnostics import traffic_stop
 from tools.gameplay_tests.registry import check, discover
 
 
@@ -104,6 +105,56 @@ class GameplayEvidenceTests(unittest.TestCase):
         self.rows = self.rows[:2] + self.rows[-1:]
         self.log = [self.prefix + "-1 branch=short status=-1 no officer"]
         self.assertEqual(self.verify()["actual"], "no officer")
+
+    def test_downtown_requires_timed_arrival_in_actual_cross_traffic(self):
+        self.scenario = self.result["scenario"] = "ask-for-ride/downtown-traffic"
+        self.result["step"] = "downtown"
+        final = dict(step="downtown", event="all conditions satisfied", elapsed_ms=110000, travel_ms=106000,
+                     phase=5, remaining_m=29, health=900, reposition_count=0, moving_cars=25, crossing_cars=2)
+        self.rows = [dict(step="downtown", event="enter"),
+                     dict(event="GPS driving", hurry=1, remaining_m=1180),
+                     dict(event="progress", moving_cars=15, crossing_cars=1),
+                     final | dict(event="arrived downtown"), final, dict(step="reset", event="removed")]
+        self.assertEqual(self.verify()["verdict"], "PASS")
+        for change in (dict(travel_ms=120001), dict(remaining_m=80), dict(reposition_count=1), dict(health=500)):
+            self.rows[-2] = final | change
+            self.assertEqual(self.verify()["verdict"], "FAIL")
+        self.rows[-2] = final
+        for row in self.rows[2:-1]:
+            row["crossing_cars"] = 0
+        self.assertEqual(self.verify()["verdict"], "FAIL")
+
+    def test_junction_requires_both_turns_before_arrival(self):
+        self.scenario = self.result["scenario"] = "ask-for-ride/downtown-junction"
+        self.result["step"] = "downtown"
+        final = dict(step="downtown", event="all conditions satisfied", elapsed_ms=33000, travel_ms=29000,
+                     phase=5, remaining_m=27, health=975, reposition_count=0, moving_cars=7, crossing_cars=1)
+        self.rows = [dict(step="downtown", event="enter"), dict(event="GPS driving", hurry=1, remaining_m=254),
+                     dict(event="junction entry", x=1770, y=-1468, z=13),
+                     dict(event="junction exit", x=1750, y=-1441, z=13),
+                     final | dict(event="arrived downtown"), final, dict(step="reset", event="removed")]
+        self.assertEqual(self.verify()["verdict"], "PASS")
+        for index, change in [(2, dict(z=3)), (3, dict(y=-1500))]:
+            saved = self.rows[index]
+            self.rows[index] = saved | change
+            with self.assertRaisesRegex(ValueError, "missing or out-of-order"):
+                self.verify()
+            self.rows[index] = saved
+        for change in (dict(travel_ms=35001), dict(moving_cars=3), dict(crossing_cars=0)):
+            self.rows[-2] = final | change
+            self.assertEqual(self.verify()["verdict"], "FAIL")
+
+    def test_stop_tracks_nearest_vehicles_before_recovery(self):
+        car = dict(kind="vehicle", id=17, ahead=10, right=2)
+        sample = dict(event="progress", game_ms=1100, speed_mps=7, target_mps=3, nearby=[car])
+        rows = [sample | dict(game_ms=10), sample,
+                sample | dict(event="stalled", game_ms=3000, speed_mps=0, decision=5, nearby=[car | dict(ahead=5)],
+                              candidates=[[1, 1], [0, 5], [2, 4]]),
+                sample | dict(event="emergency reposition", game_ms=5000, nearby=[])]
+        stop = traffic_stop(rows)["stop"]
+        self.assertEqual(stop["candidates"]["left"]["conflict"], "rear")
+        self.assertEqual([r["ahead_right"]["vehicle:17"] for r in stop["history"]], [[10, 2], [5, 2]])
+        self.assertEqual(stop["history"][-1]["decision"], "queue")
 
     def test_stale_result_or_mixed_runs(self):
         for item in (self.result, self.rows[3]):

@@ -31,7 +31,7 @@ See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and
 
 - **Modified SA:COOP 0.3.5** (protocol 67): menu mouse input and occupied-seat car-entry fixes, borderless window defaults with automatic monitor resolution.
 - **Core fixes & limits**: SilentPatch, native `WidescreenFix.asi` (aspect ratio, Hor+ FOV, third-person aim alignment, unstretched HUD/radar, and resolution unlock), and `DirectoryLimits.asi` (lightweight Clothes & Cutscene directory limit adjuster).
-- **Gameplay mods**: `PedRobbery.asi` (aim at pedestrians for `[R]` Rob/Threaten, `[Y]` Greet, `[N]` Antagonize, `[X]` Defuse) and `Pigeons.asi` (feed city pigeons, befriend allies, or provoke a hostile flock).
+- **Gameplay mods**: `PedRobbery.asi` (aim at pedestrians for `[R]` Rob/Threaten, `[Y]` Greet, `[N]` Antagonize, `[X]` Defuse), its `AskForRide.asi` sub-mod (hitch a ride from stopped NPC drivers to your map waypoint; [spec](docs/ask-for-ride.md)), and `Pigeons.asi` (feed city pigeons, befriend allies, or provoke a hostile flock).
 - **Fair Police** (optional, off by default): enable it in the launcher on both PCs for nearby officers to respond to NPC attacks in free roam. No CLEO required.
 - **Gasoline Mod** (optional, off by default): co-op vehicle fuel consumption, engine stalling, ground/marine/airport refueling, portable fuel canisters, and radar markers ([spec](docs/gasoline-mod.md)). No CLEO required.
 

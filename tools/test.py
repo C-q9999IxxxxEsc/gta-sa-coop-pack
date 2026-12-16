@@ -3,14 +3,24 @@ import argparse
 import json
 from pathlib import Path
 import shutil
+import statistics
 import subprocess
 import sys
 import time
 import uuid
 
-from gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, warm
-from gameplay_tests.warm import atomic
-from modpack import ROOT, read_json, sha
+if __package__:
+    from .gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, warm
+    from .modpack import ROOT, read_json, sha
+else:
+    from gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, warm
+    from modpack import ROOT, read_json, sha
+
+atomic = warm.atomic
+
+DOWNTOWN = "ask-for-ride/downtown-traffic"
+JUNCTION = "ask-for-ride/downtown-junction"
+RIDE_TIMEOUTS = {DOWNTOWN: 190, JUNCTION: 95}
 
 
 def main():
@@ -43,15 +53,18 @@ def main():
     action.add_argument("--close", action="store_true", help="close this checkout's warm test host")
     parser.add_argument("--keep-open", action="store_true", help="reuse GTA across commands (15 min idle timeout)")
     parser.add_argument("--repeat", type=int, default=1, help="run N times in one GTA process, stopping on failure")
+    parser.add_argument("--benchmark", action="store_true", help="five Downtown traffic rides; require four arrivals")
     parser.add_argument("--instance", type=Path)
     parser.add_argument("--save", type=Path)
     binary = parser.add_mutually_exclusive_group()
     binary.add_argument("--asi", type=Path, help="compare an isolated plugin binary instead of building it")
     binary.add_argument("--fair-police-asi", type=Path, help="legacy Fair Police alias for --asi")
-    parser.add_argument("--timeout", type=int, help="process deadline in seconds (60 solo, 90 paired)")
+    parser.add_argument("--timeout", type=int, help="process deadline in seconds (60 solo, 90 paired, 95 junction, 190 Downtown)")
     args = parser.parse_args()
-    if args.timeout is None:
-        args.timeout = 90 if args.coop else 60
+    if args.benchmark:
+        if not args.game or args.scenario not in RIDE_TIMEOUTS or args.repeat != 1 or args.keep_open:
+            parser.error("--benchmark requires a Downtown ride --game without --repeat or --keep-open")
+        args.repeat = 5
     if args.observer and not args.coop:
         parser.error("--observer requires --coop")
     if args.network and not args.coop:
@@ -120,7 +133,7 @@ def main():
     if args.list:
         print(*registry.discover(), sep="\n")
         return 0
-    if args.repeat < 1 or args.timeout < 1:
+    if args.repeat < 1 or (args.timeout is not None and args.timeout < 1):
         parser.error("--repeat and --timeout must be positive")
     with warm.exclusive():
         if args.close:
@@ -143,6 +156,8 @@ def main():
             previous = last.get("asi") or last.get("fair_police_asi")
             if previous and not (args.asi or args.fair_police_asi):
                 args.asi = Path(previous)
+        if args.timeout is None:
+            args.timeout = RIDE_TIMEOUTS.get(args.scenario, 90 if args.coop else 60)
         cases = registry.discover()
         if args.scenario not in cases:
             parser.error("select an available scenario with --game or --coop; use --list")
@@ -165,6 +180,8 @@ def main():
         build = None
         keep = False
         try:
+            if args.benchmark:
+                return benchmark(args, suite)
             for index in range(args.repeat):
                 report = run_case(args, suite, build, index)
                 build = report.get("build")
@@ -176,6 +193,34 @@ def main():
         finally:
             if args.warm and not keep:
                 warm.close()
+
+
+def benchmark(args, suite):
+    reports = []
+    start = time.monotonic()
+    args.deadline = start + (300 if args.scenario == JUNCTION else 720)
+    args.timeout = min(args.timeout, RIDE_TIMEOUTS[args.scenario])
+    for index in range(args.repeat):
+        if reports and time.monotonic() >= args.deadline:
+            break
+        report = run_case(args, suite, reports[0].get("build") if reports else None, index)
+        reports.append(report)
+        if not report.get("clean") or report["verdict"] not in ("PASS", "FAIL"):
+            break
+    times = [r["travel_ms"] for r in reports if r["verdict"] == "PASS"]
+    complete = len(reports) == args.repeat and all(r.get("clean") for r in reports)
+    ok = complete and len(times) >= 4
+    fields = ("run_id", "verdict", "actual", "travel_ms", "remaining_m", "stationary_ms", "damage_events", "health",
+              "moving_cars", "crossing_cars", "passed", "reverse_count", "reposition_count", "gps_route_switches")
+    summary = dict(verdict="PASS" if ok else "FAIL", scenario=args.scenario, attempts=len(reports),
+                   arrivals=len(times), median_ms=statistics.median(times) if times else None,
+                   total_s=round(time.monotonic() - start, 2), complete=complete,
+                   runs=[{k: r[k] for k in fields if k in r} for r in reports])
+    output = ROOT / "build/test-runs" / reports[0]["run_id"] / "benchmark.json"
+    atomic(output, json.dumps(summary, indent=2) + "\n")
+    median = f"{summary['median_ms'] / 1000:.2f}s" if times else "n/a"
+    print(f"{summary['verdict']} {len(times)}/5 arrivals | median {median} | {output}")
+    return 0 if ok else 1
 
 
 def paired_case(args, suite):
@@ -241,6 +286,9 @@ def publish_checks(report, start):
 def deploy(game, report, suite, mod, hot):
     report["save_sha256"] = sha(game / "p" / host.SLOT)
     binaries = ["gta_sa.exe", "vorbisFile.dll", "coop.asi", "coop/coop-server.exe"]
+    if not hot:
+        warm.install_dependencies(game, [plugin for _, plugin in suite.deps])
+    binaries.extend(f"scripts/{plugin}.asi" for _, plugin in suite.deps)
     if suite.plugin:
         report[suite.target] = str(mod.resolve())
         if hot:
@@ -253,13 +301,16 @@ def deploy(game, report, suite, mod, hot):
 
 
 def warm_run(args, instance, save, artifacts, suite, mod, report, built):
-    game, job, reused = warm.acquire(instance, save, suite.plugin, artifacts, report["iteration"] > 1)
+    game, job, reused = warm.acquire(instance, save, suite.plugin, artifacts, report["iteration"] > 1,
+                                     [plugin for _, plugin in suite.deps])
     try:
         with host.evidence(game, artifacts, suite.plugin, reused, outputs=suite.outputs):
             deploy(game, report, suite, mod, True)
             launched = time.monotonic()
             report.update(reused=reused, deploy_s=round(launched - built, 3), step="launch", expected="ready game")
             deadline = launched + args.timeout
+            if args.benchmark:
+                deadline = min(deadline, args.deadline)
             host.wait(game, job, deadline, "ready.json")
             pid = read_json(game / "ready.json")["pid"]
             if pid not in host.pids(job):
@@ -305,7 +356,9 @@ def run_case(args, suite, build, index):
                         asi=str(args.asi.resolve()) if args.asi else None)
             atomic(warm.LAST, json.dumps(last))
         report.update(instance=str(instance), step="build", expected="successful incremental build (see build.log)")
-        targets = [suite.target] if suite.target and not args.asi else []
+        targets = [dep_target for dep_target, _ in suite.deps]
+        if suite.target and not args.asi:
+            targets.append(suite.target)
         if args.warm and suite.plugin:
             targets.append("hot_reload")
         report["build"] = build or host.build(artifacts, targets)

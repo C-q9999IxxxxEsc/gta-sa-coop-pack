@@ -299,7 +299,7 @@ def _collect_component_files(
         lock = read_json(LOCK)
         for item in lock["files"]:
             comp = item["component"]
-            if comp in selected:
+            if comp in selected and registry.get(comp, {}).get("kind") == "dependency":
                 add_file(item["path"], comp, src=safe_path(dep_dir, item["path"]), preserve=False)
 
     # 2. Core binaries, assets, licenses, launcher, build info.

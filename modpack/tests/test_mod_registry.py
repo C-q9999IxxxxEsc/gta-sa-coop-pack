@@ -293,6 +293,26 @@ class ModpackSyncAndCliTests(unittest.TestCase):
             self.assertEqual(res5["selectedMods"], ["core", "test-mod"])
             self.assertEqual((self.game / "scripts/TestMod.asi").read_bytes(), b"testmod-v2")
 
+    def test_source_mod_replacing_same_id_ignores_stale_lockfile_entries(self):
+        # A repo-built source mod may replace a retired dependency component under the same id
+        # while dependencies.lock.json retains the old entries for pinned archive compatibility.
+        self._put(self.repo, ".modpack-cache/dependencies/scripts/OldMod.asi", b"old-dep-bin")
+        lock = json.loads((self.repo / "modpack/dependencies.lock.json").read_text(encoding="utf-8"))
+        lock["files"].append({
+            "path": "scripts/OldMod.asi",
+            "sha256": sha256_bytes(b"old-dep-bin"),
+            "size": len(b"old-dep-bin"),
+            "component": "test-mod",
+        })
+        self._put(self.repo, "modpack/dependencies.lock.json", json.dumps(lock).encode())
+
+        with self._patch_modpack_paths(), \
+             mock.patch.object(modpack_mod, "_is_game_running", return_value=False):
+            res = modpack_mod.sync_game(self.game, no_build=True)
+            self.assertIn("test-mod", res["selectedMods"])
+            self.assertTrue((self.game / "scripts/TestMod.asi").is_file())
+            self.assertFalse((self.game / "scripts/OldMod.asi").exists())
+
     def test_scaffold_new_mod_and_remove_mod(self):
         with self._patch_modpack_paths():
             mod_dir = modpack_mod.scaffold_new_mod("cool-hud", name="Cool HUD", with_ini=True)

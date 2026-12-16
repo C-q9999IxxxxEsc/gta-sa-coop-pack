@@ -172,8 +172,9 @@ def process(game, name=""):
         return jobs.QueryInformationJobObject(job, jobs.JobObjectBasicAccountingInformation)["ActiveProcesses"]
 
     try:
+        # An explicit .\ path still resolves when NoDefaultCurrentDirectoryInExePath is set.
         proc, thread, _, _ = processes.CreateProcess(
-            os.environ["COMSPEC"], "cmd.exe /d /c Play-Modpack.cmd", None, None, False,
+            os.environ["COMSPEC"], "cmd.exe /d /c .\\Play-Modpack.cmd", None, None, False,
             processes.CREATE_SUSPENDED | subprocess.CREATE_NO_WINDOW, None, str(game), processes.STARTUPINFO())
         try:
             jobs.AssignProcessToJobObject(job, proc)

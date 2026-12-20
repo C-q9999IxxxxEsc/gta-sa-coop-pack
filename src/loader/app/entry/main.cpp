@@ -12,6 +12,28 @@
 
 namespace {
 
+// 1.0 US: CFileMgr::Initialise (0x5386F0) records the working directory.
+// SetDir (0x5387D0) appends subdirectories to the 128-byte buffer at
+// 0xB71A60. An overrun replaces the root at 0xB71AE0 and breaks later opens.
+bool GameDirectoryFits() {
+    constexpr char suffix[] = "\\data\\decision\\allowed\\";
+    char cwd[128 - (sizeof(suffix) - 1)];  // include space for the terminating NUL
+    DWORD n = GetCurrentDirectoryA(sizeof(cwd), cwd);
+    return n && n < sizeof(cwd);
+}
+
+bool PrepareGameDirectory(std::wstring& dir) {
+    if (GameDirectoryFits()) return true;
+    wchar_t alias[MAX_PATH];
+    DWORD n = GetShortPathNameW(dir.c_str(), alias, MAX_PATH);
+    if (!n || n >= MAX_PATH || !SetCurrentDirectoryW(alias) || !GameDirectoryFits()) return false;
+    // Mod Loader compares its own folder with the game directory by name.
+    // Use the same spelling for the ASI paths and the working directory.
+    dir = alias;
+    if (dir.back() != L'\\') dir += L'\\';
+    return true;
+}
+
 void LoadFrom(const std::wstring& dir) {
     std::vector<std::wstring> names;
     WIN32_FIND_DATAW fd;
@@ -42,9 +64,18 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
         wchar_t exe[MAX_PATH];
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring dir = exe;
+        DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (!n || n >= MAX_PATH) return FALSE;
+        std::wstring dir(exe, n);
         dir.resize(dir.find_last_of(L"\\/") + 1);
+        if (!PrepareGameDirectory(dir)) {
+            MessageBoxW(nullptr,
+                        PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_RUSSIAN
+                            ? L"Слишком длинный путь к игре. Переместите сборку в папку с коротким путём, например C:\\GTA."
+                            : L"The game folder path is too long. Move the pack to a shorter path such as C:\\GTA.",
+                        L"ASI loader", MB_ICONERROR);
+            return FALSE;
+        }
         LoadFrom(dir);
         LoadFrom(dir + L"scripts\\");
     }

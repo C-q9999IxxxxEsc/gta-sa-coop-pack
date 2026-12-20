@@ -14,6 +14,14 @@ For repeatable free-roam scenarios and faster reruns, see the [gameplay testing 
 5. Run `instance\Play-Modpack.cmd` directly, repeat the repro, and confirm in `coop.log` that the fix ran for the intended entity. `Play-Coop.cmd` can rebuild the instance from an older payload. If unsure, compare `instance\coop.asi` with `build\release\bin\coop.dll` by SHA-256.
 6. Test relevant exceptions: police, mission vehicles, scripted NPCs, and multiplayer mirrors. Check that the fix skips them when appropriate, then remove temporary logging.
 
+## Loading-screen crash in a deeply nested instance (1.0 US)
+
+If `crash.log` reports a write to `00000024` with `00823FD0` and `00538966`, `005389A4` or `005389C4` on the stack, check the instance path. GTA can pass a failed file open to its read, seek or line-reading code. A gameplay probe may pass because its temporary directory is shorter.
+
+`CFileMgr::Initialise` (`0x5386F0`) records the working directory. `SetDir` (`0x5387D0`) builds paths in a 128-byte buffer at `0xB71A60`, immediately before the stored root at `0xB71AE0`. The startup suffix `\data\decision\allowed\` and terminating NUL leave 104 bytes for the working directory in the Windows ANSI code page.
+
+The pack's `vorbisFile.dll` uses the Windows short path for both the working directory and ASI loading when needed. Mixing long and short names can trigger a false duplicate `modloader` warning. If no short name fits, move the pack closer to the drive root. Verify with `instance\Play-Modpack.cmd` from the actual install path and check that the menu responds.
+
 ## NPCs standing still after a scripted task (1.0 US)
 
 A scripted task can **replace** the task in its slot. GTA deletes the old task and does not restore it when the script finishes. Check all five primary slots on the owning client before assignment, during the response and after it ends. `ActivePrimaryTaskType` reports only the first occupied slot.

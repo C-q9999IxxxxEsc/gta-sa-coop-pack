@@ -5,11 +5,14 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+from tools.gameplay_tests import native
 
 LAUNCHER_DIR = Path(__file__).resolve().parent.parent / "launcher"
 INSTANCE_PS1 = LAUNCHER_DIR / "Instance.ps1"
@@ -55,6 +58,32 @@ def run_instance(*args: str) -> subprocess.CompletedProcess[str]:
         *args,
     ]
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+
+@unittest.skipUnless(os.name == "nt" and native.build.CXX.exists(), "requires Windows and llvm-mingw")
+class LoaderPathTest(unittest.TestCase):
+    def test_game_and_asi_use_the_same_safe_directory(self):
+        exe = native.compile_cached("loader_paths", [native.TESTS / "loader_paths.cpp"], [])
+        loader = native.compile_cached("loader", [native.ROOT / "src/loader/app/entry/main.cpp"], [], dll=True)
+        plugin = native.compile_cached("test_hot_mod", [native.TESTS / "test_hot_mod.cpp"],
+                                       [native.ROOT / "modpack/hot-reload"], dll=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            for length in (104, 105, 123):
+                with self.subTest(length=length):
+                    padding = length - len(tmp.encode("mbcs")) - 1
+                    if padding < 1:
+                        self.skipTest("temporary directory already exceeds the test path length")
+                    game = Path(tmp) / ("x" * padding)
+                    game.mkdir()
+                    if length > 104:
+                        alias = ctypes.create_unicode_buffer(260)
+                        n = ctypes.windll.kernel32.GetShortPathNameW(str(game), alias, len(alias))
+                        if not n or n >= len(alias) or len(alias.value.encode("mbcs")) > 104:
+                            self.skipTest("no usable Windows short name on this volume")
+                    shutil.copyfile(exe, game / "game.exe")
+                    shutil.copyfile(loader, game / "loader.dll")
+                    shutil.copyfile(plugin, game / "fixture.asi")
+                    subprocess.run([game / "game.exe"], cwd=game, check=True, timeout=15)
 
 
 class LauncherTest(unittest.TestCase):

@@ -77,7 +77,7 @@ def ticks(directory, run, calibration=False, legacy_handling=None):
             yaw = car["turn_rad_s"][2]
             model_id = car["model"]
             control_segment = row.get("control_segment", 0)
-            segment = (car["id"], row.get("repositions", 0), model_id, control_segment)
+            segment = (car["id"], model_id, control_segment)
         heading = car["heading_rad"]
         vx, vy = car["vel_mps"][:2]
         speed = vy*math.cos(heading) - vx*math.sin(heading)

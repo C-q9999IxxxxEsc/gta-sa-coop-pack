@@ -17,19 +17,11 @@ struct Config {
 
     float arrivalRadius = 18.0f;
     float waypointAutoClearGraceRadius = 45.0f;
-    float stuckTimeoutSeconds = 1.6f;
     float boardingTimeoutSeconds = 14.0f;
 
     bool allowCops = false;
     bool allowRivalGangs = false;
 
-    // Autonomous Pure Pursuit / Speed Controller / Recovery tuning ([DriverAI]).
-    float laneOffsetMeters = 2.0f;
-    float minLookaheadMeters = 6.0f;
-    float maxLookaheadMeters = 24.0f;
-    float normalMaxLatAccel = 5.4f;
-    float hurryMaxLatAccel = 11.5f;
-    bool enableEmergencyReposition = true;
     PlannerSettings planner;
     bool debugLogging = false;
     int maxLogMiB = 256;

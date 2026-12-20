@@ -58,13 +58,14 @@ _FLOAT_CONFIG_KEYS = {
     },
     "trajectory": {
         "horizonSec", "dtSec", "desiredSpeedMps", "comfortLatAccelMps2", "maxLatAccelMps2",
-        "comfortBrakeMps2", "emergencyBrakeMps2", "maxAccelMps2", "steerRateRadS",
+        "comfortBrakeMps2", "cornerBrakeMps2", "emergencyBrakeMps2", "maxAccelMps2", "steerRateRadS",
         "followStandstillGapM", "followTimeHeadwaySec", "hardStaticMarginM", "clearanceRecoveryM",
         "hardVehicleMarginM", "hardPedMarginM", "hardUncSigmaScale", "hardPedUncertaintyScale",
         "hardUncMaxLongM", "hardUncMaxLatM", "maxTrackingErrorM", "softStaticBufferM",
         "softDynamicBufferM", "softUncSigmaScale", "softUncMaxLongM", "softUncMaxLatM",
         "riskTimeDecaySec", "huberLaneDeltaM", "wProgress", "wSpeed", "wLane",
-        "wOpposingLane", "wComfort", "wStaticBuffer", "wDynamicRisk", "pedestrianRiskScale", "previousTailPenalty",
+        "wOpposingLane", "wComfort", "wTracking", "wSkid", "wStaticBuffer", "wDynamicRisk",
+        "pedestrianRiskScale", "previousTailPenalty",
     },
     "follow": {
         "crossTrackGain", "headingGain", "steerRateRadS", "speedKp", "disturbanceKi",
@@ -75,7 +76,7 @@ _FLOAT_CONFIG_KEYS = {
 _BOOL_CONFIG_KEYS = {
     "path": {"allowOccupiedBypass"},
     "prediction": {"includeVehicles", "includePedestrians", "includeEgoAsLeader"},
-    "trajectory": {"checkTerminalStop", "allowReverseEscape", "hardPredictedCollisions",
+    "trajectory": {"checkTerminalStop", "allowReverseEscape", "reverseOnStaticStall", "hardPredictedCollisions",
                    "hardStaticObstacles", "hardTrackingCutoff"},
     "follow": set(),
 }

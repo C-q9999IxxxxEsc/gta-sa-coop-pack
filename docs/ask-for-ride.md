@@ -25,36 +25,13 @@ Defined in [src/client/shared/api/VehicleDriveApi.h](../src/client/shared/api/Ve
 
 - **`copyWaypointRoute` / `planRoadRoute`**: copies 3D points from A* over `ThePaths` (`0x96F050`). The radar and driver both interpolate road elevation at the car's position. A bridge more than 3.5 m above or below the vehicle cannot keep the route locked just because its XY coordinates match. A short lane change on the same road keeps the route stable. Map pins only specify XY; when two roads overlap exactly, place the pin a little farther along the intended road.
 - **Road search marks**: the nearest-node search clears and sets `0x200` in `CPathNode` flags (1.0 US `0x44F926`, `0x44F9C9`, `0x44FA96`, `0x44FB3B`). This temporary marker can persist around the player. Rejecting marked nodes put the junction pickup on the opposite carriageway about 18 m away. GPS ignores the marker while still filtering water, parking and roadblocks.
-- **`nearestRoadPoint`**: queries the nearest valid drivable road node (`GpsLogic::SelectStartRoadNode` / `IsValidRoadNode`) and road-link heading for emergency stuck repositioning.
 - **`setControlOverride` / `clearControlOverride`**: installs a short-TTL (250 ms) override inside `Vehicles.cpp`'s existing hook on `CCarCtrl::SteerAICarWithPhysics` (`0x437C20`), writing `CVehicle::m_fSteerAngle` (`+0x494`), `m_fGasPedal` (`+0x49C`), `m_fBrakePedal` (`+0x4A0`), and `bIsHandbrakeOn` (`+0x428` bit 5) directly inside GTA's physics loop without fighting GTA's stock AI. The 250 ms TTL ensures hot-reloads or crashes never leave a vehicle stuck under stale controls.
 
-## Legacy Pure Pursuit driver (`driver_ai.h` / `driver_ai.cpp`)
-
-Set `[Planner] Enabled=0` to use the previous direct-physics controller. Both drivers
-fall back to stock SCM commands if the control bridge is unavailable.
-
-1. **Pure Pursuit path tracking (`ComputePurePursuit`)**
-   - Projects the vehicle onto the verified GPS road polyline, applies a configurable right-hand lane offset (`LaneOffsetMeters`, tapered smoothly to `0` over the final 35 m), and selects a speed-adaptive lookahead point $L_d = \text{clamp}(L_{\min} + 0.50 v, L_{\min}, L_{\max})$.
-   - Computes curvature $\kappa = 2 \cdot \text{localLeft} / L^2$ and steering angle $\delta = \text{atan}(W \cdot \kappa)$ in GTA SA 1.0 US's verified sign convention (`+` = left, `-` = right), rate-limited and clamped to the vehicle's actual `tHandlingData::m_fSteeringLock` (`+0xA0`).
-2. **Speed Controller (`ComputeTargetSpeed` + `ComputeLongitudinalControl`)**
-   - Caps target speed using the minimum of: user cruise speed (`Normal` / `Hurry`), proactive cornering speed $\sqrt{a_{\text{lat,max}} / \kappa_{\max}}$ scanned along upcoming 3-point Menger road curvature, smooth arrival braking ramp inside 55 m, and obstacle speed caps.
-   - Attenuates throttle under heavy steering to prevent RWD corner spinouts, modulates service brakes cleanly without locking the handbrake at speed, and engages the handbrake once stationary.
-3. **Obstacle Avoidance (`EvaluateObstacles`)**
-   - **Static pitch-aware lidar whiskers**: 5 forward rays (`0°`, `±15°`, `±38°`) and 2 rear rays (`±162°`) via `CWorld::ProcessLineOfSight` (`0x56BA00`) with `vehicles = false`, `CWorld::pIgnoreEntity` (`0xB7CD68`) ignoring self, and slope filtering (`IsDrivableGroundHit` ignoring uphill pavement normals `normal.z > 0.62` on San Fierro hills) detect static walls, buildings, poles, trees, and barriers, braking before impact and biasing steering away from curbs/walls.
-   - **Dynamic entity scanner & lane-shift overtaking**: checks `PedPool` and `VehiclePool` for pedestrians, traffic in the passing lane and cars closing from behind. The controller checks the initial lane change separately from the space alongside the queue, holds the offset while passing and merges after clearing traffic.
-4. **Intersection decisions and local path planning (`traffic_plan.cpp`)**
-   - Every 120 game ms, preview 20–50 m along the lane in 2 m steps. A change of heading over 12 m signals an approaching turn. Slow before it, check room on the exit, commit when clear and finish the turn. On straight roads, approaching cross traffic can also trigger a yield. This estimates conflicts from road geometry and nearby movement; it does not read traffic signals.
-   - Compare staying in lane with moving left or right from the car's actual position. Check nearby traffic, pedestrian motion, side rays, closing traffic from behind, and available distance before the next obstruction. Penalize larger shifts, avoid changing sides mid-pass and suppress new passes in tight turns. The winning offset feeds Pure Pursuit; immediate braking remains active every frame.
-5. **Multi-stage Stuck Recovery Watchdog (`StepAutonomousDriver`)**
-   - A planned queue or yield gets up to 9.5 s normal / 6.5 s Hurry before the stuck timer runs. Other brief moving conflicts get 1.4 s / 0.5 s. Check both rear world rays and approaching vehicles and pedestrians before and during a reverse.
-   - **Stage 1 (`Reversing`)**: backs up (`gas = -0.72`) turning opposite the open side so the nose swings toward free space (stopping early if rear whiskers detect an obstacle).
-   - **Stage 2 (`ForwardSwing`)**: pulls forward gently with counter-steer to clear the blockage before handing back to Pure Pursuit.
-    - **Stage 3 (`EmergencyReposition`)**: if flipped upside down (`up.z < 0.30` for 1.3 s) or trapped across repeated recovery cycles, repositions onto the next GPS road node / `nearestRoadPoint` via `SET_CAR_COORDINATES` (`0x00AB`) + `SET_CAR_HEADING` (`0x0175`), zeroes linear/angular velocity, and resumes driving. Ground lookup starts just above the selected road node to avoid landing on a bridge overhead.
+If the co-op physics bridge is unavailable, the ride falls back to GTA's stock waypoint-driving commands.
 
 ## Live trajectory planner
 
-The live planner is enabled by default, including for existing INIs without a `[Planner]`
-section. An explicit `Enabled=0` in that section is preserved. At the configured interval the
+The live trajectory planner is always used for ride driving. At the configured interval the
 planner copies the current GPS route and nearby live GTA pools into owning world snapshots,
 predicts nearby vehicles and pedestrians, checks candidate trajectories, then runs `FollowPlan`
 on every game tick to refresh the co-op physics override. `WhiskerGuard=1` adds
@@ -62,27 +39,27 @@ an optional static-wall speed/stop guard.
 
 The planner applies a selected trajectory only when its hard feasibility checks pass. If route
 geometry is missing, no safe candidate is available, or the plan expires, it brakes and retries;
-it does not execute the planner's minimum-violation fallback or silently switch to the legacy
-controller. `AskForRideGetPlannerStateV1` exposes current planner status and candidate/actor counts
+it does not execute the planner's minimum-violation fallback or switch to another controller.
+`AskForRideGetPlannerStateV1` exposes current planner status and candidate/actor counts
 without changing the original probe-state ABI.
 
 Selected runtime settings are in `scripts/AskForRide.ini`:
 
 | Setting | Default | Purpose |
 |---|---:|---|
-| `Enabled` | `1` | Use the live trajectory planner. Set to `0` for Pure Pursuit. |
 | `DebugLogging` | `0` | Set to `1` to arm a single continuous recording when the plugin loads. |
 | `MaxLogMiB` | `256` | Maximum size of each `.ride` file, in MiB (1–1024). |
 | `PreviousTailPenalty` | `0.15` | Extra cost for continuing the previous trajectory. A fresh plan can still follow the same lane. |
 | `LaneCenteringWeight` | `0.04` | Cost of lateral deviation from the preferred lane. The opposing-lane penalty is separate. |
 | `DynamicRiskBufferMeters` | `0.55` | Extra clearance around predicted vehicles and pedestrians, in addition to prediction uncertainty. |
 | `DynamicRiskWeight` | `2.50` | Weight of the time-discounted penalty for entering that buffer (`dynRisk`). |
-| `ComfortWeight` | `0.04` | Weight of the penalty for acceleration, jerk, lateral acceleration, rapid steering and skidding (`comf`). |
+| `ComfortWeight` | `0.04` | Weight of the penalty for acceleration, jerk, lateral acceleration and rapid steering (`comf`). |
+| `HardTrackingCutoff` | `1` | Reject peak tracking error above 3 m. With `0`, charge 0.10 per excess metre instead. |
 | `SpeedWeight` | `2.50` | Weight of the mean squared fractional shortfall below the requested speed (`spd`). |
 | `ProgressWeight` | `6.50` | Reward weight for distance traveled along a candidate path (`prog`). |
 | `StaticBufferWeight` | `1.00` | Weight of the soft static-obstacle clearance penalty (`stBuf`). |
 | `HardStaticObstacles` | `1` | Reject paths whose swept volume hits sampled static collision geometry, including buildings. |
-| `ClearanceRecoveryMeters` | `2.5` | Maximum total forward travel to regain the full static margin after a stall. Set to `0` to disable, or increase up to `6` for longer obstacles. |
+| `ClearanceRecoveryMeters` | `2.5` | Maximum travel in either direction to regain the full static margin. Set to `0` to disable clearance recovery and automatic reverse. Maximum `6`. |
 | `HardPredictedCollisions` | `0` in the managed test instance | Keep predicted vehicle/pedestrian conflicts as risk penalties rather than hard rejections. |
 | `ReplanIntervalMs` | `75` | Snapshot/replan cadence; controls are still refreshed every tick. |
 | `HorizonSeconds` | `2.5` | Trajectory and path-search horizon. |
@@ -93,12 +70,38 @@ Selected runtime settings are in `scripts/AskForRide.ini`:
 | `HardVehicleMarginMeters` / `HardPedMarginMeters` | `0.15` / `0.40` | Predicted vehicle and pedestrian margins apply during clearance recovery and when `HardPredictedCollisions=1`. Traffic risk remains scored in ordinary driving. |
 | `FollowCrossTrackGain`, `FollowHeadingGain`, `FollowSpeedKp` | `0.80`, `1.05`, `3.8` | `FollowPlan` tracking gains. |
 
+Both cutoff modes score tracking error and skidding independently of `ComfortWeight`. The tracking
+cost adds 0.05 times the squared peak error in metres up to the cutoff and 3 times the fraction
+of axle substeps spent skidding or locked above 0.5 m/s. For example, 2 m of error costs 0.20
+and skidding for 20% of the rollout costs 0.60. In offline simulation, `trajectory.wTracking`
+and `trajectory.wSkid` set these weights.
+
 After 0.5 s at or below 0.5 m/s with no feasible plan, the driver can try a slow forward departure
 if a static part is already inside the normal margin. Each such part must have positive clearance
 and retain or increase that clearance throughout the manoeuvre, allowing for floating-point roundoff.
 The driver checks swept motion and requires every part to regain the normal margin within the configured
 distance. Replanning retains the distance already travelled. Other obstacles keep their normal margins.
-Recovery targets 3 m/s, rejects speeds above 4 m/s and ends when ordinary planning succeeds.
+Forward recovery targets 3 m/s and rejects speeds above 4 m/s.
+
+Automatic reverse requires `HardStaticObstacles=1` and a standstill (at most 0.1 m/s). Inside
+the static margin, the planner tries reverse after 0.5 s if forward recovery cannot clear the
+obstacle. When holding is feasible, it waits 1.5 s and requires a solid blocking the next 2.5 m
+with no clear forward departure. Traffic alone cannot trigger a retreat. The planner checks five
+reverse arcs through braking, enforces traffic clearance even with `HardPredictedCollisions=0`,
+and keeps the same distance budget while restoring clearance. It drops the margin exception
+as soon as the car clears the obstacle. A full static-object buffer disables the attempt.
+
+Replanning preserves the original start time: reverse targets 3.2 m/s, starts braking after
+1.35 s and ends by 2.35 s. A blocked rear or a cleared departure can end the attempt earlier.
+With `WhiskerGuard=1`, the rear rays guard reverse travel. Incident replays use the same gate;
+set `trajectory.reverseOnStaticStall` to `false` to compare against forward-only recovery.
+
+The planner works backwards from each bend, reducing available braking as cornering uses more
+grip. It applies the slope contribution separately. The approach assumes normal braking
+(9.5 m/s² live) so that extra braking capacity stays in reserve. When the car is already too fast
+for the bend, `Cruise`, `Moderate` and `Slow` can request up to 12 m/s². A lower requested speed on a
+straight road does not trigger this correction. `Follow` and stop profiles retain their own limits.
+In offline simulation, `trajectory.cornerBrakeMps2` caps the correction.
 
 The follower uses measured vehicle pitch for braking. The axle model projects gravity along the slope
 and back into the horizontal plane used for speed and distance. Downhill braking reserves additional
@@ -114,7 +117,7 @@ Steep slopes, unexpected traffic and collisions can still cause prediction error
 
 ### Capture and replay one ride
 
-With `[Planner] Enabled=1`, leave `DebugLogging=0` and press **F6** before asking for a ride.
+Leave `DebugLogging=0` and press **F6** before asking for a ride.
 The game confirms `RIDE LOG ON - ONE TRIP`. `RIDE [REC]` appears when the planner starts
 driving. Press **F6** again to stop early or cancel before boarding. Recording switches off
 at arrival or exit. Press F6 during a ride to start a new file at the next replan.
@@ -185,13 +188,13 @@ the GPS preview available at each rollout's start. Neither mode simulates collis
 
 ## Ride states, controls & configuration
 
-Configured via `scripts/AskForRide.ini` (`[General]`, `[DriverAI]`, `[Planner]`, and `[Keys]`):
+Configured via `scripts/AskForRide.ini` (`[General]`, `[Planner]`, and `[Keys]`):
 
 | Phase | HUD status | Controls (with default `HOST` keys) |
 |---|---|---|
 | `Boarding` | `BOARDING` | `[X]` Cancel Ride |
 | `WaitingForWaypoint` | `SET DESTINATION` | `[ESC]` Mark Spot on Map, `[X]` Get Out |
-| `Driving` | `EN ROUTE <m>` / `HURRY <m>` / `RECOVERING <m>` | `[Y]` Hurry Up! / Slow Down, `[N]` Pull Over, `[ESC]` Change Map Marker, `[X]` Stop & Get Out |
+| `Driving` | `EN ROUTE <m>` / `HURRY <m>` | `[Y]` Hurry Up! / Slow Down, `[N]` Pull Over, `[ESC]` Change Map Marker, `[X]` Stop & Get Out |
 | `PulledOver` | `PULLED OVER` | `[N]` Resume Ride, `[ESC]` Change Map Marker, `[X]` Get Out |
 | `Arrived` | `ARRIVED` | `[ESC]` Mark New Destination, `[X]` Get Out |
 | `Exiting` | `STOPPING` | Holds vehicle strictly braked until CJ steps out, then hands driver back to ambient traffic |
@@ -205,7 +208,7 @@ Configured via `scripts/AskForRide.ini` (`[General]`, `[DriverAI]`, `[Planner]`,
 Run from the checkout with a managed instance and free-roam save:
 
 - `python tools/test.py waypoint/san-fierro-airport-decks --game` — keep one waypoint while moving the car from the access road to the expressway and back at `(-1510.375, -290.625)`. The route must start at area 25 nodes `746 → 409 → 746`, holding each selection through a GPS refresh. A second pin on the expressway must survive passing underneath and clear on the upper road.
-- `python tools/test.py ask-for-ride/dense-traffic --game` — in Hurry mode, pass eight staggered cars on Grove Street, merge and reach the open stretch 32 m beyond the queue within 8.5 game seconds at 14 m/s or more. The probe checks vehicle health, clearance, GPS stability, minimum speed and recovery counters.
+- `python tools/test.py ask-for-ride/dense-traffic --game` — in Hurry mode, pass eight staggered cars on Grove Street, merge and reach the open stretch 32 m beyond the queue within 8.5 game seconds at 14 m/s or more. The probe checks vehicle health, clearance, GPS stability and minimum speed.
 
 ### Closed-loop offline driving
 
@@ -356,7 +359,7 @@ python -m tools.gameplay_tests.ride_world build/test-runs/<run_id>
 
 Open `world.html` in the run folder. Play or scrub the ride, step with the arrow keys, and hover for a model, handle and world coordinates. Arrows show one second of motion at the sampled velocity. Vehicle rectangles use the collision bounds and heading, ignoring tilt. The blue line is the radar GPS route; it can differ from the route cached by the driver. Yellow arrows show lane anchors on links touching the route. Playback uses the recorded times and does not simulate how traffic would respond to a different driver.
 
-The probe samples every distinct game tick and saves `dt_s` (`game::TimeStep()/50`) alongside the integer game clock. Older captures used the first available frame in each 50 game ms interval, plus phase and recovery transitions, so some input changes are missing. Use the actual timestamps for derivatives. Positions are world XYZ in metres, headings in radians (zero north, positive left). A vehicle or pedestrian handle identifies a pool allocation within a run; keep the two pools separate and expire tracks after disappearance. No raw pointers are saved.
+The probe samples every distinct game tick and saves `dt_s` (`game::TimeStep()/50`) alongside the integer game clock. Use the actual timestamps for derivatives. Positions are world XYZ in metres, headings in radians (zero north, positive left). A vehicle or pedestrian handle identifies a pool allocation within a run; keep the two pools separate and expire tracks after disappearance. No raw pointers are saved.
 
 | File | Contents and joins |
 |---|---|
@@ -580,12 +583,11 @@ python -m tools.gameplay_tests.ride_world build/test-runs/<run_id> --source alte
 
 ### Diagnosing a stop
 
-Run `python tools/test.py --diagnose build/test-runs/<run_id>`. For a stall (below 1 m/s for a second), entry into reverse, or an interrupted ride, `stop` shows the last such event, the six nearest entities and their positions over the preceding two game seconds. Inspect `timeline.jsonl` for the whole ride, sampled about every 250 game ms and at stall and recovery transitions.
+Run `python tools/test.py --diagnose build/test-runs/<run_id>`. For a stall (below 1 m/s for a second) or an interrupted ride, `stop` shows the last such event, the six nearest entities and their positions over the preceding two game seconds. Inspect `timeline.jsonl` for the whole ride, sampled about every 250 game ms.
 
 Run `python -m tools.gameplay_tests.traffic_map build/test-runs/<run_id>` to write `stop.svg` beside the timeline. Forward is up. The diagram shows relative positions, motion trails, the pursuit target and world rays. Symbols approximate vehicle size. A change in `driver_seated`, `driver_state` or `driver_health` can distinguish a driver leaving the car from a navigation failure.
 
 - `nearby` covers vehicles and live on-foot pedestrians within 38 m horizontally and 6 m vertically. `ahead`, `right` and `dz` are relative metres; `rel_fwd` and `rel_right` are relative m/s. Track a person or vehicle by kind and pool handle. `heading` is in radians.
-- The optional `AskForRideGetProbePlanV1` export adds `rays` (left outer, left inner, centre, right inner, right outer, rear left, rear right), the Pure Pursuit aim point, requested `shift` and actual commanded `lane_shift` in metres (negative left). `decision`: 0 cruise, 1 approach, 2 yield, 3 commit, 4 clear, 5 queue, 6 recovery.
-- `candidates` lists lane, left and right as `[free metres, conflict]`. Conflict codes: 0 clear, 1 traffic, 2 crossing, 3 pedestrian, 4 wall, 5 rear traffic, 6 bend or too little route. `100` means no detected constraint within the preview. The original ASI can still be compared with `--asi PATH`; it lacks the planning export.
+- `AskForRideGetPlannerStateV1` reports live planner status, candidate and world-snapshot counts, selected path/profile and target speed. The V1 ride-state layout remains stable; its retired recovery fields are reserved and always zero.
 
-Initial comparison: the existing driver completed 2/5 rides (78.6 s and 94.5 s). A trial that predicted overlapping crossing times 2–3 seconds ahead completed 1/5 (79.2 s) and was reverted. Five of the seven failures clustered around the turn from `(1769, -1470)` to `(1749, -1438)`. Inspect queueing and recovery there before tuning the deadline. These small batches are diagnostic, not estimates of the overall success rate.
+Historical comparison before the live planner: the previous driver completed 2/5 rides (78.6 s and 94.5 s). A trial that predicted overlapping crossing times 2–3 seconds ahead completed 1/5 (79.2 s) and was reverted. Five of the seven failures clustered around the turn from `(1769, -1470)` to `(1749, -1438)`. These small batches are diagnostic, not estimates of the overall success rate.

@@ -144,24 +144,12 @@ Config ParseConfigText(const std::string& text) {
             else if (key == "ARRIVALRADIUS") cfg.arrivalRadius = ParseFloat(val, cfg.arrivalRadius, 5.0f, 60.0f);
             else if (key == "WAYPOINTAUTOCLEARGRACERADIUS") {
                 cfg.waypointAutoClearGraceRadius = ParseFloat(val, cfg.waypointAutoClearGraceRadius, 0.0f, 120.0f);
-            } else if (key == "STUCKTIMEOUTSECONDS") {
-                cfg.stuckTimeoutSeconds = ParseFloat(val, cfg.stuckTimeoutSeconds, 0.0f, 60.0f);
             } else if (key == "BOARDINGTIMEOUTSECONDS") {
                 cfg.boardingTimeoutSeconds = ParseFloat(val, cfg.boardingTimeoutSeconds, 4.0f, 60.0f);
             } else if (key == "ALLOWCOPS") cfg.allowCops = ParseBool(val, cfg.allowCops);
             else if (key == "ALLOWRIVALGANGS") cfg.allowRivalGangs = ParseBool(val, cfg.allowRivalGangs);
-        } else if (section == "DRIVERAI") {
-            if (key == "LANEOFFSETMETERS") cfg.laneOffsetMeters = ParseFloat(val, cfg.laneOffsetMeters, -4.0f, 4.0f);
-            else if (key == "MINLOOKAHEADMETERS") cfg.minLookaheadMeters = ParseFloat(val, cfg.minLookaheadMeters, 3.0f, 18.0f);
-            else if (key == "MAXLOOKAHEADMETERS") cfg.maxLookaheadMeters = ParseFloat(val, cfg.maxLookaheadMeters, 8.0f, 45.0f);
-            else if (key == "NORMALMAXLATACCEL") cfg.normalMaxLatAccel = ParseFloat(val, cfg.normalMaxLatAccel, 2.0f, 12.0f);
-            else if (key == "HURRYMAXLATACCEL") cfg.hurryMaxLatAccel = ParseFloat(val, cfg.hurryMaxLatAccel, 3.0f, 16.0f);
-            else if (key == "ENABLEEMERGENCYREPOSITION") {
-                cfg.enableEmergencyReposition = ParseBool(val, cfg.enableEmergencyReposition);
-            }
         } else if (section == "PLANNER") {
-            if (key == "ENABLED") cfg.planner.enabled = ParseBool(val, cfg.planner.enabled);
-            else if (key == "DEBUGLOGGING") cfg.debugLogging = ParseBool(val, cfg.debugLogging);
+            if (key == "DEBUGLOGGING") cfg.debugLogging = ParseBool(val, cfg.debugLogging);
             else if (key == "MAXLOGMIB") cfg.maxLogMiB = ParseInt(val, cfg.maxLogMiB, 1, 1024);
             else if (key == "WHISKERGUARD") cfg.planner.whiskerGuard = ParseBool(val, cfg.planner.whiskerGuard);
             else if (key == "HARDPREDICTEDCOLLISIONS") cfg.planner.hardPredictedCollisions = ParseBool(val, cfg.planner.hardPredictedCollisions);
@@ -229,12 +217,6 @@ Config ParseConfigText(const std::string& text) {
     }
     if (cfg.waypointAutoClearGraceRadius > 0.0f && cfg.waypointAutoClearGraceRadius < cfg.arrivalRadius) {
         cfg.waypointAutoClearGraceRadius = cfg.arrivalRadius;
-    }
-    if (cfg.maxLookaheadMeters < cfg.minLookaheadMeters) {
-        cfg.maxLookaheadMeters = cfg.minLookaheadMeters;
-    }
-    if (cfg.hurryMaxLatAccel < cfg.normalMaxLatAccel) {
-        cfg.hurryMaxLatAccel = cfg.normalMaxLatAccel;
     }
     if (cfg.planner.hurrySpeedMps < cfg.planner.normalSpeedMps) {
         cfg.planner.hurrySpeedMps = cfg.planner.normalSpeedMps;

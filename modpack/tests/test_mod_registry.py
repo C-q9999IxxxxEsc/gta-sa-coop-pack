@@ -387,6 +387,36 @@ class ModpackSyncAndCliTests(unittest.TestCase):
             self.assertEqual((self.game / "vorbisFile.dll").read_bytes(), b"third-party-asi-loader")
             self.assertFalse((self.game / "vorbisHooked.dll").exists())
 
+    def test_local_build_stages_full_launcher_and_keeps_player_state(self):
+        self._put(self.repo, "build/release/build-info.json",
+                  b'{"version":"0.1.0","buildId":"abc123-dirty","dirty":true}')
+        self._put(self.repo, "modpack/PLAYER-README.md", b"welcome")
+        for name in ("Play-Coop.cmd", "Launcher.ps1", "Updater.ps1", "Instance.ps1", "Reset-Instance.cmd"):
+            self._put(self.repo, "modpack/launcher/" + name, name.encode())
+        with self._patch_modpack_paths(), mock.patch.object(modpack_mod, "_run_build"):
+            with self.assertRaisesRegex(ValueError, "Commit changes"):
+                modpack_mod.assemble()
+            pack = modpack_mod.assemble(local=True)
+            self.assertEqual(pack, self.repo / "dist/local")
+            self.assertTrue((pack / "Play-Coop.cmd").is_file())
+            self.assertTrue((pack / "Launcher.ps1").is_file())
+            self.assertTrue((pack / "payload/scripts/DepMod.asi").is_file())
+            release = modpack_mod.assemble(allow_dirty=True, no_zip=True)
+            self.assertEqual((pack / "manifest.json").read_bytes(), (release / "manifest.json").read_bytes())
+            self.assertFalse(modpack_mod.read_json(pack / "launcher-config.json")["checkUpdates"])
+            keep = ["instance/scripts/TestMod.ini", "local-mods/custom.asi", "launcher-config.json"]
+            for path in keep:
+                self._put(pack, path, b"user settings")
+            self._put(pack, "payload/stale.asi", b"removed")
+            self._put(self.repo, "build/release/bin/TestMod.asi", b"testmod-v2")
+            modpack_mod.assemble(local=True)
+            for path in keep:
+                self.assertEqual((pack / path).read_bytes(), b"user settings")
+            self.assertFalse((pack / "payload/stale.asi").exists())
+            entries = {e["path"]: e for e in modpack_mod.read_json(pack / "manifest.json")["files"]}
+            self.assertEqual(entries["scripts/TestMod.asi"]["sha256"], sha256_bytes(b"testmod-v2"))
+            self.assertFalse(list(pack.parent.glob("*.zip")))
+
     def test_create_instance_handles_split_vorbis_base_game(self):
         base = Path(self.tmp.name) / "base_gta"
         out = Path(self.tmp.name) / "out_instance"

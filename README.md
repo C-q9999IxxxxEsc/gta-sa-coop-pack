@@ -46,6 +46,8 @@ python -m unittest discover -s modpack/tests -v
 python tools/modpack.py build --dependencies path\to\modpack-dependencies.zip
 ```
 
+For the full local launcher with the same components as a release, run `python tools/modpack.py build --local` and open `dist\local\Play-Coop.cmd`. This also works with uncommitted changes. See [local builds](modpack/README.md#play-a-local-build) for rebuild behavior.
+
 For fast local iteration directly from git (incremental compile + sync of chosen mods without building ZIPs):
 
 ```powershell

@@ -145,8 +145,7 @@ struct TrafficRide : Scenario {
         if (!Expect(v && rideState.phase == 3 && rideState.usingDirectPhysics && rideState.usingGpsRoute,
                     "lost GPS-driven ride")) return false;
         minSpeedDuringPass = std::min(minSpeedDuringPass, v->MoveSpeed().Length() * 50.f);
-        return Expect(rideState.reverseCount == 0 && rideState.repositionCount == 0, "recovery during pass") &&
-               Expect(gpsRouteSwitches == 0 && gps::DebugState().waypoint.nodes >= 2, "lost or switched GPS route") &&
+        return Expect(gpsRouteSwitches == 0 && gps::DebugState().waypoint.nodes >= 2, "lost or switched GPS route") &&
                Expect(minSpeedDuringPass >= 3.5f, "driver nearly stopped instead of passing");
     }
 
@@ -161,8 +160,6 @@ struct TrafficRide : Scenario {
 
     void Metrics(std::ostream& out) const override {
         out << ",\"min_speed_during_pass\":" << minSpeedDuringPass
-            << ",\"reverse_count\":" << rideState.reverseCount
-            << ",\"reposition_count\":" << rideState.repositionCount
             << ",\"gps_route_switches\":" << gpsRouteSwitches;
     }
 };

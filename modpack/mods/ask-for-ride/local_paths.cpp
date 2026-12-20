@@ -3,6 +3,9 @@
 namespace askride::planning {
 namespace {
 using namespace geometry;
+constexpr float kHardMargin = .05f;
+constexpr float kInitialEscapeWindowM = 3.f;
+constexpr float kCurvatureTolerance = .0001f;
 
 struct Box {
     Vec2 center, right, forward, half;
@@ -90,6 +93,7 @@ struct Node {
     Knot knot;
     float offset;
     float clearance{};
+    float fixedClearance{1e6f};
 };
 struct Edge {
     int from, to;
@@ -108,6 +112,11 @@ struct Section {
     Knot mid;
     float lo, hi;
 };
+
+bool StaticBlocked(float prevFixed, float currFixed, float activeMargin, float hardMargin) {
+    if (currFixed < hardMargin) return true;
+    return currFixed < activeMargin && currFixed < prevFixed - .005f;
+}
 
 // Locate crossings in route order. A long chord must still pass through the
 // skipped road sections, and its offsets must be comparable to shorter edges.
@@ -133,47 +142,82 @@ bool CrossSections(const CandidatePath& path, const std::array<Section,kMaxLayer
 // Sample the oriented footprint at small intervals, including both endpoints. A
 // vehicle or pedestrian marks the connection as conditional, never solid.
 Edge Connect(int from, int to, const std::vector<Node>& nodes, const std::vector<Box>& boxes,
-             SolidPart ego, float spacing, float limit, float margin) {
+             SolidPart ego, float spacing, float limit, float startFixed,
+             float activeMargin, float hardMargin) {
     const Knot& a = nodes[from].knot;
     const Knot& b = nodes[to].knot;
     Sampler sample{{},spacing};
     sample.path.points.push_back({{a.p.x,a.p.y,a.z},std::atan2(-a.tangent.x,a.tangent.y),a.curvature,0});
     sample.next = spacing;
-    if (!sample.Append(a,b,true) || sample.path.maxAbsCurvaturePerM > limit+.0001f)
+    if (!sample.Append(a,b,true) || sample.path.maxAbsCurvaturePerM > limit+kCurvatureTolerance)
         return {from,to,{},3};
     Clearance gap;
-    for (const auto& p : sample.path.points) {
+    const bool escapeWindow = from == 0 && startFixed > hardMargin && startFixed < activeMargin;
+    bool clearedMargin = !escapeWindow;
+    float prevFixed = startFixed;
+    float statusFixed = escapeWindow ? 1e6f : startFixed;
+    for (size_t i = 0; i < sample.path.points.size(); ++i) {
+        const auto& p = sample.path.points[i];
         Vec2 tangent{-std::sin(p.headingRad),std::cos(p.headingRad)};
-        gap.Check(Footprint(ego,XY(p.position),tangent,p.position.z,false),boxes);
-        if (gap.fixed < margin) break;
+        const Box footprint = Footprint(ego,XY(p.position),tangent,p.position.z,false);
+        Clearance pointGap;
+        pointGap.Check(footprint,boxes);
+        gap.Check(footprint,boxes);
+        const float pointFixed = pointGap.fixed;
+        const bool passedEscapeWindow = p.distanceM > kInitialEscapeWindowM ||
+            (i + 1 == sample.path.points.size());
+        if (StaticBlocked(prevFixed,pointFixed,activeMargin,hardMargin) ||
+            (clearedMargin && pointFixed < activeMargin) ||
+            (escapeWindow && !clearedMargin && pointFixed < activeMargin && passedEscapeWindow)) {
+            return {from,to,std::move(sample.path),2};
+        }
+        if (escapeWindow && pointFixed >= activeMargin) clearedMargin = true;
+        if (clearedMargin) statusFixed = std::min(statusFixed,pointFixed);
+        prevFixed = pointFixed;
     }
-    return {from,to,std::move(sample.path),gap.Status(margin)};
+    const int status = statusFixed < activeMargin ? 2 : gap.traffic < activeMargin ? 1 : 0;
+    return {from,to,std::move(sample.path),status};
 }
 
 void Materialize(Lattice& lattice, const Branch& branch, const std::vector<Edge>& edges,
-                 const std::vector<Box>& boxes, Vec3 origin, SolidPart ego, PathId id, float margin) {
+                 const std::vector<Box>& boxes, Vec3 origin, SolidPart ego, PathId id,
+                 float initialFixed, float activeMargin, float hardMargin) {
     CandidatePath path;
     path.id = id;
     path.lateralOffsetM = branch.excursion;
     Clearance gap;
     bool blocked = false;
+    const bool escapeWindow = initialFixed > hardMargin && initialFixed < activeMargin;
+    bool clearedMargin = !escapeWindow;
+    float prevFixed = initialFixed;
     for (int index : branch.edges) {
         const auto& edge = edges[index];
         float base = path.LengthM();
         for (auto point : edge.curve.points) {
             if (point.distanceM==0 && !path.points.empty()) continue;
             Vec2 tangent{-std::sin(point.headingRad),std::cos(point.headingRad)};
+            const Box footprint = Footprint(ego,XY(point.position),tangent,point.position.z,false);
+            Clearance pointGap;
+            pointGap.Check(footprint,boxes);
             Clearance next = gap;
-            next.Check(Footprint(ego,XY(point.position),tangent,point.position.z,false),boxes);
-            if (next.fixed < margin || (id.family == PathFamily::Stop && next.traffic < margin)) {
+            next.Check(footprint,boxes);
+            const float distanceM = base + point.distanceM;
+            const float pointFixed = pointGap.fixed;
+            const bool passedEscapeWindow = distanceM > kInitialEscapeWindowM;
+            if (StaticBlocked(prevFixed,pointFixed,activeMargin,hardMargin) ||
+                (clearedMargin && pointFixed < activeMargin) ||
+                (escapeWindow && !clearedMargin && pointFixed < activeMargin && passedEscapeWindow) ||
+                (id.family == PathFamily::Stop && next.traffic < activeMargin)) {
                 blocked = true;
                 break;
             }
+            if (escapeWindow && pointFixed >= activeMargin) clearedMargin = true;
+            prevFixed = pointFixed;
             gap = next;
             point.position.x += origin.x;
             point.position.y += origin.y;
             point.position.z += origin.z;
-            point.distanceM += base;
+            point.distanceM = distanceM;
             path.points.push_back(point);
             path.maxAbsCurvaturePerM = std::max(path.maxAbsCurvaturePerM,std::abs(point.curvaturePerM));
         }
@@ -182,10 +226,17 @@ void Materialize(Lattice& lattice, const Branch& branch, const std::vector<Edge>
     if (id.family == PathFamily::Stop) {
         if (!blocked) return;
         // A stopping location only. Whether braking can reach it is a timing question.
-        float end = path.LengthM() - 1.f;
+        float end = std::max(0.f,path.LengthM() - 1.f);
+        while (path.points.size() > 2 && path.LengthM() > end) path.points.pop_back();
+        if (path.points.size() < 2) {
+            float heading = 0.f;
+            if (!branch.edges.empty() && !edges[branch.edges.front()].curve.points.empty())
+                heading = edges[branch.edges.front()].curve.points.front().headingRad;
+            const PathPoint here{origin,heading,0.f,0.f};
+            path.points.assign(2,here);
+        }
         gap = {};
         path.maxAbsCurvaturePerM = 0;
-        while (!path.points.empty() && path.LengthM() > end) path.points.pop_back();
         for (const auto& p : path.points) {
             Vec2 t{-std::sin(p.headingRad),std::cos(p.headingRad)};
             gap.Check(Footprint(ego,XY(p.position)-XY(origin),t,p.position.z-origin.z,false),boxes);
@@ -195,12 +246,13 @@ void Materialize(Lattice& lattice, const Branch& branch, const std::vector<Edge>
     if (path.points.size()<2) return;
     path.staticGapM = gap.fixed>4 ? -1 : gap.fixed;
     path.trafficGapM = gap.traffic>4 ? -1 : std::max(0.f,gap.traffic);
-    path.trafficOverlap = gap.traffic < margin;
+    path.trafficOverlap = gap.traffic < activeMargin;
     lattice.paths.push_back(std::move(path));
 }
 } // namespace
 
-Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
+namespace {
+Lattice BuildLatticePass(const WorldSnapshot& w, const GenerationConfig& cfg, float activeMargin) {
     using namespace geometry;
     Lattice out;
     const auto& car = w.ego;
@@ -218,7 +270,6 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
     SolidPart ego = Part(*car.profile.bounds);
     float limit = std::tan(lock)/base;
     float spacing = std::min(.5f,cfg.spacingM);
-    float margin = std::max(.05f,cfg.clearanceM);
     auto boxes = Obstacles(w,segments,horizon,10+cfg.roadsideM,out);
     Knot start{{},{-std::sin(pose.headingRad),std::cos(pose.headingRad)},0,
                std::tan(std::clamp(car.steerRad,-lock,lock))/base};
@@ -226,10 +277,11 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
     Guide guide{segments,home,0};
     const Knot here = guide.Target(0);
     const float startOffset = Dot(start.p-here.p,{here.tangent.y,-here.tangent.x});
-    std::vector<Node> nodes{{start,startOffset}};
     Clearance initial;
     initial.Check(Footprint(ego,{},start.tangent,0,false),boxes);
-    out.nodes.push_back({{},initial.Status(margin)});
+    std::vector<Node> nodes{{start,startOffset,
+                             std::min(initial.fixed,initial.traffic),initial.fixed}};
+    out.nodes.push_back({{},initial.Status(activeMargin)});
     std::vector<Edge> edges;
     std::vector<Branch> branches(1);
     Branch direct;
@@ -250,8 +302,8 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
         auto add = [&](Knot k, float offset) {
             Clearance gap;
             gap.Check(Footprint(ego,k.p,k.tangent,k.z,false),boxes);
-            const Node node{k,offset,std::min(gap.fixed,gap.traffic)};
-            const LatticeNode view{k.p,gap.Status(margin)};
+            const Node node{k,offset,std::min(gap.fixed,gap.traffic),gap.fixed};
+            const LatticeNode view{k.p,gap.Status(activeMargin)};
             for (int i=begin;i<int(nodes.size());++i) {
                 if (std::abs(nodes[i].offset-offset)>=.4f) continue;
                 const int status=out.nodes[i].status;
@@ -271,6 +323,15 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
         };
         add(mid,0);
         float lo=0, hi=0;
+        auto addOffset = [&](float d) {
+            if (d<lo-cfg.roadsideM || d>hi+cfg.roadsideM) return;
+            // Positive d is right, positive curvature turns left. A nonpositive
+            // arc-length factor means a cusp or a folded offset. Check steering
+            // lock before dividing so a near-cusp cannot consume a node slot.
+            const float scale = 1.f + mid.curvature*d;
+            if (!(scale>0.f) || std::abs(mid.curvature) > (limit+kCurvatureTolerance)*scale) return;
+            add({mid.p+right*d,mid.tangent,mid.z,mid.curvature/scale},d);
+        };
         for (const auto& seg : segments) {
             if (seg.end<station) continue;
             for (size_t lane=0;lane<seg.lanes.size();++lane) {
@@ -280,22 +341,11 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
                 add(k,d);
             }
             const auto& homeAnchor = seg.lanes[std::min(home, seg.lanes.size()-1)].anchor;
-            for (const auto& lane : seg.opposingLanes) {
-                float d = Dot(lane.anchor-homeAnchor, right);
-                if (d < lo-cfg.roadsideM || d > hi+cfg.roadsideM) continue;
-                Knot k = mid;
-                k.p = k.p + right*d;
-                add(k,d);
-            }
+            for (const auto& lane : seg.opposingLanes)
+                addOffset(Dot(lane.anchor-homeAnchor,right));
             break;
         }
         sections[level-1]={mid,lo-cfg.roadsideM,hi+cfg.roadsideM};
-        auto addOffset = [&](float d) {
-            if (d<lo-cfg.roadsideM || d>hi+cfg.roadsideM) return;
-            Knot k=mid;
-            k.p=k.p+right*d;
-            add(k,d);
-        };
         // Project blockers into this road cross-section. The open intervals
         // between expanded bounds are possible centers for the car.
         std::vector<std::pair<float,float>> intervals;
@@ -304,7 +354,7 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
             if (b.top<mid.z+ego.center.z-ego.half.z+.3f || b.bottom>mid.z+ego.center.z+ego.half.z) continue;
             Vec2 delta = b.center-mid.p;
             if (std::abs(Dot(delta,mid.tangent))>step*.62f+b.Radius(mid.tangent)) continue;
-            float d=Dot(delta,right), width=b.Radius(right)+ego.half.x+margin;
+            float d=Dot(delta,right), width=b.Radius(right)+ego.half.x+activeMargin;
             if (d+width<lo-cfg.roadsideM || d-width>hi+cfg.roadsideM) continue;
             intervals.emplace_back(d-width,d+width);
             if (d+width>=std::min(lo,startOffset) && d-width<=std::max(hi,startOffset)) obstructed=true;
@@ -339,7 +389,9 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
         int edgeBegin=int(edges.size());
         for (int i=prevBegin;i<prevEnd;++i) {
             for (int j=begin;j<end;++j) {
-                auto e=Connect(i,j,nodes,boxes,ego,spacing,limit,margin);
+                const float startFixed = i == 0 ? initial.fixed : nodes[i].fixedClearance;
+                auto e=Connect(i,j,nodes,boxes,ego,spacing,limit,startFixed,
+                               activeMargin,kHardMargin);
                 out.edges.push_back({i,j,e.status});
                 if (directValid && i==directStart && j==begin) {
                     if (e.status!=3) direct.edges.push_back(int(edges.size()));
@@ -372,7 +424,8 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
         // available distance. Subsequent edges still join adjacent layers.
         if (level>1) {
             for (int j=begin;j<end;++j) {
-                auto edge=Connect(0,j,nodes,boxes,ego,spacing,limit,margin);
+                auto edge=Connect(0,j,nodes,boxes,ego,spacing,limit,initial.fixed,
+                                  activeMargin,kHardMargin);
                 Branch skip;
                 if (edge.status<2 && !CrossSections(edge.curve,sections,level-1,skip)) continue;
                 out.edges.push_back({0,j,edge.status});
@@ -385,7 +438,8 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
         prevEnd=end;
     }
     auto emit = [&](const Branch& branch, PathFamily family, int variant) {
-        Materialize(out,branch,edges,boxes,pose.position,ego,{.family=family,.maneuver=variant},margin);
+        Materialize(out,branch,edges,boxes,pose.position,ego,
+                    {.family=family,.maneuver=variant},initial.fixed,activeMargin,kHardMargin);
     };
     if (directValid) emit(direct,PathFamily::Follow,0);
     emit(direct,PathFamily::Stop,0);
@@ -443,6 +497,24 @@ Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
         }
     }
     return out;
+}
+} // namespace
+
+Lattice BuildLattice(const WorldSnapshot& w, const GenerationConfig& cfg) {
+    constexpr float hardMargin = kHardMargin;
+    const float comfortMargin = std::max(hardMargin,cfg.clearanceM);
+    Lattice lattice = BuildLatticePass(w,cfg,comfortMargin);
+    const bool hasMovingPath = std::any_of(lattice.paths.begin(),lattice.paths.end(),[](const auto& path) {
+        return path.id.family == PathFamily::Follow || path.id.family == PathFamily::Bypass;
+    });
+    if (hasMovingPath || comfortMargin <= hardMargin) return lattice;
+
+    Lattice tight = BuildLatticePass(w,cfg,hardMargin);
+    for (auto& path : tight.paths) {
+        if (path.id.family == PathFamily::Follow || path.id.family == PathFamily::Bypass)
+            lattice.paths.push_back(std::move(path));
+    }
+    return lattice;
 }
 
 CandidatePaths GenerateLocalPaths(const WorldSnapshot& w, const GenerationConfig& cfg) {

@@ -1,4 +1,4 @@
-#include "driver_ai.h"
+#include "ride_incidents.h"
 
 #include <windows.h>
 #include <cstring>
@@ -88,7 +88,7 @@ struct Writer {
         }
     }
     void Decision(const PlannerRuntimeState& state, const PlannerRuntimeOutput& out,
-                  const DriverAiSettings& settings) {
+                  const Config& settings) {
         const auto& g = out.recordedPath;
         const auto& t = out.recordedTrajectory;
         const auto& p = out.recordedPredict;
@@ -207,9 +207,9 @@ void RideRecorder::Stop() {
     file.clear();
 }
 
-void RideRecorder::Observe(uint32_t now, float speed, const DriverAiSettings& settings,
+void RideRecorder::Observe(uint32_t now, float speed, const Config& settings,
                             const PlannerRuntimeState& planner, const PlannerRuntimeOutput& planned,
-                            const WhiskerReadings& rays, bool hardStop, const RuntimeStepResult& res) {
+                            const WhiskerReadings& rays, bool hardStop, const PlannerStepResult& res) {
     if (!Enabled() || planner.history.empty()) return;
     if (lastTick && now == *lastTick) return;
     if (lastTick && now < *lastTick) { Stop(); return; }
@@ -223,7 +223,7 @@ void RideRecorder::Observe(uint32_t now, float speed, const DriverAiSettings& se
         planned.lateralErrorM, planned.headingErrorRad, planned.planExpired,
         rays.frontLeftOuterDist, rays.frontLeftInnerDist, rays.frontCenterDist,
         rays.frontRightInnerDist, rays.frontRightOuterDist, rays.rearLeftDist, rays.rearRightDist,
-        uint8_t(hardStop ? 2 : res.primaryThreat == ObstacleKind::StaticWall ? 1 : 0),
+        uint8_t(hardStop ? 2 : res.staticGuardActive ? 1 : 0),
         res.targetSpeedMps, res.steerAngle, res.gasPedal, res.brakePedal, res.handbrake,
         res.usingDirectPhysics);
     if (!planned.replanned) return;

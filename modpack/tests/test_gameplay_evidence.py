@@ -110,13 +110,13 @@ class GameplayEvidenceTests(unittest.TestCase):
         self.scenario = self.result["scenario"] = "ask-for-ride/downtown-traffic"
         self.result["step"] = "downtown"
         final = dict(step="downtown", event="all conditions satisfied", elapsed_ms=110000, travel_ms=106000,
-                     phase=5, remaining_m=29, health=900, reposition_count=0, moving_cars=25, crossing_cars=2)
+                      phase=5, remaining_m=29, health=900, moving_cars=25, crossing_cars=2)
         self.rows = [dict(step="downtown", event="enter"),
                      dict(event="GPS driving", hurry=1, remaining_m=1180),
                      dict(event="progress", moving_cars=15, crossing_cars=1),
                      final | dict(event="arrived downtown"), final, dict(step="reset", event="removed")]
         self.assertEqual(self.verify()["verdict"], "PASS")
-        for change in (dict(travel_ms=120001), dict(remaining_m=80), dict(reposition_count=1), dict(health=500)):
+        for change in (dict(travel_ms=120001), dict(remaining_m=80), dict(health=500)):
             self.rows[-2] = final | change
             self.assertEqual(self.verify()["verdict"], "FAIL")
         self.rows[-2] = final
@@ -128,7 +128,7 @@ class GameplayEvidenceTests(unittest.TestCase):
         self.scenario = self.result["scenario"] = "ask-for-ride/downtown-junction"
         self.result["step"] = "downtown"
         final = dict(step="downtown", event="all conditions satisfied", elapsed_ms=33000, travel_ms=29000,
-                     phase=5, remaining_m=27, health=975, reposition_count=0, moving_cars=7, crossing_cars=1)
+                      phase=5, remaining_m=27, health=975, moving_cars=7, crossing_cars=1)
         self.rows = [dict(step="downtown", event="enter"), dict(event="GPS driving", hurry=1, remaining_m=254),
                      dict(event="junction entry", x=1770, y=-1468, z=13),
                      dict(event="junction exit", x=1750, y=-1441, z=13),

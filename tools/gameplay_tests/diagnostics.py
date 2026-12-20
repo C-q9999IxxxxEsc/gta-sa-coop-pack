@@ -11,12 +11,11 @@ CONFLICTS = ("clear", "traffic", "crossing", "pedestrian", "wall", "rear", "bend
 
 
 def traffic_stop(rows):
-    """Keep the scene before recovery moves the car or the ride gets released."""
+    """Keep the scene around a stall or ride interruption."""
     for i in reversed(range(len(rows))):
         row = rows[i]
-        if not (row["event"] in ("stalled", "driver left the ride", "passenger left the ride",
-                                 "lost ride before arrival") or
-                (row["event"] == "recovery change" and row.get("recovery") == 1)):
+        if row["event"] not in ("stalled", "driver left the ride", "passenger left the ride",
+                                "lost ride before arrival"):
             continue
         if "nearby" not in row:
             continue

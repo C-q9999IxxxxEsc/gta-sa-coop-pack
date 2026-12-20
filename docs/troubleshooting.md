@@ -14,6 +14,10 @@ For repeatable free-roam scenarios and faster reruns, see the [gameplay testing 
 5. Run `instance\Play-Modpack.cmd` directly, repeat the repro, and confirm in `coop.log` that the fix ran for the intended entity. `Play-Coop.cmd` can rebuild the instance from an older payload. If unsure, compare `instance\coop.asi` with `build\release\bin\coop.dll` by SHA-256.
 6. Test relevant exceptions: police, mission vehicles, scripted NPCs, and multiplayer mirrors. Check that the fix skips them when appropriate, then remove temporary logging.
 
+## Device Selection appears only in a local build
+
+Check whether `SilentPatchSA.asi` is installed in the instance root. On a multi-monitor setup, the stock game can show **Device Selection** even in borderless mode. The release includes SilentPatch by default. For the same launcher and mod selection, run `python tools/modpack.py build --local`, open `dist\local\Play-Coop.cmd` and keep SilentPatch enabled. For a minimal test instance, add `--enable silentpatch` when creating it. The automated gameplay host accepts this dialog, so verify a normal launch too.
+
 ## Loading-screen crash in a deeply nested instance (1.0 US)
 
 If `crash.log` reports a write to `00000024` with `00823FD0` and `00538966`, `005389A4` or `005389C4` on the stack, check the instance path. GTA can pass a failed file open to its read, seek or line-reading code. A gameplay probe may pass because its temporary directory is shorter.

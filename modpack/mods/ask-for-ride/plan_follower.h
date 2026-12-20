@@ -28,6 +28,8 @@ struct FollowState {
     float disturbanceEstMps2{};
     uint32_t lastGameMs{};
     bool initialized{};
+    bool prevReverse{};
+    bool prevDriveUnsaturated{}; // previous interval can inform the disturbance estimate
 };
 
 struct FollowOutput {

@@ -76,10 +76,10 @@ seat adds **X** to **Ask for Ride**. Place a marker on the pause map (**ESC -> M
 and the driver will take you there (**Y** to toggle Hurry/Slow Down, **N** to Pull
 Over/Resume, **X** to Stop & Get Out). Cruise speeds, driving styles, arrival radius,
 and custom keys can be tuned in `instance/scripts/AskForRide.ini`.
-The driver now plans around nearby traffic using the vehicle's handling. To use
-the previous driver, set `Enabled=0` under `[Planner]`. Debug recording is off
-by default. Press **F6** before boarding to record one trip, or again to stop
-early. Recordings in `%TEMP%\AskForRide` can be large.
+The driver now plans around nearby traffic using the vehicle's handling. The
+live planner is always enabled. Debug recording is off by default. Press **F6**
+before boarding to record one trip, or again to stop early. Recordings in
+`%TEMP%\AskForRide` can be large.
 
 Animated 3D city pigeons roam outdoors across San Andreas (`Pigeons.asi`): press
 **J** to toss bread crumbs and bond pigeons into loyal allies (they automatically

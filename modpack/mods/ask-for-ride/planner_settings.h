@@ -4,9 +4,7 @@
 
 namespace askride {
 
-// Also used when upgrading an existing INI without a [Planner] section.
 struct PlannerSettings {
-    bool enabled = true;
     bool whiskerGuard = false;
     bool hardPredictedCollisions = false;
     bool hardStaticObstacles = true;

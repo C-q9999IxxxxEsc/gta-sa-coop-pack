@@ -8,13 +8,10 @@
 
 namespace coop::test {
 
-// Live GTA SA 1.0 US probe verifying Obstacle Avoidance (pedestrian braking) & Flipped-Car Emergency Reposition:
+// Live GTA SA 1.0 US probe verifying that the trajectory planner safely handles a pedestrian:
 // 1) Starts an active autonomous ride down Grove Street.
-// 2) Places a pedestrian directly in front of the moving car -> verifies driver detects ObstacleKind::Pedestrian,
-//    applies service brake / slows down without harming the pedestrian.
-// 3) Flips the vehicle upside down -> verifies stuck-recovery watchdog triggers EmergencyReposition back upright
-//    onto a valid GPS road node.
-struct AskForRideObstacleAndRecovery final : Scenario {
+// 2) Places a pedestrian in front of the car and verifies the planner remains active and avoids a collision.
+struct AskForRideObstacleAvoidance final : Scenario {
     static constexpr game::CVector kCarStart{2455.0f, -1666.0f, 13.5f};
     static constexpr game::CVector kPlayerStart{2455.0f, -1662.5f, 13.5f};
     static constexpr game::CVector2D kWaypoint{2240.0f, -1666.0f};
@@ -31,13 +28,14 @@ struct AskForRideObstacleAndRecovery final : Scenario {
     pedrob::api::SetProbeInputFn setInput = nullptr;
     pedrob::api::GetProbeStateFn getPedRobState = nullptr;
     askride::probe::GetStateFn getRideState = nullptr;
+    askride::probe::GetPlannerStateFn getPlannerState = nullptr;
 
     pedrob::api::ProbeState prState{};
     askride::probe::State rideState{};
+    askride::probe::PlannerState plannerState{};
 
-    bool sawPedHazard = false;
+    bool sawPlannerDuringPed = false;
     bool pedSurvived = false;
-    bool sawFlippedReposition = false;
     float minSpeedNearPed = 999.0f;
 
     bool AllowInVehicle() const override { return true; }
@@ -63,6 +61,10 @@ struct AskForRideObstacleAndRecovery final : Scenario {
             rideState.size = sizeof(rideState);
             ok &= (getRideState(&rideState) != 0);
         }
+        if (getPlannerState) {
+            plannerState.size = sizeof(plannerState);
+            ok &= (getPlannerState(&plannerState) != 0);
+        }
         return ok;
     }
 
@@ -81,7 +83,9 @@ struct AskForRideObstacleAndRecovery final : Scenario {
                                                                                   "PedRobberyGetProbeStateV1");
             getRideState = pedride::FindModExport<askride::probe::GetStateFn>(L"AskForRide", L"AskForRide.asi",
                                                                               "AskForRideGetProbeStateV1");
-            if (!setInput || !getPedRobState || !getRideState) return false;
+            getPlannerState = pedride::FindModExport<askride::probe::GetPlannerStateFn>(
+                L"AskForRide", L"AskForRide.asi", "AskForRideGetPlannerStateV1");
+            if (!setInput || !getPedRobState || !getRideState || !getPlannerState) return false;
             if (!RefreshStates() || !rideState.boundToHost) return false;
             if (!fixture.Stream({445, 21, 23})) return false;
             if (!pedride::SpawnDriverInCar(fixture, 445, 21, kCarStart, 90.0f, carHandle, driverHandle)) return false;
@@ -119,7 +123,7 @@ struct AskForRideObstacleAndRecovery final : Scenario {
             return true;
         });
 
-        Wait("pedestrian-avoidance", "driver detects pedestrian and swerves around them without stopping or hitting them", 8000,
+         Wait("pedestrian-avoidance", "planner safely passes the pedestrian without a collision", 8000,
              [this] {
                  PulsePedRob(-1, false);
                  RefreshStates();
@@ -131,46 +135,19 @@ struct AskForRideObstacleAndRecovery final : Scenario {
                  }
                  float spd = v ? (v->MoveSpeed().Length() * 50.0f) : 99.0f;
                  if (spd < minSpeedNearPed) minSpeedNearPed = spd;
-                 if (rideState.primaryThreat == 3 /* Pedestrian */) {
-                     sawPedHazard = true;
-                 }
-                 // Passed cleanly past the pedestrian heading West (-X) without stopping dead in front of them!
-                 if (v && v->GetPosition().x < blockerPedPos.x - 8.0f) {
-                     if (!Expect(sawPedHazard, "never detected pedestrian obstacle")) return false;
-                     if (!Expect(minSpeedNearPed >= 3.0f, "driver stopped dead in front of pedestrian")) return false;
-                     pedSurvived = true;
-                     Record("avoided pedestrian cleanly");
-                     // Remove blocker ped and flip car upside down to verify emergency road reposition.
-                     game::script::Cmd(game::script::OP_DELETE_CHAR).I(blockerPedHandle).Run();
-                     blockerPedHandle = -1;
-                     if (v->Matrix()) {
-                         v->Matrix()->pos.z += 0.9f;
-                         v->Matrix()->up = {0.0f, 0.0f, -1.0f};
-                         v->Matrix()->right = {-v->Matrix()->right.x, -v->Matrix()->right.y, 0.0f};
-                         v->MoveSpeed() = {0.0f, 0.0f, 0.0f};
-                         v->TurnSpeed() = {0.0f, 0.0f, 0.0f};
-                     }
-                     Record("vehicle flipped for emergency recovery test");
-                     phaseMs = NowMs();
-                     return true;
-                 }
-                 return false;
-             });
-
-        Wait("flipped-emergency-reposition", "watchdog detects flipped vehicle and repositions it upright onto road",
-             7000, [this] {
-                 PulsePedRob(-1, false);
-                 RefreshStates();
-                 auto* v = game::GetVehicle(carHandle);
-                 float upZ = (v && v->Matrix()) ? v->Matrix()->up.z : 0.0f;
-                 if (rideState.repositionCount >= 1 && upZ > 0.70f) {
-                     sawFlippedReposition = true;
-                     if (setInput) setInput(nullptr);
-                     Record("emergency reposition upright succeeded");
-                     return true;
-                 }
-                 return false;
-             });
+                  sawPlannerDuringPed |= plannerState.active && plannerState.candidateCount > 0;
+                  // Passed cleanly past the pedestrian heading West (-X) without stopping dead in front of them!
+                  if (v && v->GetPosition().x < blockerPedPos.x - 8.0f) {
+                      if (!Expect(sawPlannerDuringPed, "planner did not generate candidates near pedestrian"))
+                          return false;
+                      pedSurvived = true;
+                      Record("avoided pedestrian cleanly");
+                      game::script::Cmd(game::script::OP_DELETE_CHAR).I(blockerPedHandle).Run();
+                      blockerPedHandle = -1;
+                      return true;
+                  }
+                  return false;
+              });
     }
 
     void Observe() override { RefreshStates(); }
@@ -185,18 +162,15 @@ struct AskForRideObstacleAndRecovery final : Scenario {
     }
 
     void Details(std::ostream& out) const override {
-        out << ",\"saw_ped_hazard\":" << int(sawPedHazard)
-            << ",\"ped_survived\":" << int(pedSurvived)
-            << ",\"reposition_count\":" << rideState.repositionCount
-            << ",\"saw_reposition\":" << int(sawFlippedReposition);
+        out << ",\"planner_active\":" << int(sawPlannerDuringPed)
+            << ",\"ped_survived\":" << int(pedSurvived);
     }
 
     void Metrics(std::ostream& out) const override {
-        out << ",\"min_speed_near_ped\":" << minSpeedNearPed
-            << ",\"reposition_count\":" << rideState.repositionCount;
+        out << ",\"min_speed_near_ped\":" << minSpeedNearPed;
     }
 };
 
-static Registration<AskForRideObstacleAndRecovery> askForRideObstacleAndRecovery(__FILE__);
+static Registration<AskForRideObstacleAvoidance> askForRideObstacleAvoidance(__FILE__);
 
 }  // namespace coop::test

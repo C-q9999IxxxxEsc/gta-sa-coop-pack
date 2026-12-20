@@ -1,4 +1,5 @@
 #include "plan_follower.h"
+#include "longitudinal_control.h"
 
 #include <algorithm>
 #include <cmath>
@@ -105,8 +106,7 @@ FollowOutput FollowPlan(const Vehicle& ego,
         out.control.gas = 0.0;
         out.control.brake = 1.0;
         out.control.handbrake = std::abs(vCur) < config.stopSpeedEpsMps;
-        out.nextState = {static_cast<float>(out.control.steerRad), vCur, 0.f,
-                         prevState.disturbanceEstMps2, nowGameMs, true};
+        out.nextState = {static_cast<float>(out.control.steerRad), vCur, 0.f, 0.f, nowGameMs, true};
         return out;
     }
 
@@ -117,19 +117,8 @@ FollowOutput FollowPlan(const Vehicle& ego,
     out.planExpired = (elapsedSec > endT + config.expiredGraceSec);
 
     const bool isReverse = (sel->trajectory.profile == SpeedProfileKind::ReverseEscape);
+    const float dir = isReverse ? -1.f : 1.f;
     out.reversing = isReverse;
-
-    // Update bounded longitudinal disturbance observer (only while actively driving, not holding stopped)
-    float dEst = prevState.disturbanceEstMps2;
-    if (prevState.initialized && dt >= 0.01f && dt <= 0.20f && !out.planExpired &&
-        std::abs(vCur) > 0.5f && std::abs(prevState.prevAccelCmdMps2) < 10.f) {
-        float aObs = (vCur - prevState.prevSpeedMps) / dt;
-        float errA = std::clamp(prevState.prevAccelCmdMps2 - aObs, -6.f, 6.f);
-        dEst = std::clamp(dEst + config.disturbanceKi * errA * dt,
-                          -config.maxDisturbanceMps2, config.maxDisturbanceMps2);
-    } else if (!prevState.initialized) {
-        dEst = 0.f;
-    }
 
     if (out.planExpired) {
         // Safely decelerate to rest if replanner hasn't refreshed the trajectory
@@ -137,8 +126,21 @@ FollowOutput FollowPlan(const Vehicle& ego,
         out.control.gas = 0.0;
         out.control.brake = 0.5;
         out.control.handbrake = std::abs(vCur) < config.stopSpeedEpsMps;
-        out.nextState = {static_cast<float>(out.control.steerRad), vCur, -8.f, dEst, nowGameMs, true};
+        out.nextState = {static_cast<float>(out.control.steerRad), vCur, 0.f, 0.f, nowGameMs, true, isReverse};
         return out;
+    }
+
+    // The measured speed change belongs to the previous command. Braking, coasting
+    // and throttle saturation cannot tell us how much drive compensation to add.
+    float dEst = prevState.disturbanceEstMps2;
+    if (!prevState.initialized || prevState.prevReverse != isReverse) {
+        dEst = 0.f;
+    } else if (prevState.prevDriveUnsaturated && nowGameMs > prevState.lastGameMs &&
+               dt >= 0.01f && dt <= 0.20f && dir * vCur > 0.5f) {
+        float aObs = (vCur - prevState.prevSpeedMps) / dt;
+        float errA = std::clamp(prevState.prevAccelCmdMps2 - aObs, -6.f, 6.f);
+        dEst = std::clamp(dEst + config.disturbanceKi * errA * dt,
+                          -config.maxDisturbanceMps2, config.maxDisturbanceMps2);
     }
 
     // Time-indexed reference for speed/accel + spatially nearest reference for cross-track/heading
@@ -176,70 +178,31 @@ FollowOutput FollowPlan(const Vehicle& ego,
     float steerCmd = std::clamp(prevSteer + std::clamp(steerDes - prevSteer, -maxDelta, maxDelta), -lock, lock);
 
     // --- Longitudinal control (feedforward + speed feedback + grade/drag/disturbance compensation) ---
-    const bool holdStopped = (!isReverse && timeRef.speedMps < 0.12f && vCur < config.stopSpeedEpsMps &&
-                              (sel->trajectory.profile == SpeedProfileKind::ComfortStop ||
-                               sel->trajectory.profile == SpeedProfileKind::EmergencyStop ||
-                               sel->trajectory.samples.back().distanceM < 0.3f));
-
-    float g = std::clamp(roadGrade, -0.35f, 0.35f);
-    float grav = float(GradeResistance(g, physics.poweredGradeMps2));
-    float drag = static_cast<float>(physics.vehicle.dragPerM) * vCur * std::abs(vCur);
-    float aCmd = std::clamp(timeRef.accelMps2 + config.speedKp * (timeRef.speedMps - vCur),
-                            -config.maxBrakeMps2, 8.0f);
-    float aNet = aCmd + grav + drag + dEst;
-    if (!isReverse && aNet < 0.f) {
-        // Braking has zero throttle, just like SimulateAxles' unpowered branch.
-        aNet = std::min(0.f, aCmd + float(GradeResistance(g, physics.vehicle.gravityMps2)) + drag + dEst);
-    }
-
-    float gas = 0.f, brake = 0.f;
-    bool handbrake = false;
+    const bool stopTarget = isReverse
+        ? std::abs(timeRef.speedMps) < 0.15f && timeRef.accelMps2 >= -0.10f
+        : timeRef.speedMps < 0.12f;
     AxleState drivetrain;
     drivetrain.speedMps = vCur;
     drivetrain.gear = ego.gear;
     drivetrain.inertiaRatio = ego.transmissionInertiaRatio;
     drivetrain.inertiaSmooth = ego.transmissionAccelSmooth;
-
-    if (holdStopped) {
-        gas = 0.f;
-        brake = 1.f;
-        handbrake = true;
-        aCmd = 0.f;
-    } else if (isReverse) {
-        if (timeRef.speedMps < -0.15f && vCur > timeRef.speedMps + 0.10f) {
-            float revThrust = std::max(2.f, float(FullThrottleMps2(drivetrain, physics, true)));
-            gas = -std::clamp((-aNet) / revThrust, 0.15f, 0.85f);
-        } else if (std::abs(timeRef.speedMps) < 0.15f && std::abs(vCur) < config.stopSpeedEpsMps) {
-            brake = 1.f;
-            handbrake = true;
-        } else if (vCur < timeRef.speedMps - 0.15f) {
-            // Braking while reversing to slow down or stop at end of reverse arc
-            brake = std::clamp(aNet / static_cast<float>(physics.vehicle.brakeGainMps2), 0.1f, 0.85f);
-        }
-    } else {
-        // Forward tracking
-        if (aNet > 0.10f) {
-            float fullThrust = std::max(1.5f, float(FullThrottleMps2(drivetrain, physics)));
-            float steerRatio = std::abs(steerCmd) / std::max(0.1f, lock);
-            float atten = 1.f - config.steerThrottleAtten * steerRatio * steerRatio;
-            gas = std::clamp((aNet / fullThrust) * atten, 0.f, 1.f);
-        } else if (aNet < -0.12f) {
-            const float downhill = std::max(0.f, -float(GradeResistance(g, physics.vehicle.gravityMps2)));
-            float brakeCap = std::min(1.f, (config.maxBrakeMps2 + downhill) / static_cast<float>(physics.vehicle.brakeGainMps2));
-            brake = std::clamp(-aNet / static_cast<float>(physics.vehicle.brakeGainMps2), 0.f, brakeCap);
-        }
-        if (timeRef.speedMps < 0.12f && vCur < config.stopSpeedEpsMps) {
-            gas = 0.f;
-            brake = 1.f;
-            handbrake = true;
-        }
-    }
+    const float steerRatio = std::abs(steerCmd) / std::max(0.1f, lock);
+    const auto pedals = ComputePedals(drivetrain, physics, float(out.control.grade), dt, {
+        .reverse = isReverse,
+        .stopTarget = stopTarget,
+        .accelMps2 = timeRef.accelMps2 + config.speedKp * out.speedErrorMps,
+        .maxBrakeMps2 = config.maxBrakeMps2,
+        .stopSpeedEpsMps = config.stopSpeedEpsMps,
+        .disturbanceMps2 = dEst,
+        .throttleScale = isReverse ? 1.f : 1.f - config.steerThrottleAtten * steerRatio * steerRatio,
+    });
+    if (pedals.handbrake || dir * vCur < -kDirectionChangeSpeedMps) dEst = 0.f;
 
     out.control.steerRad = steerCmd;
-    out.control.gas = gas;
-    out.control.brake = brake;
-    out.control.handbrake = handbrake;
-    out.nextState = {steerCmd, vCur, aCmd, dEst, nowGameMs, true};
+    out.control.gas = pedals.gas;
+    out.control.brake = pedals.brake;
+    out.control.handbrake = pedals.handbrake;
+    out.nextState = {steerCmd, vCur, pedals.accelMps2, dEst, nowGameMs, true, isReverse, pedals.driveUnsaturated};
     return out;
 }
 

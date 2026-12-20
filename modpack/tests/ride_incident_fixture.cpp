@@ -1,11 +1,12 @@
 // Exercise the plugin's actual writer without GTA. TEMP points at an isolated test directory.
-#include "driver_ai.h"
+#include "planner_driver.h"
+#include "ride_incidents.h"
 #include <cassert>
 
 int main() {
     using namespace askride;
     using namespace askride::planning;
-    DriverAiSettings settings;
+    Config settings;
     PlannerRuntimeState state;
     state.history.emplace_back();
     auto& w = state.history.back();
@@ -60,7 +61,7 @@ int main() {
     candidate.feasibility.violations = kInfeasibleDynamic;
     candidate.feasibility.firstDynamicCollisionS = 1;
     candidate.feasibility.conflictActorHandle = 22;
-    RuntimeStepResult applied;
+    PlannerStepResult applied;
     applied.usingDirectPhysics = true;
     applied.brakePedal = 1;
     RideRecorder log;

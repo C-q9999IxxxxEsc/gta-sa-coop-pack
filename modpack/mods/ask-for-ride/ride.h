@@ -57,7 +57,6 @@ bool IsBoundToHost();
 
 // Read-only probe snapshot for live gameplay tests.
 int GetProbeState(probe::State* out);
-int GetProbePlan(probe::Plan* out);
 int GetPlannerProbeState(probe::PlannerState* out);
 
 }  // namespace askride

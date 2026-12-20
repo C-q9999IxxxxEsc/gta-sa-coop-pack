@@ -1,6 +1,7 @@
 # GTA SA Co-op Pack
 
 - Target classic GTA San Andreas 1.0 US on Windows. Verify native addresses and field offsets against that executable.
+- Use gta-reversed as a reference for game logic and physics; confirm physics behavior and parameters against its source where possible, then validate runtime-specific or uncertain behavior with in-game measurements. Use `tools/re/` to trace the executable and compare findings.
 - Core co-op code lives in `src/client`, `src/server`, and `src/common`. Optional gameplay mods live in `modpack/mods/`.
 - Run `python tools/build.py client` for client changes or `python tools/build.py` for all targets. Close GTA and the co-op server before running `python -m unittest discover -s modpack/tests`.
 - Treat `build/` and `dist/` as generated output. Test in a managed instance and keep the original GTA installation untouched.

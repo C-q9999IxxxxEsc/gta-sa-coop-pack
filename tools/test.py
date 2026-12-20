@@ -229,7 +229,7 @@ def benchmark(args, suite):
     complete = len(reports) == args.repeat and all(r.get("clean") for r in reports)
     ok = complete and len(times) >= 4
     fields = ("run_id", "verdict", "actual", "travel_ms", "remaining_m", "stationary_ms", "damage_events", "health",
-              "moving_cars", "crossing_cars", "passed", "reverse_count", "reposition_count", "gps_route_switches")
+              "moving_cars", "crossing_cars", "passed", "gps_route_switches")
     summary = dict(verdict="PASS" if ok else "FAIL", scenario=args.scenario, attempts=len(reports),
                    arrivals=len(times), median_ms=statistics.median(times) if times else None,
                    total_s=round(time.monotonic() - start, 2), complete=complete,
@@ -319,7 +319,7 @@ def deploy(game, report, suite, mod, hot, planner=False):
         if not hot or suite.plugin == "AskForRide":
             ini = "[General]\nEnabled=1\nDebug=1\n"
             if planner:
-                ini += f"\n[Planner]\nEnabled=1\nDebugLogging={int(report.get('record_ride', False))}\n"
+                ini += f"\n[Planner]\nDebugLogging={int(report.get('record_ride', False))}\n"
             (game / f"scripts/{suite.plugin}.ini").write_text(ini)
     report["sha256"] = {name: sha(game / name) for name in binaries}
 
@@ -412,7 +412,7 @@ def run_case(args, suite, build, index):
         result = registry.check(artifacts, run, args.scenario, suite)
         if args.planner:
             rows = [json.loads(line) for line in (artifacts / "timeline.jsonl").read_text().splitlines()]
-            active = any(row.get("planner_enabled") and row.get("planner_active") and
+            active = any(row.get("planner_active") and
                          row.get("planner_candidates", 0) > 0 for row in rows)
             if not active and result["verdict"] == "PASS":
                 result.update(verdict="FAIL", step="planner-active", expected="feasible live planner candidates",

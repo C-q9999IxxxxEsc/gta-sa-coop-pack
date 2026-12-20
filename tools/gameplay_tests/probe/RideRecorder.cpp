@@ -209,8 +209,7 @@ void RideRecorder::Vehicle(CVehicle* v) {
     world << '}';
 }
 
-void RideRecorder::Sample(uint32_t now, uint32_t elapsed, CVehicle* car, const askride::probe::State& ride,
-                          const askride::probe::Plan* plan) {
+void RideRecorder::Sample(uint32_t now, uint32_t elapsed, CVehicle* car, const askride::probe::State& ride) {
     if (!world.is_open() || !car || (frame && elapsed == lastTime)) return;
     // Keep every distinct game tick. Dropping even one brake pulse changes a rollout.
     lastTime = elapsed;
@@ -220,7 +219,7 @@ void RideRecorder::Sample(uint32_t now, uint32_t elapsed, CVehicle* car, const a
     Number(world, game::TimeStep()/50.f);
     world
           << ",\"route\":" << route
-          << ",\"phase\":" << int(ride.phase) << ",\"repositions\":" << ride.repositionCount << ",\"ego\":";
+          << ",\"phase\":" << int(ride.phase) << ",\"ego\":";
     Vehicle(car);
     world << ",\"command\":{\"steer_rad\":";
     Number(world, ride.steerAngle);
@@ -230,12 +229,6 @@ void RideRecorder::Sample(uint32_t now, uint32_t elapsed, CVehicle* car, const a
     Number(world, ride.brakePedal);
     world << ",\"handbrake\":" << int(ride.handbrake) << ",\"target_mps\":";
     Number(world, ride.targetSpeedMps);
-    world << ",\"recovery\":" << int(ride.recoveryStage);
-    if (plan) {
-        world << ",\"decision\":" << plan->decision << ",\"rays_m\":[";
-        for (int i = 0; i < 7; ++i) world << (i ? "," : "") << plan->rays[i];
-        world << ']';
-    }
     auto here = car->GetPosition();
     world << "},\"vehicles\":";
     Nearby(world, VehiclePool(), kVehiclePoolElemSize, here, kVehicles, car, [this](CVehicle* v) { Vehicle(v); });

@@ -259,6 +259,7 @@ void ApplyConfigOverrides(const std::vector<ConfigOverride>& values,
     add("trajectory.comfortLatAccelMps2", trajectory.comfortLatAccelMps2);
     add("trajectory.maxLatAccelMps2", trajectory.maxLatAccelMps2);
     add("trajectory.comfortBrakeMps2", trajectory.comfortBrakeMps2);
+    add("trajectory.cornerBrakeMps2", trajectory.cornerBrakeMps2);
     add("trajectory.emergencyBrakeMps2", trajectory.emergencyBrakeMps2);
     add("trajectory.maxAccelMps2", trajectory.maxAccelMps2);
     add("trajectory.steerRateRadS", trajectory.steerRateRadS);
@@ -278,6 +279,7 @@ void ApplyConfigOverrides(const std::vector<ConfigOverride>& values,
     addBool("trajectory.hardStaticObstacles", trajectory.hardStaticObstacles);
     addBool("trajectory.hardTrackingCutoff", trajectory.hardTrackingCutoff);
     addBool("trajectory.allowReverseEscape", trajectory.allowReverseEscape);
+    addBool("trajectory.reverseOnStaticStall", trajectory.reverseOnStaticStall);
     add("trajectory.softStaticBufferM", trajectory.softStaticBufferM);
     add("trajectory.softDynamicBufferM", trajectory.softDynamicBufferM);
     add("trajectory.softUncSigmaScale", trajectory.softUncSigmaScale);
@@ -290,6 +292,8 @@ void ApplyConfigOverrides(const std::vector<ConfigOverride>& values,
     add("trajectory.wLane", trajectory.wLane);
     add("trajectory.wOpposingLane", trajectory.wOpposingLane);
     add("trajectory.wComfort", trajectory.wComfort);
+    add("trajectory.wTracking", trajectory.wTracking);
+    add("trajectory.wSkid", trajectory.wSkid);
     add("trajectory.wStaticBuffer", trajectory.wStaticBuffer);
     add("trajectory.wDynamicRisk", trajectory.wDynamicRisk);
     add("trajectory.previousTailPenalty", trajectory.previousTailPenalty);
@@ -646,6 +650,7 @@ void RunSimulation(Reader in) {
     trajCfg.dtSec = planDtSec;
     trajCfg.desiredSpeedMps = desiredSpeedMps;
     trajCfg.checkTerminalStop = true;
+    trajCfg.reverseOnStaticStall = incident;
     FollowConfig followCfg;
     ApplyConfigOverrides(configOverrides, pathCfg, predCfg, trajCfg, followCfg);
 

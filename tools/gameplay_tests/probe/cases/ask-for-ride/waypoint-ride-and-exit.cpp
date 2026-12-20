@@ -13,7 +13,7 @@ namespace coop::test {
 
 // End-to-end live GTA SA 1.0 US probe for AskForRide.asi + PedRobbery.asi + Gps.cpp + Vehicles.cpp:
 // 1) Aiming at a stopped driver on Grove St shows "Ask for Ride" via PedRobbery's extension API.
-// 2) Pressing X boards the passenger seat and starts direct-physics Pure Pursuit driving along the GPS route.
+// 2) Pressing X boards the passenger seat and starts direct-physics live-planner driving along the GPS route.
 // 3) Tests Hurry (Y), Pull Over & Resume (N), real cornering & driving to the waypoint, clean Arrival,
 //    and Stop & Get Out (X) returning the driver cleanly to ambient traffic.
 struct AskForRideWaypointAndExit final : Scenario {
@@ -116,7 +116,7 @@ struct AskForRideWaypointAndExit final : Scenario {
                 recordingStarted = true;
                 recordingStartMs = frame.gameTime;
             }
-            recorder.Sample(frame.gameTime, frame.gameTime - recordingStartMs, v, rideState, nullptr);
+            recorder.Sample(frame.gameTime, frame.gameTime - recordingStartMs, v, rideState);
         }
         finalDriverTargetMps = rideState.targetSpeedMps;
         finalGas = rideState.gasPedal;
@@ -202,8 +202,8 @@ struct AskForRideWaypointAndExit final : Scenario {
                                  rideState.phase == 3 /* Driving */ &&
                                  rideState.usingDirectPhysics == 1 && rideState.usingGpsRoute == 1 &&
                                  rideState.routeNodes >= 2 &&
-                                 (!plannerState.enabled || (plannerState.active && plannerState.feasible &&
-                                                            plannerState.candidateCount > 0));
+                                  plannerState.active && plannerState.feasible &&
+                                  plannerState.candidateCount > 0;
                   if (!driving) return false;
                   sawGpsAndDirect = true;
                   sawPlanner = plannerState.active != 0;
@@ -297,7 +297,6 @@ struct AskForRideWaypointAndExit final : Scenario {
         out << ",\"bound\":" << int(rideState.boundToHost)
             << ",\"phase\":" << int(rideState.phase)
             << ",\"direct_physics\":" << int(sawGpsAndDirect)
-            << ",\"planner_enabled\":" << int(plannerState.enabled)
             << ",\"planner_active\":" << int(sawPlanner)
             << ",\"saw_offer\":" << int(sawAskOffer)
             << ",\"saw_hurry\":" << int(sawHurry)
@@ -312,8 +311,6 @@ struct AskForRideWaypointAndExit final : Scenario {
             << ",\"max_driven_m\":" << maxDrivenDist
             << ",\"min_dest_m\":" << minDistToDest
             << ",\"max_route_nodes\":" << maxRouteNodes
-            << ",\"reverse_count\":" << rideState.reverseCount
-            << ",\"reposition_count\":" << rideState.repositionCount
             << ",\"planner_status\":" << int(plannerState.status)
             << ",\"planner_candidates\":" << maxPlannerCandidates
             << ",\"planner_actors\":" << maxPlannerActors

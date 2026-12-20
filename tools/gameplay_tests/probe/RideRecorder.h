@@ -13,8 +13,7 @@ namespace coop::test {
 class RideRecorder {
 public:
     void Start(const std::string& runId);
-    void Sample(uint32_t now, uint32_t elapsed, game::CVehicle* car, const askride::probe::State& ride,
-                const askride::probe::Plan* plan);
+    void Sample(uint32_t now, uint32_t elapsed, game::CVehicle* car, const askride::probe::State& ride);
     void Close();
 
 private:

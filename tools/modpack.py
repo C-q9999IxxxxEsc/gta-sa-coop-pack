@@ -389,6 +389,8 @@ def assemble(
     repository: str | None = None,
     allow_dirty: bool = False,
     no_zip: bool = False,
+    *,
+    local: bool = False,
 ) -> Path:
     dep = dependencies(archive, repository)
     registry = mod_registry.load_registry(ROOT)
@@ -396,13 +398,57 @@ def assemble(
 
     _run_build(_needed_build_targets(registry, release_ids), debug=False)
     identity = read_json(ROOT / "build/release/build-info.json")
-    if identity["dirty"] and not allow_dirty:
-        raise ValueError("Commit changes before release, or use --allow-dirty for a development package.")
+    if identity["dirty"] and not (allow_dirty or local):
+        raise ValueError("Commit changes before release, or use --local for a playable development build.")
 
     version = identity["version"]
-    out = ROOT / "dist" / f"GTA-SA-Coop-Pack-{version}"
+    out = ROOT / "dist" / ("local" if local else f"GTA-SA-Coop-Pack-{version}")
+    if local:
+        # The launcher owns instance/, local-mods/ and launcher-config.json. Only
+        # publish generated files, and finish staging before touching the old pack.
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out.parent, prefix="pack-") as tmp:
+            stage = Path(tmp)
+            _stage_pack(stage, registry, release_ids, dep, identity)
+            for item in list(stage.iterdir()):
+                if item.name not in ("payload", "manifest.json"):
+                    item.replace(out / item.name)
+            payload = out / "payload"
+            previous = stage / "previous"
+            if payload.exists():
+                payload.rename(previous)
+            try:
+                (stage / "payload").rename(payload)
+                (stage / "manifest.json").replace(out / "manifest.json")
+            except OSError:
+                if payload.exists():
+                    payload.rename(stage / "payload")
+                if previous.exists():
+                    previous.rename(payload)
+                raise
+        # A local worktree should not offer to replace itself with a published update.
+        config = out / "launcher-config.json"
+        if not config.exists():
+            write_json(config, {"schemaVersion": 2, "checkUpdates": False, "autoInstall": False})
+        print(f"Local build: {identity['buildId']}\nLaunch: {out / 'Play-Coop.cmd'}")
+        return out
+
     if out.exists():
         shutil.rmtree(out)
+    manifest = _stage_pack(out, registry, release_ids, dep, identity)
+    if not no_zip:
+        make_update_zip(out, manifest, pinned_base_hashes())
+        seed = ROOT / "dist" / ARCHIVE
+        make_zip(dep, seed)
+        if sha(seed) != read_json(LOCK)["archiveSha256"]:
+            raise ValueError("Dependency archive did not reproduce its pinned checksum.")
+    else:
+        print(f"Staged release folder (no ZIP): {out}")
+    print(f"Build: {identity['buildId']}\nComponents: {len(manifest['components'])}\nPayload files: {len(manifest['files'])}")
+    return out
+
+
+def _stage_pack(out: Path, registry: dict, release_ids: list[str], dep: Path, identity: dict) -> dict:
     payload = out / "payload"
     payload.mkdir(parents=True, exist_ok=True)
 
@@ -443,16 +489,7 @@ def assemble(
     shutil.copyfile(LOCK, out / LOCK.name)
     shutil.copyfile(PACK / "dependencies.json", out / "dependencies.json")
 
-    if not no_zip:
-        make_update_zip(out, manifest, pinned_base_hashes())
-        seed = ROOT / "dist" / ARCHIVE
-        make_zip(dep, seed)
-        if sha(seed) != read_json(LOCK)["archiveSha256"]:
-            raise ValueError("Dependency archive did not reproduce its pinned checksum.")
-        print(f"Build: {identity['buildId']}\nComponents: {len(manifest['components'])}\nPayload files: {len(entries)}")
-    else:
-        print(f"Staged release folder (no ZIP): {out}\nBuild: {identity['buildId']}\nComponents: {len(manifest['components'])}\nPayload files: {len(entries)}")
-    return out
+    return manifest
 
 
 # ---------------------------------------------------------------------------
@@ -1388,6 +1425,8 @@ def main() -> None:
     build.add_argument("--dependencies", type=Path)
     build.add_argument("--repository", help="GitHub OWNER/REPO hosting the pinned dependency release")
     build.add_argument("--allow-dirty", action="store_true")
+    build.add_argument("--local", action="store_true",
+                       help="build the full launcher in dist/local, keeping local settings (allows changes, no ZIP)")
     build.add_argument("--no-zip", action="store_true", help="stage release folder without building ZIP archives")
 
     sub.add_parser("verify", help="verify the local dependency cache")
@@ -1463,7 +1502,7 @@ def main() -> None:
             dependencies()
             print("All pinned dependencies verified.")
         elif args.command == "build":
-            assemble(args.dependencies, args.repository, args.allow_dirty, no_zip=args.no_zip)
+            assemble(args.dependencies, args.repository, args.allow_dirty, no_zip=args.no_zip, local=args.local)
         elif args.command == "mods":
             print_mods(as_json=args.json)
         elif args.command == "status":

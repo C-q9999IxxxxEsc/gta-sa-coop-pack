@@ -12,14 +12,11 @@ struct DowntownRide final : TrafficRide {
                                                     : game::CVector2D{1342.5f, -1280.75f};
     static constexpr uint32_t limit = junction ? 35000 : 120000;
     bool entered = false, cleared = false;
-    askride::probe::GetPlanFn getPlan = nullptr;
     askride::probe::GetPlannerStateFn getPlanner = nullptr;
     askride::probe::PlannerState planner{};
-    askride::probe::Plan plan{};
     RideRecorder recorder;
     uint32_t started = 0, travel = 0, idle = 0, progressAt = 0, sampleAt = 0, lastHit = 0;
-    uint32_t reverses = 0, repositions = 0, nextRecord = 250, stoppedAt = 0;
-    uint8_t lastRecovery = 0;
+    uint32_t nextRecord = 250, stoppedAt = 0;
     float best = 1e6f, remaining = 0, speed = 0, health = 1000;
     int hits = 0;
     game::CVector pos{};
@@ -58,21 +55,15 @@ struct DowntownRide final : TrafficRide {
         TrafficRide::Observe();
         // Include acceleration and any wait for a gap in the elapsed time.
         if (rideState.phase == 3) {
-            if (!started) getPlan = pedride::FindModExport<askride::probe::GetPlanFn>(
-                L"AskForRide", L"AskForRide.asi", "AskForRideGetProbePlanV1");
             if (!started) getPlanner = pedride::FindModExport<askride::probe::GetPlannerStateFn>(
                 L"AskForRide", L"AskForRide.asi", "AskForRideGetPlannerStateV1");
             planner.size = sizeof(planner);
             if (getPlanner) getPlanner(&planner);
-            plan.size = sizeof(plan);
-            bool validPlan = getPlan && getPlan(&plan);
             if (!started) started = frame.gameTime;
             recorder.Sample(frame.gameTime, frame.gameTime - started, game::GetVehicle(carHandle),
-                            rideState, validPlan ? &plan : nullptr);
-            reverses = rideState.reverseCount;
-            repositions = rideState.repositionCount;
+                            rideState);
         } else if (started) {
-            recorder.Sample(frame.gameTime, frame.gameTime - started, game::GetVehicle(carHandle), rideState, nullptr);
+            recorder.Sample(frame.gameTime, frame.gameTime - started, game::GetVehicle(carHandle), rideState);
         }
     }
 
@@ -109,10 +100,6 @@ struct DowntownRide final : TrafficRide {
                 if (!stoppedAt) stoppedAt = travel;
                 else if (prev - stoppedAt < 1000 && travel - stoppedAt >= 1000) Record("stalled");
             } else stoppedAt = 0;
-            if (rideState.recoveryStage != lastRecovery) {
-                lastRecovery = rideState.recoveryStage;
-                Record("recovery change");
-            }
             if (v->Health() < health) {
                 if (!hits || travel - lastHit > 500) ++hits;
                 lastHit = travel;
@@ -141,7 +128,6 @@ struct DowntownRide final : TrafficRide {
                 Record("junction exit");
             }
             if (!Expect(travel <= limit, "driving deadline") ||
-                !Expect(!repositions, "emergency reposition") ||
                 !Expect(health >= 700.f, "serious damage") ||
                 !Expect(travel - progressAt < (junction ? 12000u : 20000u), "no progress toward waypoint")) return false;
             if (!arrived) {
@@ -163,8 +149,7 @@ struct DowntownRide final : TrafficRide {
     }
 
     void Metrics(std::ostream& out) const override {
-        out << ",\"reverse_count\":" << reverses << ",\"reposition_count\":" << repositions
-            << ",\"planner_enabled\":" << int(planner.enabled) << ",\"planner_active\":" << int(planner.active)
+        out << ",\"planner_active\":" << int(planner.active)
             << ",\"planner_candidates\":" << planner.candidateCount
             << ",\"gps_route_switches\":" << gpsRouteSwitches
             << ",\"travel_ms\":" << travel << ",\"stationary_ms\":" << idle << ",\"health\":" << health
@@ -188,7 +173,7 @@ struct DowntownRide final : TrafficRide {
         out << ",\"driver_id\":" << driverHandle << ",\"driver_seated\":" << int(driver && car->Driver() == driver)
             << ",\"driver_state\":" << (driver ? int(driver->PedState()) : -1)
             << ",\"driver_health\":" << (driver ? driver->Health() : 0.f)
-            << ",\"forward\":[" << fwd.x << ',' << fwd.y << "],\"recovery\":" << int(rideState.recoveryStage)
+            << ",\"forward\":[" << fwd.x << ',' << fwd.y << ']'
             << ",\"gas\":" << rideState.gasPedal << ",\"brake\":" << rideState.brakePedal
             << ",\"handbrake\":" << int(rideState.handbrake) << ",\"nearby\":[";
         bool first = true;
@@ -224,16 +209,6 @@ struct DowntownRide final : TrafficRide {
             }
         }
         out << ']';
-        if (getPlan) {
-            out << ",\"rays\":[";
-            for (int i = 0; i < 7; ++i) out << (i ? "," : "") << plan.rays[i];
-            out << "],\"lane_shift\":" << plan.laneShift << ",\"pursuit\":[" << plan.lookX << ',' << plan.lookY << ']';
-            out << ",\"decision\":" << plan.decision << ",\"turn_m\":" << plan.turnMeters
-                << ",\"cap_mps\":" << plan.speedCap << ",\"shift\":" << plan.shift << ",\"candidates\":[";
-            for (int i = 0; i < 3; ++i)
-                out << (i ? "," : "") << '[' << plan.freeMeters[i] << ',' << plan.reason[i] << ']';
-            out << ']';
-        }
         drive::RoadPoint points[2];
         if (gps::CopyWaypointRoute(points, 2, nullptr) == 2)
             out << ",\"gps_start\":[" << points[0].x << ',' << points[0].y << ',' << points[0].z

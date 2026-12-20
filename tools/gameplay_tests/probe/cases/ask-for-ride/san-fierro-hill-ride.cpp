@@ -144,17 +144,13 @@ struct AskForRideSanFierroHillRide final : Scenario {
     }
 
     void Details(std::ostream& out) const override {
-        out << ",\"saw_arrived\":" << int(sawArrived)
-            << ",\"reverse_count\":" << rideState.reverseCount
-            << ",\"reposition_count\":" << rideState.repositionCount;
+        out << ",\"saw_arrived\":" << int(sawArrived);
     }
 
     void Metrics(std::ostream& out) const override {
         out << ",\"max_driven_m\":" << maxDrivenDist
             << ",\"max_speed_mps\":" << maxSpeedMps
-            << ",\"max_dz_m\":" << maxElevationChange
-            << ",\"reverse_count\":" << rideState.reverseCount
-            << ",\"reposition_count\":" << rideState.repositionCount;
+            << ",\"max_dz_m\":" << maxElevationChange;
     }
 };
 

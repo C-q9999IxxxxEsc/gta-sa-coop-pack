@@ -1,5 +1,6 @@
 #include "trajectory_planning.h"
 
+#include "longitudinal_control.h"
 #include "path_geometry.h"
 
 #include <algorithm>
@@ -231,48 +232,64 @@ PathProjection ProjectOntoPath(const CandidatePath& path, Vec2 p, Vec2 pDir,
     return best;
 }
 
-// Compute spatial speed ceiling vCap[i] along path.points (curvature + grade-aware backward braking envelope).
-// Forward acceleration limits are enforced dynamically during time integration (T1 thrust & T2 SimulateAxles),
-// avoiding the v=0 fixed point when launching from rest.
-std::vector<float> ComputeSpeedCeiling(const CandidatePath& path, float targetSpeedMps,
-                                       float brakeLimitMps2, float stopDistanceM,
-                                       const TrajectoryConfig& cfg, const AxlePhysics& physics) {
-    const size_t n = path.points.size();
-    std::vector<float> vCap(n, std::max(0.f, targetSpeedMps));
-    std::vector<float> grades(n, 0.f);
-    for (size_t i = 0; i < n; ++i) {
-        float k = std::abs(path.points[i].curvaturePerM);
-        if (k > 1e-4f) {
-            float vCorner = std::sqrt(cfg.comfortLatAccelMps2 / k);
-            vCap[i] = std::min(vCap[i], vCorner);
-        }
-        if (stopDistanceM >= 0.f && path.points[i].distanceM >= stopDistanceM) {
-            vCap[i] = 0.f;
-        }
-        if (i + 1 < n) {
-            float dxy = std::max(0.1f, Length(XY(path.points[i + 1].position) - XY(path.points[i].position)));
-            grades[i] = std::clamp((path.points[i + 1].position.z - path.points[i].position.z) / dxy, -0.35f, 0.35f);
-        } else if (i > 0) {
-            grades[i] = grades[i - 1];
-        }
-    }
+struct SpeedCeiling {
+    float speed{};        // includes cruise, follow and stop targets
+    float corner = 1e6f;  // independent of target speed, so a Slow profile sees the same bend
+};
 
-    // Backward pass: grade-aware braking envelope
-    for (int i = static_cast<int>(n) - 2; i >= 0; --i) {
-        float ds = std::max(0.01f, path.points[static_cast<size_t>(i + 1)].distanceM -
-                                   path.points[static_cast<size_t>(i)].distanceM);
-        float g = grades[static_cast<size_t>(i)];
-        float aBrk = std::max(1.5f, brakeLimitMps2 + float(GradeResistance(g, physics.vehicle.gravityMps2)));
-        float vn = vCap[static_cast<size_t>(i + 1)];
-        float vMaxHere = std::sqrt(std::max(0.f, vn * vn + 2.f * aBrk * ds));
-        vCap[static_cast<size_t>(i)] = std::min(vCap[static_cast<size_t>(i)], vMaxHere);
-    }
-    return vCap;
+float LongitudinalFraction(float lateral, float limit) {
+    const float ratio = lateral / std::max(.01f, limit);
+    return std::sqrt(std::max(0.f, 1.f - ratio * ratio));
 }
 
-float SampleEnvelopeSpeed(const CandidatePath& path, const std::vector<float>& env, float s) {
+float TyreBrakeLimit(float lateral, const AxlePhysics& physics) {
+    const float grip = float(physics.gripMps2);
+    return std::min({float(physics.vehicle.brakeGainMps2), float(physics.vehicle.brakeLimitMps2),
+                     grip * LongitudinalFraction(lateral, grip)});
+}
+
+// Plan the approach using normal braking. A stronger corrective brake must never
+// move the planned braking point closer to the turn.
+std::vector<SpeedCeiling> ComputeSpeedCeiling(const CandidatePath& path, float targetSpeedMps,
+                                              float brakeLimitMps2, float stopDistanceM,
+                                              const TrajectoryConfig& cfg, const AxlePhysics& physics) {
     const auto& pts = path.points;
-    if (pts.empty() || env.empty()) return 0.f;
+    std::vector<SpeedCeiling> env(pts.size());
+    const float latLimit = std::min(cfg.maxLatAccelMps2, float(physics.gripMps2));
+    const float latTarget = std::max(0.f, std::min(cfg.comfortLatAccelMps2, latLimit));
+    const float brake = std::min(brakeLimitMps2, TyreBrakeLimit(0.f, physics));
+    for (size_t i = pts.size(); i-- > 0;) {
+        const auto& p = pts[i];
+        if (stopDistanceM >= 0.f && p.distanceM >= stopDistanceM) continue;
+        const float k = std::abs(p.curvaturePerM);
+        auto& cap = env[i];
+        if (k > 1e-4f) cap.corner = std::sqrt(latTarget / k);
+        cap.speed = std::clamp(targetSpeedMps, 0.f, cap.corner);
+        if (i + 1 == pts.size()) continue;
+
+        const auto& next = pts[i + 1];
+        const float ds = std::max(.01f, next.distanceM - p.distanceM);
+        const float dxy = std::max(.1f, Length(XY(next.position) - XY(p.position)));
+        const float grade = std::clamp((next.position.z - p.position.z) / dxy, -.35f, .35f);
+        const float gravity = float(GradeResistance(grade, physics.vehicle.gravityMps2));
+        auto approach = [&](float limit, float exitSpeed) {
+            const float exit2 = exitSpeed * exitSpeed;
+            // Bound lateral demand at both ends using the full-braking entry speed
+            // as an upper bound. Only the tyre force shares the friction ellipse.
+            const float entry2 = std::min(limit * limit, exit2 + 2.f * ds * (brake + gravity));
+            const float lateral = std::max(k * entry2, std::abs(next.curvaturePerM) * exit2);
+            const float available = brake * LongitudinalFraction(lateral, latLimit) + gravity;
+            return std::min(limit, std::sqrt(std::max(0.f, exit2 + 2.f * ds * available)));
+        };
+        cap.speed = approach(cap.speed, env[i+1].speed);
+        cap.corner = approach(cap.corner, env[i+1].corner);
+    }
+    return env;
+}
+
+SpeedCeiling SampleEnvelopeSpeed(const CandidatePath& path, const std::vector<SpeedCeiling>& env, float s) {
+    const auto& pts = path.points;
+    if (pts.empty() || env.empty()) return {};
     if (s <= pts.front().distanceM) return env.front();
     if (s >= pts.back().distanceM) return env.back();
     auto it = std::lower_bound(pts.begin(), pts.end(), s,
@@ -281,7 +298,21 @@ float SampleEnvelopeSpeed(const CandidatePath& path, const std::vector<float>& e
     size_t idx = static_cast<size_t>(it - pts.begin());
     float ds = pts[idx].distanceM - pts[idx - 1].distanceM;
     float f = ds > 1e-5f ? (s - pts[idx - 1].distanceM) / ds : 0.f;
-    return env[idx - 1] + f * (env[idx] - env[idx - 1]);
+    const auto& a = env[idx - 1];
+    const auto& b = env[idx];
+    return {a.speed + f * (b.speed - a.speed), a.corner + f * (b.corner - a.corner)};
+}
+
+constexpr float kSpeedResponseSec = .25f;
+
+float ProfileBrakeLimit(SpeedProfileKind kind, float normalBrake, float speed,
+                        float cornerSpeed, const TrajectoryConfig& cfg) {
+    if (kind != SpeedProfileKind::Cruise && kind != SpeedProfileKind::Moderate &&
+        kind != SpeedProfileKind::Slow) return normalBrake;
+    // Match the axle controller's 0.25 s speed response. A low requested cruise
+    // speed on a straight road is not a reason to brake harder.
+    const float correction = (speed - cornerSpeed) / kSpeedResponseSec;
+    return std::max(normalBrake, std::min(cfg.cornerBrakeMps2, correction));
 }
 
 // --- T1: Kinematic Envelope Trajectory ---
@@ -323,8 +354,8 @@ CandidateTrajectory RolloutKinematic(const CandidatePath& path, SpeedProfileKind
                 v = 0.f;
                 break;
             }
-            float vDes = (stopDistanceM >= 0.f && s >= stopDistanceM - 0.05f)
-                ? 0.f : SampleEnvelopeSpeed(path, env, std::min(pathLen, s + 0.15f * v));
+            const auto ref = SampleEnvelopeSpeed(path, env, std::min(pathLen, s + 0.15f * v));
+            float vDes = (stopDistanceM >= 0.f && s >= stopDistanceM - 0.05f) ? 0.f : ref.speed;
             float aDes = (vDes - v) / std::max(0.10f, h * 2.f);
             auto ptNow = SamplePathAt(path, s);
             float aLat = v * v * std::abs(ptNow.curvature);
@@ -333,7 +364,10 @@ CandidateTrajectory RolloutKinematic(const CandidatePath& path, SpeedProfileKind
             float drag = static_cast<float>(physics.vehicle.dragPerM) * v * v;
             float grav = float(GradeResistance(ptNow.grade, physics.poweredGradeMps2));
             float aMax = std::min(cfg.maxAccelMps2, std::max(0.2f, thrust - drag - grav));
-            float a = std::clamp(aDes, -brakeLimitMps2, aMax);
+            const float brakingGrade = float(GradeResistance(ptNow.grade, physics.vehicle.gravityMps2));
+            const float available = TyreBrakeLimit(aLat, physics) + brakingGrade + drag;
+            const float limit = ProfileBrakeLimit(kind, brakeLimitMps2, v, ref.corner, cfg);
+            float a = std::clamp(aDes, -std::min(limit, std::max(0.f, available)), aMax);
             float vNext = std::max(0.f, v + a * h);
             float ds = 0.5f * (v + vNext) * h;
             s += ds;
@@ -354,6 +388,15 @@ CandidateTrajectory RolloutKinematic(const CandidatePath& path, SpeedProfileKind
 }
 
 // --- T2: Closed-Loop V2 SimulateAxles() Rollout ---
+
+int AxleSubsteps(float dt) {
+    return std::max(1, static_cast<int>(std::ceil(dt / .05f)));
+}
+
+bool IsSkidding(const AxleState& a) {
+    // Locked wheels during a stopped hold are not a moving skid.
+    return std::abs(a.speedMps) > .5 && (a.front >= Grip::Skidding || a.rear >= Grip::Skidding);
+}
 
 CandidateTrajectory RolloutAxles(const CandidatePath& path, SpeedProfileKind kind,
                                  const WorldSnapshot& world, float targetSpeedMps,
@@ -404,7 +447,7 @@ CandidateTrajectory RolloutAxles(const CandidatePath& path, SpeedProfileKind kin
                             0.f, curCurv, steer, ego.gas, ego.brake, 0.f});
 
     // Substep at <= 0.05 s matching GTA SA physics ticks
-    int subSteps = std::max(1, static_cast<int>(std::ceil(dt / 0.05f)));
+    const int subSteps = AxleSubsteps(dt);
     float h = dt / static_cast<float>(subSteps);
 
     for (int k = 1; k <= numSteps; ++k) {
@@ -447,10 +490,12 @@ CandidateTrajectory RolloutAxles(const CandidatePath& path, SpeedProfileKind kin
 
             // Longitudinal tracking against V2-feasible speed envelope
             bool pastStop = (stopDistanceM >= 0.f && sCur >= stopDistanceM - 0.5f);
-            float vRef = pastStop ? 0.f : SampleEnvelopeSpeed(path, env, std::min(pathLen, sCur + 0.20f * spd));
+            const auto ref = SampleEnvelopeSpeed(path, env, std::min(pathLen, sCur + 0.20f * spd));
+            float vRef = pastStop ? 0.f : ref.speed;
             bool holdStop = pastStop || (stopDistanceM >= 0.f && sCur >= stopDistanceM - 1.0f && vRef < 0.3f);
-            float aDes = std::clamp((vRef - static_cast<float>(a.speedMps)) / 0.25f,
-                                    -brakeLimitMps2, cfg.maxAccelMps2);
+            const float limit = ProfileBrakeLimit(kind, brakeLimitMps2, spd, ref.corner, cfg);
+            float aDes = std::clamp((vRef - static_cast<float>(a.speedMps)) / kSpeedResponseSec,
+                                    -limit, cfg.maxAccelMps2);
             float grade = ptCur.grade;
             float grav = float(GradeResistance(grade, physics.poweredGradeMps2));
             float drag = static_cast<float>(physics.vehicle.dragPerM) * spd * spd;
@@ -469,11 +514,10 @@ CandidateTrajectory RolloutAxles(const CandidatePath& path, SpeedProfileKind kin
                 float steerScale = 1.f - 0.35f * steerRatio * steerRatio;
                 gas = std::clamp((aNet / fullThrust) * steerScale, 0.f, 1.f);
             } else if (aNet < -0.15f || holdStop) {
-                // The profile limits net deceleration. Reserve enough pedal
-                // to counter downhill acceleration before applying that limit.
-                float brakeCap = std::min(1.f, (brakeLimitMps2 - std::min(0.f, brakingGrade)) /
-                                               static_cast<float>(physics.vehicle.brakeGainMps2));
-                brake = std::clamp(-aNet / static_cast<float>(physics.vehicle.brakeGainMps2), 0.f, brakeCap);
+                // SimulateAxles limits combined force at each contact. A second
+                // grip cap based on yaw alone could release the brakes in a skid.
+                const float gain = float(physics.vehicle.brakeGainMps2);
+                brake = gain > 0.f ? std::clamp(-aNet / gain, 0.f, 1.f) : 0.f;
                 if (holdStop) brake = std::max(brake, 0.35f);
             }
 
@@ -486,9 +530,7 @@ CandidateTrajectory RolloutAxles(const CandidatePath& path, SpeedProfileKind kin
                 curZ = SamplePathAt(path, sCur + along, &tmpCur).pos.z;
             }
             distTraveled += static_cast<float>(std::hypot(a.x - prevX, a.y - prevY));
-            if (std::abs(a.speedMps) > 0.5 && (a.front >= Grip::Skidding || a.rear >= Grip::Skidding)) {
-                ++cand.skiddingSteps;
-            }
+            if (IsSkidding(a)) ++cand.skiddingSteps;
             lastGas = gas;
             lastBrake = brake;
             lastCurv = (spd > 0.5f) ? static_cast<float>(a.yawRateRadS / spd) : ptCur.curvature;
@@ -578,7 +620,8 @@ std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
     if (!prev || prev->status != PlanStatus::FeasibleOptimal || prev->recovery) return std::nullopt;
     const auto* sel = prev->Selected();
     if (!sel || sel->trajectory.samples.size() < 2) return std::nullopt;
-    // Reverse has a different control law. Regenerate it explicitly while enabled.
+    // A PreviousTail would run the forward controller. Reverse candidates carry
+    // their own start time and are simulated again from the measured pose.
     if (sel->trajectory.profile == SpeedProfileKind::ReverseEscape) return std::nullopt;
     if (world.gameMs < prev->gameMs) return std::nullopt;
 
@@ -662,7 +705,7 @@ std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
     cand.samples.push_back({0.f, ego.motion.pose.position, ego.motion.pose.headingRad,
                             static_cast<float>(a.speedMps), startOld.accelMps2,
                             startOld.curvaturePerM, steer, ego.gas, ego.brake, 0.f});
-    const int subSteps = static_cast<int>(std::ceil(dt / .05f));
+    const int subSteps = AxleSubsteps(dt);
     const float h = dt / subSteps;
     for (int k = 1; k <= numSteps; ++k) {
         auto ref = sampleOld(shiftSec + k * dt);
@@ -679,7 +722,7 @@ std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
                 a = SimulateAxles(a, {steer, ref.gas, ref.brake, ref.brake >= 1.f && ref.speedMps == 0.f, grade},
                                   physics, h);
                 distance += static_cast<float>(std::hypot(a.x - x, a.y - y));
-                if (a.front >= Grip::Skidding || a.rear >= Grip::Skidding) ++cand.skiddingSteps;
+                if (IsSkidding(a)) ++cand.skiddingSteps;
             }
             s.position.x = static_cast<float>(a.x);
             s.position.y = static_cast<float>(a.y);
@@ -714,6 +757,9 @@ float PseudoHuber(float x, float delta) {
     return delta * (std::sqrt(1.f + r * r) - 1.f);
 }
 
+constexpr uint32_t kReverseBrakeMs = 1350;
+constexpr uint32_t kReverseStopMs = 2350;
+
 } // namespace
 
 std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world,
@@ -742,7 +788,8 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
 
         if (path.id.family == PathFamily::Stop) {
             float stopD = path.LengthM();
-            out.push_back(rollout(path, SpeedProfileKind::ComfortStop, vCruise, config.comfortBrakeMps2, stopD));
+            out.push_back(rollout(path, SpeedProfileKind::ComfortStop, std::min(vCur, vCruise),
+                                  config.comfortBrakeMps2, stopD));
             // A stop point on the lattice can be metres ahead of a stationary
             // car. Emergency braking must never accelerate to reach it.
             float brakeD = vCur*vCur / (2.f * config.emergencyBrakeMps2);
@@ -830,6 +877,18 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
     // Reverse-escape recovery trajectories simulated directly through V2 SimulateAxles (gas < 0)
     // when explicitly requested at low speed (e.g., wedged nose-to-corner behind a stopped blocker).
     if (config.allowReverseEscape && vCur < 1.2f) {
+        constexpr float kReverseSpeed = -3.2f;
+        constexpr float kBrakeSec = kReverseBrakeMs / 1000.f;
+        constexpr float kStopSec = kReverseStopMs / 1000.f;
+        uint32_t startMs = world.gameMs;
+        if (previousPlan && previousPlan->status == PlanStatus::FeasibleOptimal &&
+            previousPlan->gameMs <= world.gameMs) {
+            const auto* selected = previousPlan->Selected();
+            if (selected && selected->trajectory.profile == SpeedProfileKind::ReverseEscape) {
+                startMs = selected->trajectory.reverseStartMs.value_or(previousPlan->gameMs);
+            }
+        }
+        const float elapsed = float(world.gameMs - startMs) * .001f;
         const auto& ego = world.ego;
         Vec2 fwd0 = HeadingDir(ego.motion.pose.headingRad);
         Vec2 right0 = RightOf(fwd0);
@@ -837,12 +896,12 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
         float lock = static_cast<float>(physics.vehicle.steeringLockRad);
         float dt = std::clamp(config.dtSec, 0.02f, 0.5f);
         int numSteps = std::max(1, static_cast<int>(std::round(config.horizonSec / dt)));
-        int subSteps = std::max(1, static_cast<int>(std::ceil(dt / 0.05f)));
+        const int subSteps = AxleSubsteps(dt);
         float h = dt / static_cast<float>(subSteps);
         float grade0 = 0.f;
         if (std::abs(ego.motion.pose.forward.z) < 0.9f) {
             float fz = ego.motion.pose.forward.z;
-            grade0 = std::clamp(fz / std::sqrt(std::max(0.1f, 1.f - fz * fz)), -0.3f, 0.3f);
+            grade0 = std::clamp(fz / std::sqrt(std::max(0.1f, 1.f - fz * fz)), -0.35f, 0.35f);
         }
 
         // Five reverse steering variants: straight, moderate L/R, full lock L/R
@@ -853,8 +912,9 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
             CandidateTrajectory rev;
             rev.pathId = {.family = PathFamily::Avoid, .maneuver = variant};
             rev.profile = SpeedProfileKind::ReverseEscape;
+            rev.reverseStartMs = startMs;
             rev.lateralOffsetM = static_cast<float>(variant) * 0.6f;
-            rev.targetSpeedMps = -4.0f;
+            rev.targetSpeedMps = elapsed < kBrakeSec ? kReverseSpeed : 0.f;
             rev.remainingPathClearM = 1e6f;
             rev.samples.reserve(static_cast<size_t>(numSteps + 1));
 
@@ -879,42 +939,40 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
                                    0.f, 0.f, steer, 0.f, 0.f, 0.f});
 
             for (int k = 1; k <= numSteps; ++k) {
-                float tStart = (k - 1) * dt;
+                float tStart = elapsed + (k - 1) * dt;
                 float vPrev = static_cast<float>(a.speedMps);
+                // Keep the shift brake visible even when the car stops mid-sample.
+                const bool shifting = vPrev > kDirectionChangeSpeedMps;
                 float lastGas = 0.f, lastBrake = 0.f;
                 for (int sub = 0; sub < subSteps; ++sub) {
-                    float tNow = tStart + (sub + 0.5f) * h;
+                    const float tNow = tStart + sub * h;
                     float maxD = config.steerRateRadS * h;
                     steer += std::clamp(targetSteer - steer, -maxD, maxD);
                     steer = std::clamp(steer, -lock, lock);
 
-                    // Smoothly reverse up to -3.2 m/s over t < 1.4 s, then gently decelerate to 0 by ~2.4 s
-                    float vTarget = (tNow < 1.35f) ? -3.2f : std::min(0.f, -3.2f * (2.35f - tNow));
-                    float aNeed = std::clamp((vTarget - static_cast<float>(a.speedMps)) * 2.2f, -3.0f, 3.0f);
-                    float gas = 0.f, brake = 0.f;
-                    bool hb = false;
-                    if (tNow >= 2.35f && std::abs(a.speedMps) < 0.25) {
-                        brake = 1.f;
-                        hb = true;
-                    } else if (aNeed < -0.15f && tNow < 1.8f) {
-                        const float thrust = physics.vehicle.gtaHandling
-                            ? std::max(2.f, float(FullThrottleMps2(a, physics, true))) : 6.f;
-                        gas = std::clamp(aNeed / thrust, -0.45f, 0.f);
-                    } else if (aNeed > 0.15f && a.speedMps < -0.05) {
-                        brake = std::clamp(aNeed / static_cast<float>(physics.vehicle.brakeGainMps2), 0.f, 0.35f);
-                    }
+                    // Decelerate from the measured speed over the remaining time.
+                    const float speed = static_cast<float>(a.speedMps);
+                    const bool stopping = shifting || tNow >= kBrakeSec;
+                    const float aNeed = stopping ? -speed / std::max(h, kStopSec - tNow)
+                        : std::clamp((kReverseSpeed - speed) * 2.2f, -3.f, 3.f);
+                    // Approximate the short arc by the local slope along the initial heading.
+                    const float grade = grade0 * Dot(HeadingDir(float(a.headingRad)), fwd0);
+                    const auto pedals = ComputePedals(a, physics, grade, h, {
+                        .reverse = true, .stopTarget = stopping, .accelMps2 = aNeed,
+                        .throttleScale = tNow >= kStopSec ? 0.f : 1.f,
+                    });
                     double px = a.x, py = a.y;
-                    a = SimulateAxles(a, {steer, gas, brake, hb, grade0}, physics, h);
+                    a = SimulateAxles(a, {steer, pedals.gas, pedals.brake, pedals.handbrake, grade}, physics, h);
                     distAcc += static_cast<float>(std::hypot(a.x - px, a.y - py));
-                    if (std::abs(a.speedMps) > 0.5 && (a.front >= Grip::Skidding || a.rear >= Grip::Skidding)) {
-                        ++rev.skiddingSteps;
-                    }
-                    lastGas = gas;
-                    lastBrake = brake;
+                    if (IsSkidding(a)) ++rev.skiddingSteps;
+                    lastGas = pedals.gas;
+                    lastBrake = pedals.brake;
                 }
                 float accel = (static_cast<float>(a.speedMps) - vPrev) / dt;
                 float curv = (std::abs(a.speedMps) > 0.4) ? static_cast<float>(a.yawRateRadS / a.speedMps) : 0.f;
-                rev.samples.push_back({k * dt, {static_cast<float>(a.x), static_cast<float>(a.y), z0},
+                const Vec2 pos{float(a.x), float(a.y)};
+                const float z = z0 + grade0 * Dot(pos - XY(ego.motion.pose.position), fwd0);
+                rev.samples.push_back({k * dt, {pos.x, pos.y, z},
                                        static_cast<float>(a.headingRad), static_cast<float>(a.speedMps),
                                        accel, curv, steer, lastGas, lastBrake, distAcc});
             }
@@ -1114,12 +1172,22 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
             }
         }
 
-        if (config.model == TrajectoryModel::AxlesRollout &&
-            cand.maxTrackingErrorM > config.maxTrackingErrorM) {
-            if (config.hardTrackingCutoff)
-                feas.violations |= kInfeasibleTracking;
-            else
-                score.trackingCost = 0.10f * (cand.maxTrackingErrorM - config.maxTrackingErrorM);
+        // Rank feasible rollouts by tracking quality even with hard rejection enabled.
+        if (config.model == TrajectoryModel::AxlesRollout) {
+            const float error = std::min(cand.maxTrackingErrorM, config.maxTrackingErrorM);
+            score.trackingCost = config.wTracking * error * error;
+            if (cand.maxTrackingErrorM > config.maxTrackingErrorM) {
+                if (config.hardTrackingCutoff)
+                    feas.violations |= kInfeasibleTracking;
+                else
+                    score.trackingCost += 0.10f * (cand.maxTrackingErrorM - config.maxTrackingErrorM);
+            }
+        }
+        if (cand.skiddingSteps > 0) {
+            // The first sample is the initial pose. Each later sample spans equal substeps.
+            const int subSteps = AxleSubsteps(samples[1].tSec - samples.front().tSec);
+            const float steps = static_cast<float>(samples.size() - 1) * subSteps;
+            score.trackingCost += config.wSkid * std::min(1.f, cand.skiddingSteps / steps);
         }
 
         // Accumulators for smooth, normalized desirability terms
@@ -1338,9 +1406,8 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
         float rmsJerk = std::sqrt(static_cast<float>(jerkSum * invNm1)) / 8.0f;
         float rmsLat = std::sqrt(static_cast<float>(latAccelSum * invN)) / 6.5f;
         float rmsSteer = std::sqrt(static_cast<float>(steerRateSum * invNm1)) / 3.0f;
-        float skidFrac = static_cast<float>(cand.skiddingSteps) / std::max(1.f, static_cast<float>(samples.size() * 2));
         score.comfortCost = config.wComfort * (rmsAccel * rmsAccel + 0.5f * rmsJerk * rmsJerk +
-                                               rmsLat * rmsLat + 0.5f * rmsSteer * rmsSteer + 1.5f * skidFrac);
+                                               rmsLat * rmsLat + 0.5f * rmsSteer * rmsSteer);
         score.staticBufferCost = config.wStaticBuffer * staticBufPenalty;
         score.dynamicRiskCost = config.wDynamicRisk * (dynRiskSum * invN);
         if (cand.profile == SpeedProfileKind::PreviousTail)
@@ -1406,12 +1473,20 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
     return EvaluateBatch(world, prediction, std::move(candidates), config, nullptr);
 }
 
-DrivingPlan PlanDriving(const WorldSnapshot& world,
-                        const WorldPrediction& prediction,
-                        const GenerationConfig& pathConfig,
-                        const TrajectoryConfig& trajConfig,
-                        const AxlePhysics& physics,
-                        const DrivingPlan* previousPlan) {
+namespace {
+
+bool HasStaticClearDeparture(const DrivingPlan& plan) {
+    return std::any_of(plan.candidates.begin(), plan.candidates.end(), [](const auto& c) {
+        return !(c.feasibility.violations & kInfeasibleStatic) && !c.trajectory.samples.empty() &&
+               c.trajectory.samples.back().distanceM > .1f;
+    });
+}
+
+DrivingPlan PlanForward(const WorldSnapshot& world, const WorldPrediction& prediction,
+                        const GenerationConfig& pathConfig, TrajectoryConfig trajConfig,
+                        const AxlePhysics& physics, const DrivingPlan* previousPlan,
+                        bool& clearanceBlockedByTraffic) {
+    if (trajConfig.reverseOnStaticStall) trajConfig.allowReverseEscape = false;
     GenerationConfig pCfg = pathConfig;
     pCfg.allowOccupiedBypass = true;
     pCfg.localPreviewM = std::max(pCfg.localPreviewM, 56.f);
@@ -1477,9 +1552,96 @@ DrivingPlan PlanDriving(const WorldSnapshot& world,
         escape.recovery = std::move(state);
         return escape;
     }
+    clearanceBlockedByTraffic = HasStaticClearDeparture(escape);
     if (!active) state.closeParts.clear();
     plan.recovery = std::move(state);
     return plan;
+}
+
+// A stationary lead car, a red light or a missing route is not a static block.
+// Check the actual collision parts along a short straight departure, including
+// the current footprint when we are already inside the normal static margin.
+bool StaticDepartureBlocked(const WorldSnapshot& world, float margin, bool clearance) {
+    const auto& ego = world.ego;
+    const auto part = BoundsToPart(ego.profile.bounds.value_or(DefaultEgoBounds()));
+    const float h = ego.motion.pose.headingRad;
+    constexpr float reach = 2.5f;
+    const auto car = MakeFootprint(part, {}, h, 0.f);
+    const auto departure = MakeFootprint(part, car.forward*(reach*.5f), h, 0.f, 0.f, reach*.5f);
+    bool blocked = false;
+    for (const auto& box : ExtractStaticBoxes(world, 55.f, {}, part, reach+margin)) {
+        if (box.bottom > car.top || box.top < car.bottom+.30f) continue;
+        const float gap = car.Gap(box);
+        if (gap <= 0.f) return false;
+        if (clearance ? gap < margin : departure.Gap(box) < margin) blocked = true;
+    }
+    return blocked;
+}
+
+} // namespace
+
+DrivingPlan PlanDriving(const WorldSnapshot& world, const WorldPrediction& prediction,
+                        const GenerationConfig& pathConfig, const TrajectoryConfig& trajConfig,
+                        const AxlePhysics& physics, const DrivingPlan* previousPlan) {
+    bool clearanceBlockedByTraffic = false;
+    auto plan = PlanForward(world, prediction, pathConfig, trajConfig, physics, previousPlan,
+                            clearanceBlockedByTraffic);
+    const bool clearance = plan.recovery.has_value();
+    if (!(trajConfig.reverseOnStaticStall || (clearance && trajConfig.allowReverseEscape)) ||
+        !trajConfig.hardStaticObstacles || !(trajConfig.clearanceRecoveryM > 0.f) ||
+        world.coverage.objectsAtCapacity || clearanceBlockedByTraffic) return plan;
+
+    // A previous reverse can continue moving, but only a stationary car can
+    // start one. Keep the timer and one-attempt latch across fresh replans.
+    const bool recent = previousPlan && previousPlan->gameMs <= world.gameMs &&
+                        world.gameMs - previousPlan->gameMs <= 1000;
+    StaticStall stall{world.gameMs};
+    if (recent && previousPlan->staticStall) stall = *previousPlan->staticStall;
+    const auto* prior = recent ? previousPlan->Selected() : nullptr;
+    const bool reversing = stall.attemptedReverse && prior &&
+        previousPlan->status == PlanStatus::FeasibleOptimal &&
+        prior->trajectory.profile == SpeedProfileKind::ReverseEscape && prior->trajectory.reverseStartMs;
+    const float speed = world.ego.motion.SpeedMps();
+    if (speed > (reversing ? 4.f : kDirectionChangeSpeedMps)) return plan;
+    if (clearance && plan.status == PlanStatus::FeasibleOptimal) return plan; // forward escape wins
+    if (!clearance && !reversing &&
+        (plan.status != PlanStatus::FeasibleOptimal || HasStaticClearDeparture(plan))) return plan;
+    if (!StaticDepartureBlocked(world, trajConfig.hardStaticMarginM, clearance)) return plan;
+    plan.staticStall = stall;
+    if (reversing) {
+        const uint32_t elapsed = world.gameMs - *prior->trajectory.reverseStartMs;
+        if (elapsed >= kReverseStopMs || (elapsed >= kReverseBrakeMs && speed <= kDirectionChangeSpeedMps))
+            return plan;
+        // Never grant a new clearance exemption midway through a retreat.
+        if (clearance && !previousPlan->recovery) return plan;
+    } else if (stall.attemptedReverse || world.gameMs - stall.sinceMs < (clearance ? 500u : 1500u) ||
+               (clearance && world.gameMs - plan.recovery->stalledSinceMs < 500)) {
+        return plan;
+    }
+
+    // Keep the entire braking phase in view, even with a short live horizon.
+    // Evaluate only the reverse arcs with hard traffic and swept static checks.
+    auto slow = trajConfig;
+    slow.allowReverseEscape = true;
+    slow.dtSec = std::min(slow.dtSec, 1.f/30.f);
+    slow.horizonSec = std::max(slow.horizonSec, 2.5f);
+    slow.hardPredictedCollisions = true;
+    slow.hardPedMarginM = std::max(0.f, slow.hardPedMarginM);
+    slow.hardVehicleMarginM = std::max(0.f, slow.hardVehicleMarginM);
+    auto arcs = GenerateTrajectories(world, prediction, {}, slow, physics, reversing ? previousPlan : nullptr);
+    std::erase_if(arcs, [](const auto& c) {
+        return c.profile != SpeedProfileKind::ReverseEscape || c.samples.back().distanceM < .1f ||
+               std::abs(c.samples.back().speedMps) > .1f ||
+               std::any_of(c.samples.begin(),c.samples.end(),[](const auto& s) {
+                   return s.speedMps < -4.f || s.speedMps > kDirectionChangeSpeedMps;
+               });
+    });
+    auto state = plan.recovery;
+    auto escape = EvaluateBatch(world, prediction, std::move(arcs), slow, state ? &*state : nullptr);
+    if (escape.status != PlanStatus::FeasibleOptimal) return plan;
+    escape.recovery = std::move(state);
+    escape.staticStall = StaticStall{stall.sinceMs,true};
+    return escape;
 }
 
 } // namespace askride::planning

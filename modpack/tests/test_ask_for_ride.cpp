@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "config.h"
-#include "driver_ai.h"
+#include "planner_driver.h"
 #include "game_sa.h"
 #include "path_generation.h"
 #include "path_geometry.h"
@@ -20,9 +20,10 @@
 namespace {
 
 using namespace askride;
+using drive::RoadPoint;
 
-VehiclePose MakeNorthPose(float x, float y, float speedMps, float upZ = 1.0f) {
-    VehiclePose p{};
+PlannerVehiclePose MakeNorthPose(float x, float y, float speedMps) {
+    PlannerVehiclePose p{};
     p.x = x;
     p.y = y;
     p.z = 1.0f;
@@ -30,29 +31,8 @@ VehiclePose MakeNorthPose(float x, float y, float speedMps, float upZ = 1.0f) {
     p.fwdY = 1.0f;
     p.rightX = 1.0f;
     p.rightY = 0.0f;
-    p.upZ = upZ;
-    p.vx = 0.0f;
-    p.vy = speedMps;
     p.forwardSpeedMps = speedMps;
-    p.maxSteerRad = 0.61f;
-    p.wheelbase = 2.65f;
-    p.halfWidth = 1.15f;
-    p.halfLength = 2.45f;
     return p;
-}
-
-WhiskerReadings ClearWhiskers() {
-    WhiskerReadings w{};
-    w.frontRange = 20.0f;
-    w.rearRange = 6.5f;
-    w.frontCenterDist = 20.0f;
-    w.frontLeftInnerDist = 17.0f;
-    w.frontRightInnerDist = 17.0f;
-    w.frontLeftOuterDist = 11.0f;
-    w.frontRightOuterDist = 11.0f;
-    w.rearLeftDist = 6.5f;
-    w.rearRightDist = 6.5f;
-    return w;
 }
 
 void TestSteeringFan() {
@@ -384,10 +364,75 @@ void TestLocalLattice() {
     arc.match = p::RoadMatch{0, {-radius*(1.f-std::cos(firstAngle*.5f)),
                                   radius*std::sin(firstAngle*.5f), 0.f},
                              .5f, 0.f, 0.f, 0.f};
-    const auto arcSegments = p::geometry::Corridor(arc, {}, 30.f);
+    // Match the lattice's 12 m horizon plus the guide's 4 m derivative window.
+    const auto arcSegments = p::geometry::Corridor(arc, {}, 16.f);
     const auto arcTarget = p::geometry::Guide{
         arcSegments,p::geometry::HomeLane(arcSegments),0.f}.Target(12.f);
-    assert(std::abs(std::abs(arcTarget.curvature)-1.f/radius)<.01f);
+    assert(std::abs(arcTarget.curvature-1.f/radius)<.01f);
+
+    // One layer ends on the bend. The inside offset must turn more sharply
+    // and the outside offset more gently, including opposing-lane anchors.
+    p::WorldSnapshot curved;
+    curved.ego.profile = w.ego.profile;
+    curved.road = arc;
+    auto arcCfg = cfg;
+    arcCfg.minPreviewM = arcCfg.maxPreviewM = 12.f;
+    arcCfg.roadsideCandidateOffsetM = 2.2f;
+    auto checkOffset = [&](float offset) {
+        const auto paths = p::GenerateLocalPaths(curved, arcCfg);
+        const auto it = std::find_if(paths.begin(), paths.end(), [&](const auto& path) {
+            return path.id.family == p::PathFamily::Bypass && std::abs(path.lateralOffsetM-offset)<.05f;
+        });
+        assert(it != paths.end());
+        const float k = arcTarget.curvature;
+        const float expected = k / (1.f + k * it->lateralOffsetM);
+        assert(std::abs(it->points.back().curvaturePerM - expected) < .0001f);
+    };
+    checkOffset(2.2f);
+    checkOffset(-2.2f);
+    arcCfg.roadsideCandidateOffsetM = 0.f;
+    for (auto& wp : curved.road.waypoints) {
+        if (wp.exits.empty()) continue;
+        auto& link = wp.exits.front();
+        const auto center = link.lanes->front().anchor;
+        const auto dir = *link.direction;
+        link.lanes->push_back({0,-1,{center.x-2.2f*dir.y,center.y+2.2f*dir.x},-2.2f});
+    }
+    checkOffset(-2.2f);
+
+    // At a very tight corner the inside sample crosses the centre of
+    // curvature. Reject it before building edges, but keep the outside node.
+    for (float sign : {-1.f,1.f}) {
+        BuildLiveRoadAhead(curved, {{0,0,0,0,1,0},{0,10,0,0,1,0},{0,12,0,0,1,0},
+                                   {2*sign,12,0,0,1,0},{10*sign,12,0}}, 1,1,10*sign,12);
+        arcCfg.roadsideM = arcCfg.roadsideCandidateOffsetM = 6.5f;
+        const auto segments = p::geometry::Corridor(curved.road, {}, 16.f);
+        const auto mid = p::geometry::Guide{segments,0,0.f}.Target(12.f);
+        assert(1.f + mid.curvature*sign*6.5f < 0.f);
+        const auto lattice = p::BuildLattice(curved,arcCfg);
+        bool outside = false;
+        for (size_t i=1;i<lattice.nodes.size();++i) {
+            const auto point = lattice.nodes[i].point;
+            const float d = (point.x-mid.p.x)*mid.tangent.y - (point.y-mid.p.y)*mid.tangent.x;
+            assert(1.f + mid.curvature*d > 0.f);
+            outside |= std::abs(d+sign*6.5f)<.01f;
+        }
+        assert(outside);
+    }
+
+    // On this short approach the copied curvature pushed the outside spline
+    // past steering lock, leaving PlanDriving with only the steering fan.
+    curved.ego.profile.wheelbaseM = 3.48f;
+    curved.ego.profile.steeringLockRad = .523599f;
+    curved.ego.motion.velocityMps.y = 7.f;
+    BuildLiveRoadAhead(curved, {{0,0,0,0,1,0},{0,3,0,0,1,0},{-2,6,0,0,1,0},
+                               {-14,6,0,0,1,0},{-60,6,0}}, 1,1,-60,6);
+    auto turnCfg = cfg;
+    turnCfg.roadsideCandidateOffsetM = 2.f;
+    turnCfg.roadsideM = 6.5f;
+    const auto turn = p::PlanDriving(curved,{},turnCfg);
+    assert(turn.status == p::PlanStatus::FeasibleOptimal && turn.Selected());
+    assert(turn.Selected()->trajectory.pathId.family == p::PathFamily::Bypass);
 
     // Reverse lanes stay out of Corridor's forward lane set, but become
     // available as local bypass guides on the same road link.
@@ -518,6 +563,90 @@ void TestLatticeClearance() {
     }
 }
 
+void TestStaticClearanceGracefulDegradation() {
+    namespace p = askride::planning;
+    auto makeRoad = [] {
+        p::WorldSnapshot w;
+        w.ego.profile.bounds=p::Bounds{{-1,-2,-1},{1,2,1}};
+        w.ego.profile.wheelbaseM=3.f;
+        w.ego.profile.steeringLockRad=.52f;
+        BuildLiveRoadAhead(w,{{-1.75f,0,0,1.75f,1,1},{-1.75f,60,0}},1,1,0,60);
+        return w;
+    };
+    auto addStaticBox = [](p::WorldSnapshot& w, p::Vec3 position, p::Vec3 half) {
+        p::WorldObject object;
+        object.collisionEnabled=true;
+        object.pose.position=position;
+        object.solids=std::vector<p::SolidPart>{{{},half,0}};
+        w.objects.push_back(std::move(object));
+    };
+    p::GenerationConfig cfg;
+    cfg.minPreviewM=cfg.maxPreviewM=42.f;
+    cfg.clearanceM=.40f;
+
+    // Comfort clearance prunes the narrow corridor. The hard-margin retry
+    // must retain the center path and report its true 15 cm separating gap.
+    auto corridor=makeRoad();
+    addStaticBox(corridor,{1.25f,20,0},{.1f,25,3});
+    addStaticBox(corridor,{-1.25f,20,0},{.1f,25,3});
+    const auto squeezed=p::BuildLattice(corridor,cfg);
+    auto squeezePath=std::find_if(squeezed.paths.begin(),squeezed.paths.end(),[](const auto& path) {
+        return path.id.family==p::PathFamily::Follow || path.id.family==p::PathFamily::Bypass;
+    });
+    assert(squeezePath!=squeezed.paths.end() && squeezePath->points.size()>=2);
+    assert(std::abs(squeezePath->staticGapM-.15f)<.025f);
+
+    // Starting inside the comfort buffer is recoverable only when the first
+    // edge moves clear of the wall; parallel and closing edges remain blocked.
+    auto encroached=makeRoad();
+    encroached.ego.motion.pose.position.x=-.4637f;
+    encroached.ego.motion.pose.headingRad=.25f;
+    BuildLiveRoadAhead(encroached,{{-2.25f,0,0,1.75f,1,1},{-2.25f,60,0}},1,1,0,60);
+    addStaticBox(encroached,{1.25f,20,0},{.1f,25,3});
+    cfg.roadsideCandidateOffsetM=1.5f;
+    const auto escape=p::BuildLattice(encroached,cfg);
+    assert(!escape.nodes.empty() && escape.nodes.front().status==2);
+    assert(std::any_of(escape.edges.begin(),escape.edges.end(),[&](const auto& edge) {
+        return edge.from==0 && escape.nodes[edge.to].point.x<-.5f && edge.status<2;
+    }));
+
+    // A parallel start has no room to clear the buffer; closing-side edges
+    // also remain solid even though the hard-margin retry adds tight paths.
+    auto parallelWorld=makeRoad();
+    addStaticBox(parallelWorld,{1.25f,20,0},{.1f,25,3});
+    const auto rejected=p::BuildLattice(parallelWorld,cfg);
+    assert(!rejected.nodes.empty() && rejected.nodes.front().status==2);
+    auto parallel=std::find_if(rejected.edges.begin(),rejected.edges.end(),[](const auto& edge) {
+        return edge.from==0 && edge.to==1;
+    });
+    assert(parallel!=rejected.edges.end() && parallel->status==2);
+    assert(std::any_of(rejected.edges.begin(),rejected.edges.end(),[&](const auto& edge) {
+        return edge.from==0 && rejected.nodes[edge.to].point.x>.1f && edge.status==2;
+    }));
+
+    // A block inside the comfort-braking buffer must not erase the Stop path.
+    auto nearBlock=makeRoad();
+    addStaticBox(nearBlock,{0,2.7f,0},{10,.1f,3});
+    const auto nearLattice=p::BuildLattice(nearBlock,cfg);
+    auto stop=std::find_if(nearLattice.paths.begin(),nearLattice.paths.end(),[](const auto& path) {
+        return path.id.family==p::PathFamily::Stop;
+    });
+    assert(stop!=nearLattice.paths.end() && stop->points.size()>=2);
+
+    // A physical overlap is never relaxed by the comfort fallback. No moving
+    // candidate survives, so PlanDriving remains infeasible and live_planner
+    // takes its existing full-brake path.
+    auto collision=makeRoad();
+    addStaticBox(collision,{0,2.04f,0},{10,.1f,3});
+    const auto collided=p::BuildLattice(collision,cfg);
+    assert(std::none_of(collided.paths.begin(),collided.paths.end(),[](const auto& path) {
+        return path.id.family==p::PathFamily::Follow || path.id.family==p::PathFamily::Bypass;
+    }));
+    auto prediction=p::PredictWorld(collision,{});
+    const auto plan=p::PlanDriving(collision,prediction,cfg,{});
+    assert(plan.status!=p::PlanStatus::FeasibleOptimal);
+}
+
 void TestTrafficOnGrades() {
     namespace p = askride::planning;
     for (float rise : {-18.f, 18.f}) {
@@ -632,6 +761,132 @@ void TestInitialClearanceRecovery() {
     assert(plan(1500,&stalled).status==p::PlanStatus::FeasibleOptimal);
     cfg.clearanceRecoveryM=0;
     assert(plan(1500,&stalled).status!=p::PlanStatus::FeasibleOptimal);
+}
+
+void TestStaticReverseRecovery() {
+    namespace p = askride::planning;
+    p::WorldSnapshot w;
+    w.ego.profile.bounds = p::Bounds{{-1,-2,-1},{1,2,1}};
+    w.ego.profile.wheelbaseM = 3.f;
+    w.ego.profile.steeringLockRad = .52f;
+    BuildLiveRoadAhead(w, {{0,0,0,0,1,0},{0,60,0}}, 1,1,0,60);
+    auto& wall = w.objects.emplace_back();
+    wall.collisionEnabled = true;
+    auto& parts = wall.solids.emplace();
+    parts.push_back({{0,2.12f,0},{5,.1f,2},0}); // two centimetres off the nose
+    p::TrajectoryConfig cfg;
+    cfg.reverseOnStaticStall = true;
+    cfg.hardPredictedCollisions = false;
+    cfg.horizonSec = 2.5f;
+    const auto physics = p::AdmiralAxlePhysics();
+    auto plan = [&](uint32_t time, const p::DrivingPlan* prev, const p::WorldPrediction& actors = {}) {
+        w.gameMs = time;
+        return p::PlanDriving(w, actors, {}, cfg, physics, prev);
+    };
+    auto reverse = [](const p::DrivingPlan& result) {
+        return result.status == p::PlanStatus::FeasibleOptimal && result.Selected() &&
+               result.Selected()->trajectory.profile == p::SpeedProfileKind::ReverseEscape;
+    };
+    const auto waiting = plan(1000,nullptr);
+    assert(!reverse(waiting) && !reverse(plan(1499,&waiting)));
+    const auto launch = plan(1500,&waiting);
+    assert(reverse(launch) && launch.recovery && launch.recovery->closeParts.size()==1);
+    assert(launch.candidates.size()==5 && launch.Selected()->trajectory.reverseStartMs==1500);
+    assert(launch.Selected()->trajectory.samples[1].gas < 0.f);
+    assert(std::abs(launch.Selected()->trajectory.samples.back().speedMps)<.05f);
+    w.ego.motion.velocityMps.y = -.6f;
+    w.ego.motion.pose.position.y = -.06f;
+    const auto backing = plan(1700,&launch);
+    assert(reverse(backing) && backing.Selected()->trajectory.reverseStartMs==1500);
+    assert(backing.recovery && std::abs(backing.recovery->travelledM-.06f)<.001f);
+    assert(!reverse(plan(1700,&waiting))); // rolling cannot initiate reverse
+    w.ego.motion = {};
+    assert(!reverse(plan(2500,&waiting))); // stale timer
+    cfg.clearanceRecoveryM = .1f;
+    assert(!reverse(plan(1500,&waiting))); // cannot restore 20 cm within budget
+    cfg.clearanceRecoveryM = 2.5f;
+    parts.push_back({{0,-3,0},{5,.1f,2},0});
+    assert(!reverse(plan(1500,&waiting)) && !reverse(plan(1600,&launch)));
+    // A post beside the rear blocks straight backing, leaving a turning arc.
+    parts.back() = {{1.1f,-5.f,0},{.1f,.1f,2},0};
+    const auto arc = plan(1500,&waiting);
+    assert(reverse(arc) && arc.Selected()->trajectory.pathId.maneuver != 0);
+    assert(arc.candidates.front().trajectory.pathId.maneuver == 0 &&
+           (arc.candidates.front().feasibility.violations & p::kInfeasibleStatic));
+    parts.pop_back();
+    p::WorldPrediction prediction;
+    auto& actor = prediction.actors.emplace_back();
+    actor.kind = p::ActorKind::Pedestrian;
+    actor.bounds = {{-.35f,-.35f,-1},{.35f,.35f,1}};
+    actor.modes.emplace_back().samples.push_back({0,{0,-3.5f,0}});
+    assert(!reverse(plan(1500,&waiting,prediction)) && !reverse(plan(1600,&launch,prediction)));
+    parts.front().center.y = 2.09f;
+    assert(!reverse(plan(1500,&waiting))); // physical contact is never exempt
+    parts.front() = {{1.12f,-1,0},{.1f,.1f,2},0};
+    const auto forward = plan(1500,&waiting);
+    assert(forward.recovery && forward.status==p::PlanStatus::FeasibleOptimal && !reverse(forward));
+    actor.modes.front().samples.front().position.y = 3.f;
+    assert(!reverse(plan(1500,&waiting,prediction))); // only traffic prevents a forward escape
+    actor.modes.front().samples.front().position.y = -3.5f;
+
+    // Holding is feasible outside the hard margin. A wall must still block
+    // departure continuously; waiting for a crossing pedestrian is insufficient.
+    parts.front() = {{0,3,0},{5,.1f,2},0};
+    const auto hold = plan(2000,nullptr);
+    assert(hold.status==p::PlanStatus::FeasibleOptimal && !reverse(hold));
+    const auto still = plan(2900,&hold);
+    assert(!reverse(still) && !reverse(plan(3499,&still)));
+    const auto retreat = plan(3500,&still);
+    assert(reverse(retreat) && !retreat.recovery);
+    assert(!reverse(plan(3500,&still,prediction)));
+    w.coverage.objectsAtCapacity = true;
+    assert(!reverse(plan(3500,&still)));
+    w.coverage.objectsAtCapacity = false;
+    // A car that cannot move must not restart the reverse timer every replan.
+    auto stuck = retreat;
+    for (uint32_t t=3600;t<=7000;t+=100) {
+        stuck = plan(t,&stuck);
+        if (reverse(stuck)) assert(stuck.Selected()->trajectory.reverseStartMs == 3500);
+        if (t>=4900) assert(!reverse(stuck));
+    }
+    wall.collisionEnabled = false;
+    actor.modes.front().samples.front().position.y = 3.f;
+    assert(!reverse(plan(3500,&still,prediction)));
+    assert(!reverse(plan(3600,&retreat)));
+    wall.collisionEnabled = true;
+    cfg.clearanceRecoveryM = 0.f;
+    assert(!reverse(plan(3500,&still)));
+
+    // Full control loop: clear the nose, restore normal margins, then brake
+    // and hand back to ordinary planning without another reverse launch.
+    cfg.clearanceRecoveryM = 2.5f;
+    parts.front().center.y = 2.12f;
+    p::AxleState car;
+    p::FollowState follower;
+    auto current = waiting;
+    bool cleared = false, finished = false;
+    for (uint32_t t=1500;t<=4500;t+=100) {
+        current = plan(t,&current);
+        assert(current.status==p::PlanStatus::FeasibleOptimal);
+        if (reverse(current)) {
+            assert(!finished && current.Selected()->trajectory.reverseStartMs==1500);
+            if (!current.recovery) cleared = true;
+        } else {
+            assert(cleared);
+            finished = true;
+        }
+        for (uint32_t dt : {0u,50u}) {
+            const auto follow = p::FollowPlan(w.ego,current,t+dt,0.f,follower,physics);
+            follower = follow.nextState;
+            car = p::SimulateAxles(car,follow.control,physics,.05);
+            w.ego.motion.pose.position = {float(car.x),float(car.y),0};
+            w.ego.motion.pose.headingRad = float(car.headingRad);
+            w.ego.motion.velocityMps.y = float(car.speedMps);
+            w.ego.steerRad = float(follow.control.steerRad);
+            w.ego.gear = car.gear;
+        }
+    }
+    assert(finished && car.y < -1. && std::abs(car.speedMps) < .1);
 }
 
 void TestCliffCollision() {
@@ -1247,7 +1502,19 @@ void TestTrajectoryPlanning() {
     stopOnly.points = {{{0,0,0},0,0,0}, {{0,8,0},0,0,8}};
     auto stopping = p::GenerateTrajectories(wStopped, predEmpty, {stopOnly}, tCfg);
     assert(stopping.size() == 2 && stopping[1].profile == p::SpeedProfileKind::EmergencyStop);
+    assert(stopping[0].profile == p::SpeedProfileKind::ComfortStop);
+    assert(stopping[0].samples.back().distanceM == 0.f);
     assert(stopping[1].samples.back().distanceM == 0.f);
+
+    // A distant stop point must not raise the approach speed.
+    auto approaching = wStopped;
+    approaching.ego.motion.velocityMps = {0.f, 13.f, 0.f};
+    stopOnly.points = {{{0,0,0},0,0,0}, {{0,10,0},0,0,10}, {{0,30,0},0,0,30}};
+    auto stopCfg = tCfg;
+    stopCfg.desiredSpeedMps = 45.f;
+    auto approach = p::GenerateTrajectories(approaching, predEmpty, {stopOnly}, stopCfg);
+    assert(approach[0].targetSpeedMps == 13.f);
+    assert(approach[0].samples[1].speedMps <= 13.01f);
 
     // A close stopped vehicle violates the hard margin on every option.
     // Do not accelerate from rest when no departure is feasible.
@@ -1376,6 +1643,323 @@ void TestTrajectoryPlanning() {
             return peak;
         };
         assert(cruisePeak(highLat) > cruisePeak(lowLat)+1.5f);
+    }
+}
+
+void TestCornerBraking() {
+    namespace p = askride::planning;
+    auto bend = [](float approachCurvature, float turnCurvature) {
+        p::CandidatePath path;
+        path.id.family = p::PathFamily::Follow;
+        float heading = 0.f;
+        p::Vec3 pos{};
+        for (int i = 0; i <= 100; ++i) {
+            const float s = .5f * i;
+            const float k = s < 18.f ? approachCurvature : (s < 38.f ? turnCurvature : 0.f);
+            path.points.push_back({pos, heading, k, s});
+            pos.x -= .5f * std::sin(heading + .25f * k);
+            pos.y += .5f * std::cos(heading + .25f * k);
+            heading += .5f * k;
+        }
+        return path;
+    };
+    p::TrajectoryConfig cfg;
+    cfg.desiredSpeedMps = 45.f;
+    cfg.comfortLatAccelMps2 = 10.5f;
+    cfg.comfortBrakeMps2 = 9.5f;
+    cfg.emergencyBrakeMps2 = 9.f; // live settings
+    p::WorldSnapshot w;
+    w.road.truncated = true;
+    for (auto model : {p::TrajectoryModel::KinematicEnvelope, p::TrajectoryModel::AxlesRollout}) {
+        cfg.model = model;
+        cfg.maxLatAccelMps2 = 11.f;
+        w.ego.motion.velocityMps.y = 25.f;
+        const auto corner = p::GenerateTrajectories(w, {}, {bend(0.f, .08f)}, cfg);
+        const auto straight = p::GenerateTrajectories(w, {}, {bend(0.f, 0.f)}, cfg);
+        assert(corner.size() == straight.size() && corner.size() >= 5);
+        for (size_t i = 0; i < corner.size(); ++i) {
+            const auto& c = corner[i];
+            const float decel = -c.samples[1].accelMps2;
+            if (c.profile == p::SpeedProfileKind::ComfortStop || c.profile == p::SpeedProfileKind::EmergencyStop) {
+                const float limit = c.profile == p::SpeedProfileKind::EmergencyStop
+                    ? cfg.emergencyBrakeMps2 : cfg.comfortBrakeMps2;
+                assert(decel <= limit + .1f);
+                continue;
+            }
+            assert(decel > cfg.comfortBrakeMps2 + 1.f && decel <= cfg.cornerBrakeMps2 + .1f);
+            assert(-straight[i].samples[1].accelMps2 <= cfg.comfortBrakeMps2 + .1f);
+            if (model == p::TrajectoryModel::AxlesRollout) assert(c.samples[1].brake > .30f);
+        }
+
+        // Compare speed at the same point on the approach, where the bend starts.
+        auto turnInSpeed = [](const p::CandidateTrajectory& c) {
+            for (size_t i = 1; i < c.samples.size(); ++i) {
+                const auto& a = c.samples[i - 1];
+                const auto& b = c.samples[i];
+                if (b.distanceM >= 18.f)
+                    return std::lerp(a.speedMps, b.speedMps, (18.f - a.distanceM) / (b.distanceM - a.distanceM));
+            }
+            assert(false);
+            return 0.f;
+        };
+        auto limited = cfg;
+        limited.cornerBrakeMps2 = cfg.comfortBrakeMps2;
+        const auto comfort = p::GenerateTrajectories(w, {}, {bend(0.f, .08f)}, limited);
+        assert(turnInSpeed(corner.front()) + 2.f < turnInSpeed(comfort.front()));
+
+        // Same local cornering speed cap, different remaining braking grip on the approach.
+        w.ego.motion.velocityMps.y = 20.f;
+        const auto tightening = bend(.019f, .08f);
+        auto entrySpeed = [&]() {
+            return p::GenerateTrajectories(w, {}, {tightening}, cfg).front().samples[1].speedMps;
+        };
+        const float loaded = entrySpeed();
+        cfg.maxLatAccelMps2 = 25.f;
+        assert(loaded + .1f < entrySpeed());
+    }
+
+    // At high yaw, the axle contacts can saturate. Keep requesting emergency braking.
+    cfg.model = p::TrajectoryModel::AxlesRollout;
+    cfg.dtSec = .05f;
+    w.ego.motion.velocityMps.y = 25.f;
+    const auto aligned = p::GenerateTrajectories(w, {}, {bend(0.f, 0.f)}, cfg);
+    w.ego.motion.angularVelocityRadS.z = 1.5f;
+    const auto sliding = p::GenerateTrajectories(w, {}, {bend(0.f, 0.f)}, cfg);
+    assert(sliding.back().profile == p::SpeedProfileKind::EmergencyStop);
+    assert(sliding.back().samples[1].brake > 0.f);
+    assert(sliding.back().samples[1].brake == aligned.back().samples[1].brake);
+}
+
+void TestTrackingCosts() {
+    namespace p = askride::planning;
+    p::TrajectoryConfig cfg;
+    cfg.maxTrackingErrorM = 3.f;
+    cfg.wComfort = 0.f;
+    auto score = [&](float error, int skids, float dt = .1f, float speed = 10.f) {
+        p::CandidateTrajectory c;
+        c.maxTrackingErrorM = error;
+        c.skiddingSteps = skids;
+        for (int i = 0; i <= 10; ++i) {
+            const float distance = i * dt * speed;
+            c.samples.push_back({i * dt, {0.f, distance, 0.f}, 0.f, speed, 0.f, 0.f, 0.f, 0.f, 0.f, distance});
+        }
+        auto rollout = cfg;
+        rollout.dtSec = dt;
+        return p::EvaluateTrajectories({}, {}, {c}, rollout).candidates.front();
+    };
+
+    const auto clean = score(0.f, 0);
+    const auto slight = score(.5f, 0);
+    const auto wide = score(2.f, 0);
+    assert(clean.score.trackingCost == 0.f && slight.score.trackingCost > 0.f);
+    assert(wide.feasibility.Feasible() && wide.score.totalCost > slight.score.totalCost);
+    assert(wide.score.trackingCost == 4.f * cfg.wTracking);
+    assert(score(3.f, 0).feasibility.Feasible());
+    assert(score(3.1f, 0).feasibility.violations & p::kInfeasibleTracking);
+    cfg.hardTrackingCutoff = false;
+    const auto over = score(3.1f, 0);
+    assert(over.feasibility.Feasible() && over.score.trackingCost > score(3.f, 0).score.trackingCost);
+    cfg.hardTrackingCutoff = true;
+
+    // Equal fractions of simulated time must cost the same at different sample rates.
+    const auto brief = score(0.f, 1);
+    const auto skid = score(0.f, 10);
+    assert(brief.score.totalCost > clean.score.totalCost && skid.score.totalCost > brief.score.totalCost);
+    assert(skid.feasibility.Feasible() && skid.score.comfortCost == 0.f);
+    assert(skid.score.trackingCost == .5f * cfg.wSkid);
+    assert(skid.score.trackingCost == score(0.f, 5, .05f).score.trackingCost);
+    assert(skid.score.trackingCost == score(0.f, 20, .2f).score.trackingCost);
+    cfg.wComfort = .04f;
+    assert(score(0.f, 10).score.trackingCost == skid.score.trackingCost);
+
+    // A little extra progress must not outweigh metre-scale drift or prolonged skidding.
+    const auto better = score(0.f, 0, .1f, 9.f).trajectory;
+    for (const auto& worse : {wide.trajectory, skid.trajectory}) {
+        const auto plan = p::EvaluateTrajectories({}, {}, {worse, better}, cfg);
+        assert(plan.selectedIndex == 1 && plan.candidates[0].feasibility.Feasible());
+    }
+}
+
+void TestReverseEscapeRollout() {
+    namespace p = askride::planning;
+    p::TrajectoryConfig cfg;
+    cfg.allowReverseEscape = true;
+    cfg.dtSec = .05f;
+    cfg.horizonSec = 2.5f;
+    auto physics = p::AdmiralAxlePhysics();
+    p::WorldSnapshot w;
+    auto straight = [&](float speed, float grade, const p::DrivingPlan* previous = nullptr) {
+        w.ego.motion.velocityMps.y = speed;
+        w.ego.motion.pose.forward.z = grade / std::sqrt(1.f + grade * grade);
+        auto candidates = p::GenerateTrajectories(w, {}, {}, cfg, physics, previous);
+        for (auto& c : candidates) {
+            if (c.profile == p::SpeedProfileKind::ReverseEscape && c.pathId.maneuver == 0)
+                return std::move(c);
+        }
+        assert(false && "missing straight reverse escape");
+        return p::CandidateTrajectory{};
+    };
+
+    const auto rolling = straight(.8f, 0.f);
+    assert(rolling.samples[1].brake > 0.f && rolling.samples[1].gas == 0.f);
+    bool reversed = false;
+    for (size_t i = 1; i < rolling.samples.size(); ++i) {
+        if (rolling.samples[i].gas < 0.f) {
+            assert(rolling.samples[i-1].speedMps <= .1f && rolling.samples[i].brake == 0.f);
+            reversed = true;
+        }
+    }
+    assert(reversed && std::abs(rolling.samples.back().speedMps) < .05f);
+
+    const auto flat = straight(-1.f, 0.f);
+    const auto uphill = straight(-1.f, -.25f);
+    const auto downhill = straight(-1.f, .25f);
+    assert(uphill.samples[1].gas < -.45f && uphill.samples[1].gas < flat.samples[1].gas);
+    assert(downhill.samples[1].gas == 0.f && downhill.samples[1].brake > 0.f);
+    assert(uphill.samples[1].position.z > 0.f && downhill.samples[1].position.z < 0.f);
+    assert(std::abs(uphill.samples.back().speedMps) < .05f);
+    assert(std::abs(downhill.samples.back().speedMps) < .05f);
+    physics.vehicle.dragPerM = .1;
+    assert(straight(-1.f, 0.f).samples[1].gas < flat.samples[1].gas);
+    physics = p::AdmiralAxlePhysics();
+    physics.vehicle.brakeGainMps2 = 10.;
+    assert(straight(-3.2f, .25f).samples[1].brake > .35f);
+    physics = p::AdmiralAxlePhysics();
+
+    // Replan every 100 ms and execute two follower ticks per plan.
+    cfg.dtSec = .10f;
+    p::DrivingPlan previous;
+    p::FollowState follower;
+    p::AxleState car;
+    car.speedMps = .8;
+    for (w.gameMs = 0; w.gameMs <= 3000; w.gameMs += 100) {
+        auto c = straight(float(car.speedMps), 0.f, w.gameMs ? &previous : nullptr);
+        const auto& next = c.samples[1];
+        if (w.gameMs == 1200) assert(car.speedMps < -2.);
+        if (w.gameMs == 1600) assert(next.brake > 0.f && next.gas == 0.f);
+        if (w.gameMs >= 2400) assert(next.gas == 0.f && next.brake == 1.f);
+        previous = p::EvaluateTrajectories(w, {}, {c}, cfg);
+        assert(previous.status == p::PlanStatus::FeasibleOptimal);
+        for (uint32_t offset : {0u, 50u}) {
+            const auto follow = p::FollowPlan(w.ego, previous, w.gameMs + offset, 0.f, follower, physics);
+            if (car.speedMps > .1) assert(follow.control.gas == 0.f && follow.control.brake > 0.f);
+            if (w.gameMs >= 2500) assert(std::abs(car.speedMps) < .05 && follow.control.handbrake);
+            follower = follow.nextState;
+            car = p::SimulateAxles(car, follow.control, physics, .05);
+            w.ego.motion.pose.position.y = float(car.y);
+            w.ego.motion.velocityMps.y = float(car.speedMps);
+            w.ego.gear = car.gear;
+        }
+    }
+    cfg.allowReverseEscape = false;
+    for (const auto& c : p::GenerateTrajectories(w, {}, {}, cfg, physics, &previous))
+        assert(c.profile != p::SpeedProfileKind::ReverseEscape && c.profile != p::SpeedProfileKind::PreviousTail);
+}
+
+void TestReversePedals() {
+    namespace p = askride::planning;
+    const auto physics = p::AdmiralAxlePhysics();
+    auto follow = [&](float speed, float target, float accel = 0.f, float grade = 0.f,
+                      bool reverse = true, p::FollowState previous = {}) {
+        p::Vehicle ego;
+        ego.motion.velocityMps.y = speed;
+        p::DrivingPlan plan;
+        plan.selectedIndex = 0;
+        auto& trajectory = plan.candidates.emplace_back().trajectory;
+        trajectory.profile = reverse ? p::SpeedProfileKind::ReverseEscape : p::SpeedProfileKind::Cruise;
+        trajectory.samples = {{0.f, {}, 0.f, target, accel}, {1.f, {0, target, 0}, 0.f, target, accel}};
+        return p::FollowPlan(ego, plan, 50, grade, previous, physics);
+    };
+
+    const auto drive = follow(-2.f, -2.f, -30.f);
+    const auto stop = follow(-2.f, -2.f, 30.f);
+    assert(drive.nextState.prevAccelCmdMps2 == -8.f && drive.control.gas < 0.f);
+    assert(stop.nextState.prevAccelCmdMps2 == 18.f && stop.control.brake > 0.f);
+
+    // At matching speed, small feedforward requests must still reach the pedals.
+    const auto gas = follow(-2.f, -2.f, -.4f).control;
+    const auto brake = follow(-2.f, -2.f, .4f).control;
+    assert(gas.gas < 0.f && gas.gas > -.15f && gas.brake == 0.f);
+    assert(brake.brake > 0.f && brake.brake < .10f && brake.gas == 0.f);
+    const auto coast = follow(-2.f, -2.f).control;
+    assert(coast.gas == 0.f && coast.brake == 0.f);
+
+    // Nose uphill: gravity accelerates the car backward despite a slower-than-planned reverse.
+    const auto downhill = follow(-2.f, -2.2f, 0.f, .10f).control;
+    const double expected = (p::GradeResistance(.10, physics.vehicle.gravityMps2) -
+        4. * physics.vehicle.dragPerM - .2 * p::FollowConfig{}.speedKp) / physics.vehicle.brakeGainMps2;
+    assert(downhill.gas == 0.f && std::abs(downhill.brake - expected) < 1e-5);
+    const auto uphill = follow(-2.2f, -2.f, 0.f, -.10f).control;
+    assert(uphill.gas < 0.f && uphill.brake == 0.f);
+
+    // Service brake first, then release it and launch in the requested direction.
+    for (bool reverse : {true, false}) {
+        const float dir = reverse ? -1.f : 1.f;
+        for (float target : {0.f, dir * 2.f}) {
+            const auto rolling = follow(-dir * .4f, target, 0.f, 0.f, reverse).control;
+            assert(rolling.gas == 0.f && rolling.brake > 0.f && !rolling.handbrake);
+        }
+        p::FollowState previous{};
+        previous.initialized = true;
+        previous.prevReverse = !reverse;
+        previous.disturbanceEstMps2 = -dir * 3.f;
+        const auto launch = follow(0.f, dir * .2f, 0.f, 0.f, reverse, previous);
+        assert(launch.nextState.disturbanceEstMps2 == 0.f && launch.nextState.prevReverse == reverse);
+        assert(dir * launch.control.gas > 0.f && launch.control.brake == 0.f && !launch.control.handbrake);
+    }
+    assert(follow(0.f, -.08f, -1.f).control.gas < 0.f);
+    const auto hold = follow(0.f, 0.f).control;
+    assert(hold.gas == 0.f && hold.brake == 1.f && hold.handbrake);
+}
+
+void TestDisturbanceObserver() {
+    namespace p = askride::planning;
+    for (float dir : {1.f, -1.f}) {
+        p::DrivingPlan plan;
+        plan.selectedIndex = 0;
+        auto& trajectory = plan.candidates.emplace_back().trajectory;
+        trajectory.profile = dir < 0.f ? p::SpeedProfileKind::ReverseEscape : p::SpeedProfileKind::Cruise;
+        p::Vehicle ego;
+        p::FollowState state;
+        auto step = [&](float accel, float grade = 0.f, float speed = 4.f) {
+            ego.motion.velocityMps.y = dir * speed;
+            p::TrajectorySample sample{};
+            sample.speedMps = dir * speed;
+            sample.accelMps2 = dir * accel;
+            trajectory.samples = {sample, sample};
+            trajectory.samples.back().tSec = 1.f;
+            const auto out = p::FollowPlan(ego, plan, state.lastGameMs + 50, dir * grade, state);
+            state = out.nextState;
+            return out.control;
+        };
+
+        // Speed stays constant despite the drive request. Only that powered interval
+        // should contribute to the estimate, even when the next command is braking.
+        const auto drive = step(2.f);
+        const auto brake = step(-2.f);
+        assert(dir * drive.gas > 0.f && brake.brake > 0.f);
+        const float learned = state.disturbanceEstMps2;
+        assert(std::abs(learned - dir * 2.f * .05f * p::FollowConfig{}.disturbanceKi) < 1e-5f);
+        const auto coast = step(0.f);
+        assert(coast.gas == 0.f && coast.brake == 0.f);
+        assert(state.disturbanceEstMps2 == learned);
+        const float gasCap = dir < 0.f ? .85f : 1.f;
+        const auto saturated = step(7.f, .35f, 3.9f);
+        assert(std::abs(saturated.gas) == gasCap);
+        assert(state.disturbanceEstMps2 == learned);
+        const auto limited = step(30.f);
+        assert(dir * limited.gas > 0.f && std::abs(limited.gas) < gasCap);
+        assert(state.disturbanceEstMps2 == learned);
+        const auto resumed = step(2.f);
+        assert(dir * resumed.gas > 0.f);
+        assert(state.disturbanceEstMps2 == learned);
+        step(2.f);
+        assert(dir * state.disturbanceEstMps2 > dir * learned);
+
+        assert(p::FollowPlan(ego, plan, 2000, 0.f, state).nextState.disturbanceEstMps2 == 0.f);
+        assert(p::FollowPlan(ego, {}, state.lastGameMs + 50, 0.f, state).nextState.disturbanceEstMps2 == 0.f);
+        const auto hold = step(0.f, 0.f, 0.f);
+        assert(hold.handbrake && state.disturbanceEstMps2 == 0.f);
     }
 }
 
@@ -1648,8 +2232,10 @@ int main() {
     TestRuntimeHandlingPhysics();
     TestLocalLattice();
     TestLatticeClearance();
+    TestStaticClearanceGracefulDegradation();
     TestTrafficOnGrades();
     TestInitialClearanceRecovery();
+    TestStaticReverseRecovery();
     TestCliffCollision();
     TestUphillLampPass();
     TestLiveOvertake();
@@ -1668,7 +2254,7 @@ int main() {
     assert(KeyLabel(0x20) == "SPC");
     assert(KeyLabel(0x75) == "F6");
 
-    // 2. INI parsing, clamping, DriverAI section, and key overrides.
+    // 2. INI parsing, clamping, planner tuning, and key overrides.
     const std::string ini =
         "; AskForRide config test\n"
         "[General]\n"
@@ -1679,21 +2265,13 @@ int main() {
         "HurryDrivingStyle=9 ; clamped to 3\n"
         "ArrivalRadius=22.0\n"
         "WaypointAutoClearGraceRadius=10.0 ; clamped up to ArrivalRadius\n"
-        "StuckTimeoutSeconds=4.5\n"
         "BoardingTimeoutSeconds=12.0\n"
         "AllowCops=true\n"
         "AllowRivalGangs=0\n"
-        "[DriverAI]\n"
-        "LaneOffsetMeters=2.2\n"
-        "MinLookaheadMeters=7.0\n"
-        "MaxLookaheadMeters=5.0 ; clamped up to MinLookaheadMeters\n"
-        "NormalMaxLatAccel=6.0\n"
-        "HurryMaxLatAccel=4.0 ; clamped up to NormalMaxLatAccel\n"
-        "EnableEmergencyReposition=0\n"
         "[Planner]\n"
         "DebugLogging=1\n"
         "MaxLogMiB=512\n"
-        "Enabled=1\n"
+        "Enabled=0 ; ignored: planner enablement is not configurable\n"
         "ReplanIntervalMs=90\n"
         "HorizonSeconds=3.8\n"
         "PredictionRangeMeters=75\n"
@@ -1720,20 +2298,10 @@ int main() {
     assert(cfg.hurryDrivingStyle == 3);
     assert(std::fabs(cfg.arrivalRadius - 22.0f) < 0.01f);
     assert(std::fabs(cfg.waypointAutoClearGraceRadius - 22.0f) < 0.01f);
-    assert(std::fabs(cfg.stuckTimeoutSeconds - 4.5f) < 0.01f);
     assert(std::fabs(cfg.boardingTimeoutSeconds - 12.0f) < 0.01f);
     assert(cfg.allowCops == true);
     assert(cfg.allowRivalGangs == false);
-    assert(std::fabs(cfg.laneOffsetMeters - 2.2f) < 0.01f);
-    assert(std::fabs(cfg.minLookaheadMeters - 7.0f) < 0.01f);
-    assert(std::fabs(cfg.maxLookaheadMeters - 8.0f) < 0.01f);  // ParseFloat floor 8.0 >= minLookahead 7.0
-    assert(std::fabs(cfg.normalMaxLatAccel - 6.0f) < 0.01f);
-    assert(std::fabs(cfg.hurryMaxLatAccel - 6.0f) < 0.01f);
-    assert(cfg.enableEmergencyReposition == false);
-    assert(cfg.planner.enabled);
-    assert(Config{}.planner.enabled);
-    assert(ParseConfigText("[General]\nEnabled=1\n").planner.enabled);
-    assert(!ParseConfigText("[Planner]\nEnabled=0\n").planner.enabled);
+    assert(ParseConfigText("[Planner]\nEnabled=0\nDebugLogging=1\n").debugLogging);
     assert(cfg.debugLogging && cfg.maxLogMiB == 512 && cfg.debugLoggingKey == 0x77);
     assert(!Config{}.debugLogging && Config{}.debugLoggingKey == 0x75);
     assert(!ParseConfigText("[Planner]\nRecordSlowdowns=1\n").debugLogging);
@@ -1785,483 +2353,55 @@ int main() {
     assert(ClassifyWaypointState(false, true, 150.0f, 18.0f, 45.0f) == WaypointState::MissingManualClear);
     assert(ClassifyWaypointState(false, false, 10.0f, 18.0f, 45.0f) == WaypointState::MissingManualClear);
 
-    // 5. Pure Pursuit path tracking (verified GTA SA 1.0 US steering sign: + = LEFT, - = RIGHT).
-    DriverAiSettings ai{};
-    ai.laneOffsetMeters = 0.0f;  // test pure centerline geometry first
+    // 5. Static-world ray filtering and GPS route hysteresis used by the live planner.
+    assert(IsDrivableGroundHit(0.85f, 14.2f, 14.0f, false));
+    assert(IsDrivableGroundHit(0.70f, 14.5f, 14.0f, false));
+    assert(IsDrivableGroundHit(0.10f, 13.7f, 14.0f, false));
+    assert(!IsDrivableGroundHit(0.05f, 14.5f, 14.0f, false));
+    assert(!IsDrivableGroundHit(0.95f, 14.2f, 14.0f, true));
 
-    std::vector<RoadPoint> straightNorth = {{0.0f, 0.0f}, {0.0f, 50.0f}, {0.0f, 150.0f}};
-    PurePursuitOutput ppStraight = ComputePurePursuit(MakeNorthPose(0.0f, 0.0f, 15.0f), straightNorth, ai, 0);
-    assert(std::fabs(ppStraight.steerAngleRad) < 0.01f);
-    assert(ppStraight.maxAheadCurvature < 0.01f);
-
-    // Car displaced to the RIGHT of path (x = +4) -> target is to the LEFT -> steer POSITIVE (LEFT).
-    PurePursuitOutput ppNeedLeft = ComputePurePursuit(MakeNorthPose(4.0f, 0.0f, 10.0f), straightNorth, ai, 0);
-    assert(ppNeedLeft.steerAngleRad > 0.05f);
-
-    // Car displaced to the LEFT of path (x = -4) -> target is to the RIGHT -> steer NEGATIVE (RIGHT).
-    PurePursuitOutput ppNeedRight = ComputePurePursuit(MakeNorthPose(-4.0f, 0.0f, 10.0f), straightNorth, ai, 0);
-    assert(ppNeedRight.steerAngleRad < -0.05f);
-
-    // Right-hand lane offset shifts straight North road target to +X (East / right lane).
-    DriverAiSettings aiLane = ai;
-    aiLane.laneOffsetMeters = 2.0f;
-    PurePursuitOutput ppLaneFromCenter = ComputePurePursuit(MakeNorthPose(0.0f, 0.0f, 10.0f), straightNorth, aiLane, 0);
-    assert(ppLaneFromCenter.lookaheadPoint.x > 1.5f);
-    assert(ppLaneFromCenter.steerAngleRad < -0.02f);  // gently steers right into right lane
-    PurePursuitOutput ppInRightLane = ComputePurePursuit(MakeNorthPose(2.0f, 0.0f, 10.0f), straightNorth, aiLane, 0);
-    assert(std::fabs(ppInRightLane.steerAngleRad) < 0.02f);
-
-    // Sharp 90-degree left turn ahead -> positive steer + elevated ahead curvature -> Speed Controller slows down!
-    std::vector<RoadPoint> sharpLeftTurn = {{0.0f, 0.0f}, {0.0f, 20.0f}, {-20.0f, 20.0f}, {-60.0f, 20.0f}};
-    PurePursuitOutput ppCorner = ComputePurePursuit(MakeNorthPose(0.0f, 10.0f, 18.0f), sharpLeftTurn, ai, 0);
-    assert(ppCorner.steerAngleRad > 0.10f);
-    assert(ppCorner.maxAheadCurvature > 0.03f);
-
-    // 6. Speed Controller (cruise vs cornering vs arrival vs longitudinal actuators).
-    ObstacleAssessment clearObs{};
-    float vStraightNormal = ComputeTargetSpeed(DriveMode::DrivingNormal, ppStraight, clearObs, ai);
-    float vStraightHurry = ComputeTargetSpeed(DriveMode::DrivingHurry, ppStraight, clearObs, ai);
-    float vCornerNormal = ComputeTargetSpeed(DriveMode::DrivingNormal, ppCorner, clearObs, ai);
-    assert(std::fabs(vStraightNormal - ai.normalCruiseSpeed) < 0.05f);
-    assert(std::fabs(vStraightHurry - ai.hurryCruiseSpeed) < 0.05f);
-    assert(vCornerNormal < ai.normalCruiseSpeed - 4.0f);  // proactively slows for 90 deg turn
-    assert(vCornerNormal >= 5.5f);                        // never stalls mid-corner
-
-    // Final arrival ramp slows down smoothly as remainingPathDist shrinks.
-    PurePursuitOutput ppNearGoal = ppStraight;
-    ppNearGoal.remainingPathDist = 14.0f;
-    float vNearGoal = ComputeTargetSpeed(DriveMode::DrivingNormal, ppNearGoal, clearObs, ai);
-    assert(vNearGoal < 10.0f);
-
-    float gas = 0.0f, brake = 0.0f;
-    bool hb = false;
-    ComputeLongitudinalControl(5.0f, 18.0f, 0.0f, false, false, gas, brake, hb);
-    assert(gas > 0.4f && brake == 0.0f && !hb);
-
-    // Overspeeding entering a corner -> applies smooth service brake without locking handbrake.
-    ComputeLongitudinalControl(24.0f, 10.0f, 0.3f, false, false, gas, brake, hb);
-    assert(gas == 0.0f && brake > 0.5f && !hb);
-
-    // Holding stationary -> full brake + handbrake engaged.
-    ComputeLongitudinalControl(0.2f, 0.0f, 0.0f, false, true, gas, brake, hb);
-    assert(gas == 0.0f && brake == 1.0f && hb);
-
-    // 7. Obstacle Avoidance (static wall, side wall repulsion, pedestrian stop, police margin, car dodge + wall guard).
-    VehiclePose fastPose = MakeNorthPose(0.0f, 0.0f, 14.0f);
-
-    // 7a. Front wall imminent -> hard stop.
-    WhiskerReadings wallFront = ClearWhiskers();
-    wallFront.frontCenterDist = 2.8f;
-    ObstacleAssessment obsWall = EvaluateObstacles(fastPose, wallFront, {}, ai);
-    assert(obsWall.hardStop && obsWall.speedCapMps == 0.0f && obsWall.primaryThreat == ObstacleKind::StaticWall);
-
-    // 7b. Wall close on right, open on left -> steer LEFT (+).
-    WhiskerReadings wallRight = ClearWhiskers();
-    wallRight.frontRightInnerDist = 4.0f;
-    wallRight.frontRightOuterDist = 2.5f;
-    ObstacleAssessment obsSideWall = EvaluateObstacles(fastPose, wallRight, {}, ai);
-    assert(obsSideWall.steerBiasRad > 0.05f);
-
-    // 7c. Pedestrian directly ahead: actively swerves around them when clear; when boxed in on both sides,
-    //     applies evasive steer bias and does NOT stop dead in front of them!
-    std::vector<DynamicObstacle> pedAhead = {{ObstacleKind::Pedestrian, 0.2f, 10.0f, 0.0f, 0.0f, 0.75f}};
-    ObstacleAssessment obsPed = EvaluateObstacles(fastPose, ClearWhiskers(), pedAhead, ai);
-    assert(!obsPed.hardStop && obsPed.desiredLaneShift < -2.4f);  // ped slightly right -> swerve LEFT
-    assert(obsPed.speedCapMps >= 7.0f && obsPed.primaryThreat == ObstacleKind::Pedestrian);
-
-    WhiskerReadings blockedBothSides = ClearWhiskers();
-    blockedBothSides.frontLeftOuterDist = 2.0f;
-    blockedBothSides.frontRightOuterDist = 2.0f;
-    ObstacleAssessment obsPedBoxed = EvaluateObstacles(fastPose, blockedBothSides, pedAhead, ai);
-    assert(!obsPedBoxed.hardStop && obsPedBoxed.speedCapMps >= 5.5f && obsPedBoxed.primaryThreat == ObstacleKind::Pedestrian);
-    ObstacleAssessment obsPedHurry = EvaluateObstacles(fastPose, blockedBothSides, pedAhead, ai, DriveMode::DrivingHurry);
-    assert(!obsPedHurry.hardStop && obsPedHurry.speedCapMps >= 14.0f);
-
-    // 7d. Police car ahead with clear left lane -> smoothly shifts left to overtake; Hurry passes faster.
-    //     When both sides are blocked -> brakes conservatively with Police threat classification.
-    std::vector<DynamicObstacle> copAhead = {{ObstacleKind::Police, 0.0f, 13.0f, 0.0f, 4.0f, 1.05f}};
-    ObstacleAssessment obsCopClear = EvaluateObstacles(fastPose, ClearWhiskers(), copAhead, ai);
-    assert(obsCopClear.desiredLaneShift < -3.0f && !obsCopClear.hardStop);
-    assert(obsCopClear.speedCapMps >= 10.0f && obsCopClear.primaryThreat == ObstacleKind::Police);
-
-    ObstacleAssessment obsCopHurry = EvaluateObstacles(fastPose, ClearWhiskers(), copAhead, ai, DriveMode::DrivingHurry);
-    assert(obsCopHurry.desiredLaneShift < -3.0f && obsCopHurry.speedCapMps > obsCopClear.speedCapMps + 4.0f);
-
-    ObstacleAssessment obsCopBlocked = EvaluateObstacles(fastPose, blockedBothSides, copAhead, ai);
-    assert(obsCopBlocked.desiredLaneShift == 0.0f && obsCopBlocked.speedCapMps < 10.0f &&
-           obsCopBlocked.primaryThreat == ObstacleKind::Police);
-
-    // 7e. Stopped civilian car ahead -> smoothly changes lanes instead of braking to a stop!
-    std::vector<DynamicObstacle> stoppedCar = {{ObstacleKind::Vehicle, 0.4f, 15.0f, 0.0f, 0.0f, 1.05f}};
-    ObstacleAssessment obsCarFree = EvaluateObstacles(fastPose, ClearWhiskers(), stoppedCar, ai);
-    assert(obsCarFree.desiredLaneShift < -3.0f);  // overtake on the LEFT
-    assert(!obsCarFree.hardStop && obsCarFree.speedCapMps >= 12.0f);
-
-    ObstacleAssessment obsCarHurry = EvaluateObstacles(fastPose, ClearWhiskers(), stoppedCar, ai, DriveMode::DrivingHurry);
-    assert(obsCarHurry.desiredLaneShift < -3.0f && obsCarHurry.speedCapMps >= 22.0f);
-
-    // Left wall blocked, right open -> shifts RIGHT instead of swerving into left wall!
-    WhiskerReadings blockedLeft = ClearWhiskers();
-    blockedLeft.frontLeftOuterDist = 2.0f;
-    ObstacleAssessment obsCarBlockedLeft = EvaluateObstacles(fastPose, blockedLeft, stoppedCar, ai);
-    assert(obsCarBlockedLeft.desiredLaneShift > 2.5f && !obsCarBlockedLeft.hardStop);
-
-    // Both sides blocked -> no lane shift, brakes cleanly.
-    ObstacleAssessment obsCarTrapped = EvaluateObstacles(fastPose, blockedBothSides, stoppedCar, ai);
-    assert(obsCarTrapped.desiredLaneShift == 0.0f && obsCarTrapped.speedCapMps < 10.0f);
-
-    // 7f. Adjacent-lane traffic (3.4 m to our left, realistic 1.05 m half-width) -> ignored (no phantom braking!).
-    std::vector<DynamicObstacle> adjacentCar = {{ObstacleKind::Vehicle, -3.4f, 10.0f, 0.0f, 0.0f, 1.05f}};
-    ObstacleAssessment obsAdjacent = EvaluateObstacles(fastPose, ClearWhiskers(), adjacentCar, ai);
-    assert(!obsAdjacent.hardStop && obsAdjacent.speedCapMps > 50.0f && obsAdjacent.desiredLaneShift == 0.0f);
-
-    // 7f-2. Screenshot repro: stopped oncoming car close on our LEFT (-2.3 m, +3.2 m) + stopped car beside our
-    //       RIGHT door (+2.5 m, +0.8 m) with open road straight ahead -> MUST NOT stall or hard-stop!
-    VehiclePose squeezePose = MakeNorthPose(0.0f, 0.0f, 0.0f);
-    std::vector<DynamicObstacle> squeezeTraffic = {
-        {ObstacleKind::Vehicle, -2.30f, 3.2f, 0.0f, 0.0f, 1.05f},  // oncoming car beside left front fender
-        {ObstacleKind::Vehicle, +2.50f, 0.8f, 0.0f, 0.0f, 1.05f},  // car beside right door
-    };
-    ObstacleAssessment obsSqueeze = EvaluateObstacles(squeezePose, ClearWhiskers(), squeezeTraffic, ai);
-    assert(!obsSqueeze.hardStop && obsSqueeze.speedCapMps > 50.0f);
-    DriverAiState sqSt{};
-    ActuatorOutput sqAct = StepAutonomousDriver(DriveMode::DrivingNormal, squeezePose, straightNorth, ClearWhiskers(),
-                                                squeezeTraffic, ai, sqSt, 1000);
-    assert(sqAct.gasPedal > 0.3f && sqAct.brakePedal == 0.0f && !sqAct.handbrake);
-
-    // 7g. StepAutonomousDriver smoothly ramps activeLaneShift & steers LEFT around a stopped car via Pure Pursuit
-    //     without braking, then holds lane shift while passing alongside the car (sideOccupiedRight).
-    DriverAiState passSt{};
-    DriverAiSettings aiPass = ai;
-    aiPass.laneOffsetMeters = 2.0f;
-    VehiclePose inRightLane = MakeNorthPose(2.0f, 0.0f, 12.0f);
-    std::vector<DynamicObstacle> stoppedInRightLane = {{ObstacleKind::Vehicle, 2.0f, 18.0f, 0.0f, 0.0f, 1.05f}};
-    ActuatorOutput pOut{};
-    for (int step = 0; step < 8; ++step) {
-        pOut = StepAutonomousDriver(DriveMode::DrivingNormal, inRightLane, straightNorth, ClearWhiskers(),
-                                    stoppedInRightLane, aiPass, passSt, 1000 + step * 50);
-    }
-    assert(passSt.activeLaneShift < -2.5f);
-    assert(pOut.steerAngleRad > 0.05f);   // steering LEFT (+) into passing lane
-    assert(pOut.brakePedal == 0.0f && pOut.gasPedal > 0.0f);  // keeps rolling, does NOT brake!
-
-    // Alongside the passed car (car is now at x=2.0, y=0.0 while we are in left lane at x=-1.4, y=0.0):
-    // activeLaneShift stays held even after hold window elapses until we clear the car!
-    VehiclePose alongsidePose = MakeNorthPose(-1.4f, 0.0f, 12.0f);
-    std::vector<DynamicObstacle> carOnRight = {{ObstacleKind::Vehicle, 2.0f, 0.0f, 0.0f, 0.0f, 1.05f}};
-    float shiftBefore = passSt.activeLaneShift;
-    StepAutonomousDriver(DriveMode::DrivingNormal, alongsidePose, straightNorth, ClearWhiskers(), carOnRight, aiPass,
-                         passSt, 3000);
-    assert(std::fabs(passSt.activeLaneShift - shiftBefore) < 0.01f);
-
-    // A row of slow cars is one pass. A vehicle in the intended passing lane
-    // further ahead must veto the pass even when the immediate gap looks open.
-    std::vector<DynamicObstacle> queue = {
-        {ObstacleKind::Vehicle, 2, 14, 0, 3, 1.05f},
-        {ObstacleKind::Vehicle, 2, 24, 0, 3, 1.05f},
-        {ObstacleKind::Vehicle, 5.3f, 19, 0, 0, 1.05f},
-        {ObstacleKind::Vehicle, 2, 34, 0, 2, 1.05f},
-    };
-    auto queuePass = EvaluateObstacles(inRightLane, ClearWhiskers(), queue, aiPass, DriveMode::DrivingHurry);
-    assert(queuePass.desiredLaneShift < -3 && !queuePass.hardStop);
-    queue.push_back({ObstacleKind::Vehicle, -1.3f, 21, 0, 0, 1.05f});
-    auto queueBlocked = EvaluateObstacles(inRightLane, ClearWhiskers(), queue, aiPass, DriveMode::DrivingHurry);
-    assert(queueBlocked.desiredLaneShift == 0 && queueBlocked.speedCapMps < aiPass.normalCruiseSpeed);
-    queue.back() = {ObstacleKind::Vehicle, -1.3f, -7, 0, 23, 1.05f};
-    auto closingCar = EvaluateObstacles(inRightLane, ClearWhiskers(), queue, aiPass, DriveMode::DrivingHurry);
-    assert(closingCar.desiredLaneShift == 0);
-
-    // Controlled junction variants. Northbound approach then a left turn;
-    // the car blocking the exit is invisible to straight bumper probes.
-    TrafficPlan turn{};
-    auto approach = MakeNorthPose(0, 0, 12);
-    PlanTraffic(approach, sharpLeftTurn, 0, {}, true, 1000, turn);
-    assert(turn.decision == Decision::Approach && turn.trace.speedCap < ai.hurryCruiseSpeed);
-    std::vector<DynamicObstacle> blockedExit{{ObstacleKind::Vehicle, -7, 20, 0, 0, 1.05f}};
-    PlanTraffic(approach, sharpLeftTurn, 0, blockedExit, true, 1200, turn);
-    assert(turn.decision == Decision::Queue && turn.trace.speedCap < 14);
-    PlanTraffic(MakeNorthPose(0, 14, 8), sharpLeftTurn, 0, {}, true, 1500, turn);
-    assert(turn.decision == Decision::Commit);
-    PlanTraffic(MakeNorthPose(-6, 20, 8), sharpLeftTurn, 1, {}, true, 2100, turn);
-    assert(turn.decision == Decision::Clear);
-
-    // The same cross street can be occupied at arrival or already empty.
-    std::vector<DynamicObstacle> crossingCar{{ObstacleKind::Vehicle, -12, 14, 10, 0, 1.05f}};
-    PlanTraffic(approach, straightNorth, 0, crossingCar, true, 4500, turn);
-    assert(turn.decision == Decision::Yield && turn.trace.speedCap < 12);
-    crossingCar[0].vx = -10;
-    PlanTraffic(approach, straightNorth, 0, crossingCar, true, 4700, turn);
-    assert(turn.decision == Decision::Cruise);
-    crossingCar[0].vx = 10;
-    crossingCar[0].z = 7;
-    PlanTraffic(approach, straightNorth, 0, crossingCar, true, 4900, turn);
-    assert(turn.decision == Decision::Cruise);
-
-    // Repro from a stalled ride: the route bends toward a car 5.1 m
-    // ahead and 2.85 m right. A second car can close the gap from behind.
-    TrafficPlan gap{};
-    std::vector<RoadPoint> bend{{0, 0, 0}, {2, 6, 0}, {4, 17, 0}, {-18, 19, 0}};
-    std::vector<DynamicObstacle> staggered{{ObstacleKind::Vehicle, 2.85f, 5.1f, 0, 0, 1.05f}};
-    auto pause = MakeNorthPose(0, 0, 0);
-    PlanTraffic(pause, bend, 0, staggered, true, 1000, gap);
-    assert(gap.trace.shift < 0 && gap.trace.freeMeters[1] > 12 && gap.trace.freeMeters[0] < 2);
-    staggered.push_back({ObstacleKind::Vehicle, -5.14f, -1.52f, 1.7f, 9.96f, 1.05f});
-    PlanTraffic(pause, bend, 0, staggered, true, 1150, gap);
-    assert(gap.trace.shift == 0 && gap.decision == Decision::Queue);
-    assert(gap.trace.reason[1] == static_cast<uint32_t>(Conflict::Rear));
-
-    TrafficPlan pass{};
-    PlanTraffic(fastPose, straightNorth, 0, stoppedCar, true, 1000, pass, blockedLeft);
-    assert(pass.trace.shift > 0 && pass.trace.reason[1] == static_cast<uint32_t>(Conflict::Wall));
-    PlanTraffic(fastPose, straightNorth, 0, stoppedCar, true, 1150, pass);
-    assert(pass.trace.shift > 0); // don't switch sides just because the left opened up
-    PlanTraffic(fastPose, straightNorth, 0, stoppedCar, true, 1350, pass, blockedBothSides);
-    assert(pass.trace.shift == 0 && pass.decision == Decision::Queue);
-    PlanTraffic(fastPose, straightNorth, 0, {}, true, 1500, pass);
-    assert(pass.trace.shift == 0 && pass.decision == Decision::Cruise);
-
-    // A temporary stop at a queue is not a failed recovery. When a gap
-    // opens we should accelerate immediately and never have backed up.
-    DriverAiState waiting{};
-    auto queued = MakeNorthPose(0, 0, 0);
-    std::vector<DynamicObstacle> queueFront{{ObstacleKind::Vehicle, 0, 6, 0, 0, 1.05f}};
-    for (uint32_t t = 1000; t <= 5000; t += 100) {
-        auto cmd = StepAutonomousDriver(DriveMode::DrivingHurry, queued, straightNorth, blockedBothSides,
-                                        queueFront, ai, waiting, t);
-        assert(cmd.stage == RecoveryStage::Normal && cmd.gasPedal == 0 && cmd.brakePedal > 0);
-    }
-    auto released = StepAutonomousDriver(DriveMode::DrivingHurry, queued, straightNorth, ClearWhiskers(),
-                                         {}, ai, waiting, 5200);
-    assert(released.gasPedal > 0 && released.stage == RecoveryStage::Normal);
-
-    DriverAiState boxed{};
-    std::vector<DynamicObstacle> rearCar{{ObstacleKind::Vehicle, 0, -8, 0, 7, 1.05f}};
-    for (uint32_t t : {1000u, 2400u, 4000u}) {
-        auto cmd = StepAutonomousDriver(DriveMode::DrivingHurry, queued, straightNorth, wallFront,
-                                        rearCar, ai, boxed, t);
-        assert(cmd.stage == RecoveryStage::Normal && cmd.gasPedal == 0);
-    }
-    auto safeReverse = StepAutonomousDriver(DriveMode::DrivingHurry, queued, straightNorth, wallFront,
-                                            {}, ai, boxed, 4200);
-    assert(safeReverse.stage == RecoveryStage::Reversing);
-    auto interrupted = StepAutonomousDriver(DriveMode::DrivingHurry, queued, straightNorth, wallFront,
-                                            rearCar, ai, boxed, 4400);
-    assert(interrupted.gasPedal == 0);
-
-    // 8. Compact Multi-stage Stuck Recovery Watchdog & Emergency Reposition.
-    DriverAiState st{};
-    ai.stuckTimeoutSeconds = 1.6f;
-    ai.flippedTimeoutSeconds = 1.3f;
-    ai.enableEmergencyReposition = true;
-
-    // 8a. Brief polite yield to a slowly moving car blocking both sides does NOT trigger reversing immediately.
-    VehiclePose stoppedPose = MakeNorthPose(0.0f, 0.0f, 0.0f);
-    std::vector<DynamicObstacle> slowCarBlocking = {{ObstacleKind::Vehicle, 0.0f, 7.0f, 0.0f, 1.8f, 1.05f}};
-    ActuatorOutput y0 = StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, blockedBothSides,
-                                             slowCarBlocking, ai, st, 1000);
-    ActuatorOutput y1 = StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, blockedBothSides,
-                                             slowCarBlocking, ai, st, 2000);
-    assert(y0.stage == RecoveryStage::Normal && y1.stage == RecoveryStage::Normal);
-
-    // 8b. Reverse-until-clear recovery: keeps backing out until BOTH walls AND cars ahead are clear,
-    //     then resumes Normal Pure Pursuit immediately (no blind ForwardSwing).
-    ResetDriverAiState(st);
-    WhiskerReadings trappedWall = ClearWhiskers();
-    trappedWall.frontCenterDist = 2.0f;
-    trappedWall.frontRightInnerDist = 2.5f;
-    trappedWall.frontRightOuterDist = 2.0f;
-
-    StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, trappedWall, {}, ai, st, 1000);
-    ActuatorOutput r1 = StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, trappedWall, {}, ai, st, 2700);
-    assert(r1.stage == RecoveryStage::Reversing);
-    assert(r1.gasPedal < -0.5f);
-    assert(r1.steerAngleRad < 0.0f);  // steer right while reversing swings nose toward open left side
-
-    // Even after 1.5 s, if a blocking car is still 3.5 m ahead (whiskers clear, car NOT clear), KEEP reversing!
-    std::vector<DynamicObstacle> carStillBlocking = {{ObstacleKind::Vehicle, 0.0f, 8.0f, 0.0f, 0.0f, 1.05f, 0.0f, 0.0f, 1.0f}};
-    ActuatorOutput rKeepRev = StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, ClearWhiskers(),
-                                                   carStillBlocking, ai, st, 4200);
-    assert(rKeepRev.stage == RecoveryStage::Reversing && rKeepRev.gasPedal < -0.5f);
-
-    // Once front is genuinely clear of both walls & cars AND aligned with road -> immediately resumes Normal!
-    ActuatorOutput rEarlyDone = StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, ClearWhiskers(), {}, ai, st, 4400);
-    assert(rEarlyDone.stage == RecoveryStage::Normal && rEarlyDone.gasPedal > 0.0f);
-
-    // If aligned straight with open sides while backing away from a centered wall -> backs straight (|steer| < 0.05)!
-    ResetDriverAiState(st);
-    WhiskerReadings flatFrontWall = ClearWhiskers();
-    flatFrontWall.frontCenterDist = 2.0f;
-    StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, flatFrontWall, {}, ai, st, 1000);
-    ActuatorOutput rStraight = StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, flatFrontWall, {}, ai, st, 2700);
-    assert(rStraight.stage == RecoveryStage::Reversing && std::fabs(rStraight.steerAngleRad) < 0.05f);
-
-    // If still angled perpendicular to the road (facing east while path is north) -> keeps reversing to align nose!
-    ResetDriverAiState(st);
-    VehiclePose sidewaysPose = MakeNorthPose(0.0f, 0.0f, 0.0f);
-    sidewaysPose.fwdX = 1.0f;
-    sidewaysPose.fwdY = 0.0f;
-    sidewaysPose.rightX = 0.0f;
-    sidewaysPose.rightY = -1.0f;
-    StepAutonomousDriver(DriveMode::DrivingNormal, sidewaysPose, straightNorth, trappedWall, {}, ai, st, 1000);
-    StepAutonomousDriver(DriveMode::DrivingNormal, sidewaysPose, straightNorth, trappedWall, {}, ai, st, 2700);
-    ActuatorOutput rAlign = StepAutonomousDriver(DriveMode::DrivingNormal, sidewaysPose, straightNorth, ClearWhiskers(), {}, ai, st, 3300);
-    assert(rAlign.stage == RecoveryStage::Reversing && rAlign.steerAngleRad < -0.1f);
-
-    // Hurry mode triggers recovery even faster (1.2 s) than Normal!
-    ResetDriverAiState(st);
-    StepAutonomousDriver(DriveMode::DrivingHurry, stoppedPose, straightNorth, trappedWall, {}, ai, st, 1000);
-    ActuatorOutput rHurryFast = StepAutonomousDriver(DriveMode::DrivingHurry, stoppedPose, straightNorth, trappedWall, {}, ai, st, 2250);
-    assert(rHurryFast.stage == RecoveryStage::Reversing);
-
-    // Complete 2 recovery cycles without moving -> 3rd stuck timeout triggers EmergencyReposition!
-    st.recoveryStage = RecoveryStage::Normal;
-    st.consecutiveRecoveryCycles = 2;
-    st.progressInit = true;
-    st.anchorX = 0.0f;
-    st.anchorY = 0.0f;
-    st.anchorMs = 10000;
-    ActuatorOutput rEmerg = StepAutonomousDriver(DriveMode::DrivingNormal, stoppedPose, straightNorth, trappedWall, {}, ai, st, 11800);
-    assert(rEmerg.stage == RecoveryStage::EmergencyReposition);
-    assert(rEmerg.requestEmergencyReposition == true);
-
-    // 8c. Flipped upside-down car -> triggers EmergencyReposition after flippedTimeoutSeconds (1.3s).
-    ResetDriverAiState(st);
-    VehiclePose flippedPose = MakeNorthPose(0.0f, 0.0f, 0.0f, -0.8f);
-    ActuatorOutput f0 = StepAutonomousDriver(DriveMode::DrivingNormal, flippedPose, straightNorth, ClearWhiskers(), {}, ai, st, 20000);
-    assert(!f0.requestEmergencyReposition);
-    ActuatorOutput f1 = StepAutonomousDriver(DriveMode::DrivingNormal, flippedPose, straightNorth, ClearWhiskers(), {}, ai, st, 21400);
-    assert(f1.requestEmergencyReposition == true && f1.stage == RecoveryStage::EmergencyReposition);
-
-    // 8d. HoldStopped mode (used by Boarding/PulledOver/Arrived/Exiting) never triggers stuck recovery.
-    ResetDriverAiState(st);
-    ActuatorOutput h0 = StepAutonomousDriver(DriveMode::HoldStopped, stoppedPose, straightNorth, trappedWall, {}, ai, st, 30000);
-    ActuatorOutput h1 = StepAutonomousDriver(DriveMode::HoldStopped, stoppedPose, straightNorth, trappedWall, {}, ai, st, 45000);
-    assert(h0.stage == RecoveryStage::Normal && h1.stage == RecoveryStage::Normal);
-    assert(h1.gasPedal == 0.0f && h1.brakePedal == 1.0f && h1.handbrake);
-
-    // 9. Uphill road-slope whisker filtering & GPS route hysteresis (no mid-ride route switching).
-    assert(IsDrivableGroundHit(0.85f, 14.2f, 14.0f, false) == true);   // sloped uphill pavement
-    assert(IsDrivableGroundHit(0.70f, 14.5f, 14.0f, false) == true);   // steep San Fierro hill (~45 deg)
-    assert(IsDrivableGroundHit(0.10f, 13.7f, 14.0f, false) == true);   // low curb graze below vehicle center
-    assert(IsDrivableGroundHit(0.05f, 14.5f, 14.0f, false) == false);  // vertical wall/building
-    assert(IsDrivableGroundHit(0.95f, 14.2f, 14.0f, true) == false);   // another vehicle's flat hood is NOT ground
-
-    DriverAiState rSt{};
+    PlannerDriverState routeState{};
     DriveTarget farDest{0.0f, 500.0f, 14.0f, true};
     std::vector<RoadPoint> routeA = {{0.0f, 0.0f}, {0.0f, 200.0f}, {0.0f, 500.0f}};
     std::vector<RoadPoint> routeB = {{0.0f, 0.0f}, {80.0f, 100.0f}, {80.0f, 400.0f}, {0.0f, 500.0f}};
-    // Initial route is always adopted.
-    assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 5.0f, 12.0f), farDest, rSt, routeA, 1.0f, 1000, false) == true);
-    rSt.cachedRoute = routeA;
-    rSt.routeLocked = true;
-    rSt.lockedRouteTarget = {0.0f, 500.0f};
-    rSt.lockedRouteReach = 1.0f;
-    rSt.routeLockedMs = 1000;
+    assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 5.0f, 12.0f), farDest, routeState,
+                               routeA, 1.0f, 1000, false));
+    routeState.cachedRoute = routeA;
+    routeState.routeLocked = true;
+    routeState.lockedRouteTarget = {0.0f, 500.0f};
+    routeState.lockedRouteReach = 1.0f;
+    routeState.routeLockedMs = 1000;
 
-    // 1 Hz GPS tie-break switching to alternate street routeB while car is on routeA -> REJECTED!
-    assert(ShouldAdoptNewRoute(MakeNorthPose(2.0f, 40.0f, 15.0f), farDest, rSt, routeB, 1.0f, 6000, false) == false);
-
-    // Destination changed (> 15m) -> ADOPTED!
+    // Ignore GPS tie-breaks while committed to a valid route.
+    assert(!ShouldAdoptNewRoute(MakeNorthPose(2.0f, 40.0f, 15.0f), farDest, routeState,
+                                routeB, 1.0f, 6000, false));
     DriveTarget newDest{200.0f, 500.0f, 14.0f, true};
-    assert(ShouldAdoptNewRoute(MakeNorthPose(2.0f, 40.0f, 15.0f), newDest, rSt, routeB, 1.0f, 2000, false) == true);
+    assert(ShouldAdoptNewRoute(MakeNorthPose(2.0f, 40.0f, 15.0f), newDest, routeState,
+                               routeB, 1.0f, 2000, false));
 
-    // Genuinely off-route (> 22 m) for >= 0.5 s -> ADOPTED immediately even within 3 s cooldown!
-    rSt.offRouteSinceMs = 1500;
-    assert(ShouldAdoptNewRoute(MakeNorthPose(30.0f, 100.0f, 12.0f), farDest, rSt, routeB, 1.0f, 2100, false) == true);
+    // A genuine off-route interval bypasses the route-switch cooldown.
+    routeState.offRouteSinceMs = 1500;
+    assert(ShouldAdoptNewRoute(MakeNorthPose(30.0f, 100.0f, 12.0f), farDest, routeState,
+                               routeB, 1.0f, 2100, false));
 
-    // Endpoint extension: locked route ended 80 m short of target even with reach == 1.0 -> adopts closer route!
-    rSt.cachedRoute = {{0.0f, 0.0f}, {0.0f, 420.0f}};
-    rSt.lockedRouteReach = 1.0f;
-    rSt.offRouteSinceMs = 0;
-    std::vector<RoadPoint> fullToEnd = {{0.0f, 50.0f}, {0.0f, 495.0f}};
-    assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 50.0f, 15.0f), farDest, rSt, fullToEnd, 1.0f, 6000, false) == true);
-
-    // Partial frontier (< 0.95 reach) adopts longer forward route, rejects backward U-turn.
-    rSt.cachedRoute = {{0.0f, 0.0f}, {0.0f, 150.0f}};
-    rSt.lockedRouteReach = 0.35f;
-    rSt.offRouteSinceMs = 0;
-    std::vector<RoadPoint> extendedFwd = {{0.0f, 50.0f}, {0.0f, 300.0f}, {0.0f, 500.0f}};
-    std::vector<RoadPoint> extendedBack = {{0.0f, 50.0f}, {0.0f, 10.0f}, {0.0f, 500.0f}};
-    assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 50.0f, 15.0f), farDest, rSt, extendedFwd, 0.95f, 6000, false) == true);
-    assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 50.0f, 15.0f), farDest, rSt, extendedBack, 0.95f, 6000, false) == false);
-
-    // Overlapping loop: look ahead along the lower road, then use the upper
-    // road after ascending. The passing offset must preserve elevation.
-    std::vector<RoadPoint> loop = {{0,-30,5}, {0,30,5}, {40,30,9}, {40,0,12}, {-40,0,12}};
-    auto crossing = MakeNorthPose(4, 0, 12);
-    crossing.z = 6;
-    auto below = ComputePurePursuit(crossing, loop, aiLane, 0);
-    assert(below.closestSegment == 0 && below.lookaheadPoint.y > 10 && below.lookaheadPoint.z == 5);
-    crossing.z = 13;
-    auto above = ComputePurePursuit(crossing, loop, aiLane, 0);
-    assert(above.closestSegment == 3 && above.lookaheadPoint.z == 12);
-    rSt.routeLockedMs = 5900;
-    assert(ShouldAdoptNewRoute(crossing, farDest, rSt, loop, 1.f, 6000, false));
-
-    // 10. Lane-aware Pure Pursuit, oncoming traffic closing prediction, and multi-lane passing preference.
-    // 10a. Single-lane one-way ramp (laneOffset = 0) drives dead center; divided median boulevard uses its laneOffset.
-    std::vector<RoadPoint> oneWayRamp = {
-        {0.f, 0.f, 0.f, 0.0f, 1u, 0u},
-        {0.f, 40.f, 0.f, 0.0f, 1u, 0u},
-        {0.f, 80.f, 0.f, 0.0f, 1u, 0u},
-    };
-    PurePursuitOutput ppRamp = ComputePurePursuit(MakeNorthPose(0.0f, 5.0f, 12.0f), oneWayRamp, aiLane, 0);
-    assert(std::fabs(ppRamp.lookaheadPoint.x) < 0.1f && std::fabs(ppRamp.steerAngleRad) < 0.02f);
-
-    std::vector<RoadPoint> dividedBlvd = {
-        {0.f, 0.f, 0.f, 3.4f, 2u, 2u},
-        {0.f, 40.f, 0.f, 3.4f, 2u, 2u},
-        {0.f, 80.f, 0.f, 3.4f, 2u, 2u},
-    };
-    PurePursuitOutput ppBlvd = ComputePurePursuit(MakeNorthPose(0.0f, 5.0f, 12.0f), dividedBlvd, aiLane, 0);
-    assert(ppBlvd.lookaheadPoint.x > 3.0f);
-
-    // 10b. Fast oncoming car 42 m ahead in the left lane (-18 m/s) MUST block left overtaking in PlanTraffic
-    //      and EvaluateObstacles so the driver does not swerve head-on into oncoming traffic!
-    std::vector<RoadPoint> twoLaneNorth;
-    for (int i = 0; i <= 10; ++i) {
-        twoLaneNorth.push_back({2.0f, i * 10.0f, 0.0f, 2.0f, 1u, 1u});
-    }
-    VehiclePose rightLaneFast = MakeNorthPose(2.0f, 0.0f, 18.0f);
-    std::vector<DynamicObstacle> stoppedPlusOncoming = {
-        {ObstacleKind::Vehicle, 2.0f, 18.0f, 0.0f, 0.0f, 1.05f, 0.0f, 0.0f, 1.0f},     // stopped car in our lane
-        {ObstacleKind::Vehicle, -1.4f, 42.0f, 0.0f, -18.0f, 1.05f, 0.0f, 0.0f, -1.0f}, // oncoming car in left lane!
-    };
-    TrafficPlan onPlan{};
-    WhiskerReadings wallOnRight = ClearWhiskers();
-    wallOnRight.frontRightOuterDist = 2.0f;  // sidewalk/curb blocks passing right
-    PlanTraffic(rightLaneFast, twoLaneNorth, 0, stoppedPlusOncoming, false, 1000, onPlan, wallOnRight, 2.0f);
-    assert(onPlan.evaluated && onPlan.trace.freeMeters[1] < 16.0f && onPlan.trace.shift == 0.0f);
-    ObstacleAssessment obsOncoming = EvaluateObstacles(rightLaneFast, wallOnRight, stoppedPlusOncoming, ai);
-    assert(obsOncoming.desiredLaneShift == 0.0f);
-
-    // 10c. Two-way 4-lane boulevard (forwardLanes=2, oppositeLanes=2): when a car stops ahead in our inner lane,
-    //      prefers passing RIGHT into the legal same-direction outer lane instead of crossing into oncoming traffic!
-    std::vector<RoadPoint> fourLaneNorth;
-    for (int i = 0; i <= 10; ++i) {
-        fourLaneNorth.push_back({2.0f, i * 10.0f, 0.0f, 2.0f, 2u, 2u});
-    }
-    std::vector<DynamicObstacle> stoppedInner = {
-        {ObstacleKind::Vehicle, 2.0f, 18.0f, 0.0f, 0.0f, 1.05f, 0.0f, 0.0f, 1.0f},
-    };
-    TrafficPlan blvdPlan{};
-    PlanTraffic(rightLaneFast, fourLaneNorth, 0, stoppedInner, false, 1000, blvdPlan, ClearWhiskers(), 2.0f);
-    assert(blvdPlan.evaluated && blvdPlan.trace.shift > 2.0f);  // chooses legal same-direction RIGHT lane!
-
-    // 10d. Oncoming car approaching while we're out in the left lane -> aborts left hold and merges right!
-    DriverAiState abortSt{};
-    abortSt.activeLaneShift = -3.4f;
-    abortSt.laneShiftHoldUntilMs = 5000;
-    VehiclePose inLeftLane = MakeNorthPose(-1.4f, 0.0f, 14.0f);
-    std::vector<DynamicObstacle> headOn = {
-        {ObstacleKind::Vehicle, -1.4f, 30.0f, 0.0f, -16.0f, 1.05f, 0.0f, 0.0f, -1.0f},
-        {ObstacleKind::Vehicle, 2.0f, 2.0f, 0.0f, 0.0f, 1.05f, 0.0f, 0.0f, 1.0f},
-    };
-    StepAutonomousDriver(DriveMode::DrivingNormal, inLeftLane, straightNorth, ClearWhiskers(), headOn, aiPass, abortSt, 1000);
-    assert(abortSt.activeLaneShift > -3.4f);  // moving back RIGHT away from oncoming car!
+    // Extend a partial GPS frontier only when the replacement advances toward the goal.
+    routeState.cachedRoute = {{0.0f, 0.0f}, {0.0f, 150.0f}};
+    routeState.lockedRouteReach = 0.35f;
+    routeState.offRouteSinceMs = 0;
+    std::vector<RoadPoint> extendedForward = {{0.0f, 50.0f}, {0.0f, 300.0f}, {0.0f, 500.0f}};
+    std::vector<RoadPoint> extendedBackward = {{0.0f, 50.0f}, {0.0f, 10.0f}, {0.0f, 500.0f}};
+    assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 50.0f, 15.0f), farDest, routeState,
+                               extendedForward, 0.95f, 6000, false));
+    assert(!ShouldAdoptNewRoute(MakeNorthPose(0.0f, 50.0f, 15.0f), farDest, routeState,
+                                extendedBackward, 0.95f, 6000, false));
 
     TestWorldPrediction();
     TestTrajectoryPlanning();
+    TestCornerBraking();
+    TestTrackingCosts();
+    TestReverseEscapeRollout();
+    TestReversePedals();
+    TestDisturbanceObserver();
     TestFollowPlanAndClosedLoop();
     std::puts("AskForRide C++ unit tests: OK");
     return 0;

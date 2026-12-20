@@ -17,7 +17,7 @@ class PhysicsReplayTests(unittest.TestCase):
                             verdict="PASS", actual="arrived")
         self.rows = []
         for i, t in enumerate((0, 33, 80, 113, 160, 193, 240)):
-            self.rows.append(dict(run_id="sample", elapsed_ms=t, repositions=0, command=dict(gas=1),
+            self.rows.append(dict(run_id="sample", elapsed_ms=t, command=dict(gas=1),
                                   ego=dict(id=1, model=445, pos=[0, .01*t, 0], heading_rad=0,
                                            vel_mps=[0, 10, 0], turn_rad_s=[0, 0, 0],
                                            steer_rad=0, gas=0, brake=0)))
@@ -49,7 +49,7 @@ class PhysicsReplayTests(unittest.TestCase):
 
     def test_brake_measurements_exclude_damage_and_resets(self):
         for i, row in enumerate(self.rows):
-            row.update(dt_s=.033 if i%2 else .047, repositions=int(i>=4))
+            row.update(dt_s=.033 if i%2 else .047, control_segment=int(i>=4))
             row["ego"].update(brake=int(i>0), vel_mps=[0, 10-i, 0],
                               health=1000 if i<3 else 995, steer_rad=.3 if i>=5 else 0)
         self.write()
@@ -153,7 +153,7 @@ class PhysicsReplayTests(unittest.TestCase):
         self.rows[1]["ego"]["brake"] = 1
         self.assertLess(replay()[1][0][0][3], traces[0][0][3])
         for row in self.rows[3:]:
-            row["repositions"] = 1
+            row["control_segment"] = 1
         report, traces = replay()
         self.assertEqual(report["moving"][100]["count"], 1)
         self.assertFalse(any(traces[:3]))

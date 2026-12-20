@@ -23,7 +23,18 @@ modpack/tests/               Registry, sync, installer and package regression te
 dist/                        Ignored release output
 ```
 
-## Build locally
+## Play a local build
+
+```powershell
+python tools/modpack.py build --local
+.\dist\local\Play-Coop.cmd
+```
+
+This stages the full release launcher, pinned assets and all release components from the current worktree, including uncommitted changes. It skips ZIP creation. Choose the base GTA folder once and use **Play GTA SA**. The launcher applies the selected mods to `dist/local/instance/`. Keep SilentPatch enabled for the release's display initialization.
+
+Repeat `build --local` after edits, then use **Play-Coop.cmd** again. The build preserves `launcher-config.json`, `local-mods/` and `instance/`. The launcher refreshes the instance when its inputs change and keeps personal INIs. Update checks start disabled for local builds. `create-instance` and `sync` remain available for isolated tests with a specific mod set.
+
+## Build a release
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/get-toolchain.ps1

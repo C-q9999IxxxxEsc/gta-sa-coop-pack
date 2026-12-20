@@ -7,6 +7,7 @@
 #include "world_snapshot.h"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace askride::planning {
@@ -52,6 +53,7 @@ struct TrajectoryConfig {
     float comfortLatAccelMps2 = 6.5f;
     float maxLatAccelMps2 = 11.0f;
     float comfortBrakeMps2 = 6.0f;
+    float cornerBrakeMps2 = 12.0f; // correction limit when above the bend's braking envelope
     float emergencyBrakeMps2 = 14.0f;
     float maxAccelMps2 = 6.0f;
     float steerRateRadS = 4.2f;
@@ -72,7 +74,8 @@ struct TrajectoryConfig {
     bool checkTerminalStop = true;
     bool hardPredictedCollisions = true;
     bool hardStaticObstacles = true;
-    bool allowReverseEscape = false; // generate V2-simulated reverse recovery arcs when blocked at low speed
+    bool allowReverseEscape = false; // explicit low-speed rollout request (offline scenarios)
+    bool reverseOnStaticStall = false; // PlanDriving gates reverse separately from ordinary driving
 
     // Soft desirability buffers & normalized weights
     float softStaticBufferM = 0.85f;
@@ -88,6 +91,8 @@ struct TrajectoryConfig {
     float wLane = 1.1f;
     float wOpposingLane = 3.0f;
     float wComfort = 0.55f;
+    float wTracking = 0.05f; // cost per squared metre of peak error up to the cutoff
+    float wSkid = 3.f;       // cost for skidding throughout the rollout
     float wStaticBuffer = 3.0f;
     float wDynamicRisk = 4.5f;
     float previousTailPenalty = 0.f;
@@ -117,6 +122,7 @@ struct CandidateTrajectory {
     int skiddingSteps{};        // count of V2 steps with skidding/locked axle (T2)
     float remainingPathClearM = 1e6f; // static-clear path distance remaining beyond end of trajectory
     std::vector<TrajectorySample> samples;
+    std::optional<uint32_t> reverseStartMs; // original start of a continuously selected reverse escape
 };
 
 struct FeasibilityReport {
@@ -140,7 +146,7 @@ struct DesirabilityScore {
     float comfortCost{};
     float staticBufferCost{};
     float dynamicRiskCost{};
-    float trackingCost{};
+    float trackingCost{}; // peak tracking error and fraction of time skidding
     float previousTailCost{};
     float totalCost{};
 };
@@ -159,12 +165,18 @@ struct ClearanceRecovery {
     std::vector<Part> closeParts; // empty while waiting for the stall timer
 };
 
+struct StaticStall {
+    uint32_t sinceMs{};
+    bool attemptedReverse{}; // at most one timed retreat per continuous blockage
+};
+
 struct DrivingPlan {
     uint32_t frame{}, gameMs{};
     PlanStatus status = PlanStatus::NoCandidates;
     int selectedIndex = -1;
     std::vector<EvaluatedTrajectory> candidates;
     std::optional<ClearanceRecovery> recovery;
+    std::optional<StaticStall> staticStall;
 
     const EvaluatedTrajectory* Selected() const {
         return (selectedIndex >= 0 && selectedIndex < static_cast<int>(candidates.size()))

@@ -552,6 +552,7 @@ p::TrajectoryConfig MakeTrajectoryConfig(const PlannerSettings& settings, bool h
     cfg.hardVehicleMarginM = settings.hardVehicleMarginM;
     cfg.hardPedMarginM = settings.hardPedMarginM;
     cfg.clearanceRecoveryM = settings.clearanceRecoveryM;
+    cfg.reverseOnStaticStall = settings.hardStaticObstacles && settings.clearanceRecoveryM > 0.f;
     cfg.hardPredictedCollisions = settings.hardPredictedCollisions;
     cfg.hardStaticObstacles = settings.hardStaticObstacles;
     cfg.hardTrackingCutoff = settings.hardTrackingCutoff;
@@ -625,7 +626,7 @@ PlannerRuntimeOutput StepLivePlanner(sa::CVehicle* vehicle, const std::vector<dr
     out.control.steerRad = currentEgo.steerRad;
     out.control.brake = 1.0;
     out.control.handbrake = currentEgo.motion.SpeedMps() < .25f;
-    if (!vehicle || currentEgo.handle < 0 || !settings.enabled) {
+    if (!vehicle || currentEgo.handle < 0) {
         ApplyMetrics(out, state);
         return out;
     }

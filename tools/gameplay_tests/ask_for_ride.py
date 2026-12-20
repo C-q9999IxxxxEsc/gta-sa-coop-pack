@@ -98,19 +98,15 @@ def verify(artifacts, result, rows):
         expect(final, "saw-hurry", 1, final["saw_hurry"])
         expect(final, "saw-pull-over", 1, final["saw_pull_over"])
         expect(final, "saw-arrived", 1, final["saw_arrived"])
-        if final.get("planner_enabled"):
-            expect(final, "planner-active", 1, final["planner_active"])
-            expect(final, "planner-generated-candidates", True, final["planner_candidates"] > 0)
-    elif scenario == "ask-for-ride/obstacle-and-recovery":
+        expect(final, "planner-active", 1, final["planner_active"])
+        expect(final, "planner-generated-candidates", True, final["planner_candidates"] > 0)
+    elif scenario == "ask-for-ride/obstacle-avoidance":
         in_order(rows, (
             ("ped obstacle spawned", lambda r: r["event"] == "pedestrian obstacle spawned ahead"),
             ("avoided pedestrian", lambda r: r["event"] == "avoided pedestrian cleanly"),
-            ("vehicle flipped", lambda r: r["event"] == "vehicle flipped for emergency recovery test"),
-            ("emergency reposition", lambda r: r["event"] == "emergency reposition upright succeeded"),
         ))
-        expect(final, "ped-hazard-detected", 1, final["saw_ped_hazard"])
         expect(final, "ped-survived", 1, final["ped_survived"])
-        expect(final, "flipped-repositioned", 1, final["saw_reposition"])
+        expect(final, "planner-active", 1, final["planner_active"])
     elif scenario == "ask-for-ride/san-fierro-hill-ride":
         in_order(rows, (
             ("driving sf", lambda r: r["event"] == "driving in san fierro"),
@@ -131,7 +127,6 @@ def verify(artifacts, result, rows):
         expect(final, "cross-traffic", True, final["moving_cars"] >= (4 if short else 10) and final["crossing_cars"] >= 1)
         expect(final, "timely-arrival", True, 0 < final["travel_ms"] <= (35000 if short else 120000)
                and final["remaining_m"] <= 31)
-        expect(final, "no-reposition", 0, final["reposition_count"])
         expect(final, "vehicle-health", True, final["health"] >= 700)
     elif scenario == "ask-for-ride/dense-traffic":
         in_order(rows, (
@@ -142,7 +137,7 @@ def verify(artifacts, result, rows):
         ))
         expect(final, "swift-pass", True, 0 < final["travel_ms"] <= 8500 and final["west_mps"] >= 14)
         expect(final, "cleared-cars", True, 2.1 <= final["clearance_m"] < 6)
-        for key in ("gps_route_switches", "reverse_count", "reposition_count"):
+        for key in ("gps_route_switches",):
             expect(final, key, 0, final[key])
     elif scenario == "ask-for-ride/overtake-stopped-car":
         in_order(rows, (
@@ -151,4 +146,3 @@ def verify(artifacts, result, rows):
         ))
         expect(final, "overtook-cleanly", 1, final["overtook_cleanly"])
         expect(final, "zero-gps-switches", 0, final["gps_route_switches"])
-        expect(final, "zero-reverses", 0, final["reverse_count"])

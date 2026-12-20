@@ -1,15 +1,11 @@
 #pragma once
 
-#include "planner_runtime.h"
+#include "planner_driver.h"
 
 #include <optional>
 #include <string>
 
 namespace askride {
-
-struct WhiskerReadings;
-struct RuntimeStepResult;
-struct DriverAiSettings;
 
 // One capture survives route changes and driver state resets.
 class RideRecorder {
@@ -20,9 +16,9 @@ public:
     const char* TakeError();
     void Pause();
     void Stop();
-    void Observe(uint32_t now, float speed, const DriverAiSettings& settings,
+    void Observe(uint32_t now, float speed, const Config& settings,
                  const PlannerRuntimeState& planner, const PlannerRuntimeOutput& planned,
-                 const WhiskerReadings& rays, bool hardStop, const RuntimeStepResult& result);
+                 const WhiskerReadings& rays, bool hardStop, const PlannerStepResult& result);
 
 private:
     void Append(const std::vector<char>& record);

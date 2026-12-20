@@ -112,10 +112,14 @@ class TrajectoryPlanningTests(unittest.TestCase):
         tuned = ride_sim.run_simulation(
             rec, snaps, mode_name="reactive", max_sim_sec=.2,
             config_overrides={"path": {"roadsideM": 9.0},
-                              "trajectory": {"desiredSpeedMps": 4.0}},
+                              "trajectory": {"desiredSpeedMps": 4.0, "cornerBrakeMps2": 11.0,
+                                             "wTracking": .25, "wSkid": 2.0}},
         )
         self.assertEqual(tuned.kpis["config_overrides"]["path"]["roadsideM"], 9.0)
         self.assertEqual(tuned.kpis["config_overrides"]["trajectory"]["desiredSpeedMps"], 4.0)
+        self.assertEqual(tuned.kpis["config_overrides"]["trajectory"]["cornerBrakeMps2"], 11.0)
+        self.assertEqual(tuned.kpis["config_overrides"]["trajectory"]["wTracking"], .25)
+        self.assertEqual(tuned.kpis["config_overrides"]["trajectory"]["wSkid"], 2.0)
 
     def test_native_trajectory_planning_and_viewer_overlay(self):
         from tools import build

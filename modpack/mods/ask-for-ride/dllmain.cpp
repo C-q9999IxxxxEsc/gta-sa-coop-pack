@@ -107,10 +107,6 @@ __declspec(dllexport) int __cdecl AskForRideGetProbeStateV1(askride::probe::Stat
     return askride::GetProbeState(out);
 }
 
-__declspec(dllexport) int __cdecl AskForRideGetProbePlanV1(askride::probe::Plan* out) {
-    return askride::GetProbePlan(out);
-}
-
 __declspec(dllexport) int __cdecl AskForRideGetPlannerStateV1(askride::probe::PlannerState* out) {
     return askride::GetPlannerProbeState(out);
 }

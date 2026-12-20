@@ -1,7 +1,9 @@
 #include <cmath>
+#include <algorithm>
 #include <cstring>
 
 #include "../../PedRideHelpers.h"
+#include "../../RideRecorder.h"
 #include "../../Scenario.h"
 #include "common/lib/util/Util.h"
 #include "shared/config/Config.h"
@@ -26,25 +28,45 @@ struct AskForRideWaypointAndExit final : Scenario {
     uint64_t phaseMs = 0;
     bool savedGps = false;
     bool oldGps = true;
+    bool recordingStarted = false;
+    uint32_t recordingStartMs = 0;
+    RideRecorder recorder;
 
     pedrob::api::SetProbeInputFn setInput = nullptr;
     pedrob::api::GetProbeStateFn getPedRobState = nullptr;
     askride::probe::GetStateFn getRideState = nullptr;
+    askride::probe::GetPlannerStateFn getPlannerState = nullptr;
 
     pedrob::api::ProbeState prState{};
     askride::probe::State rideState{};
+    askride::probe::PlannerState plannerState{};
 
     bool sawAskOffer = false;
     bool sawGpsAndDirect = false;
+    bool sawPlanner = false;
     bool sawHurry = false;
     bool sawPulledOverStop = false;
     bool sawResumed = false;
     bool sawArrived = false;
     bool sawExitingHold = false;
     float maxSpeedMps = 0.0f;
+    float finalSpeedMps = 0.0f;
+    float finalDriverTargetMps = 0.0f;
+    float finalPlannerTargetMps = 0.0f;
+    float finalSelectedTargetMps = 0.0f;
+    uint32_t finalSelectedProfile = 255;
+    uint32_t finalSelectedPathFamily = 255;
+    float finalGas = 0.0f;
+    float finalBrake = 0.0f;
+    float finalSteerRad = 0.0f;
+    uint32_t finalPrimaryThreat = 0;
     float maxDrivenDist = 0.0f;
     float minDistToDest = 9999.0f;
     uint32_t maxRouteNodes = 0;
+    uint32_t maxPlannerCandidates = 0;
+    uint32_t maxPlannerActors = 0;
+    uint32_t maxPlannerObjects = 0;
+    uint32_t maxPlannerContactRisks = 0;
 
     bool AllowInVehicle() const override { return true; }
 
@@ -71,20 +93,46 @@ struct AskForRideWaypointAndExit final : Scenario {
             rideState.size = sizeof(rideState);
             ok &= (getRideState(&rideState) != 0);
         }
+        if (getPlannerState) {
+            plannerState.size = sizeof(plannerState);
+            ok &= (getPlannerState(&plannerState) != 0);
+            if (plannerState.active) {
+                maxPlannerCandidates = std::max(maxPlannerCandidates, plannerState.candidateCount);
+                maxPlannerActors = std::max(maxPlannerActors, plannerState.actorCount);
+                maxPlannerObjects = std::max(maxPlannerObjects, plannerState.objectCount);
+                maxPlannerContactRisks = std::max(maxPlannerContactRisks, plannerState.contactRiskCount);
+            }
+        }
         if (auto* v = game::GetVehicle(carHandle)) {
             float spd = v->MoveSpeed().Length() * 50.0f;
+            finalSpeedMps = spd;
             if (spd > maxSpeedMps) maxSpeedMps = spd;
             auto p = v->GetPosition();
             float driven = std::hypot(p.x - kCarStart.x, p.y - kCarStart.y);
             if (driven > maxDrivenDist) maxDrivenDist = driven;
             float dGoal = std::hypot(p.x - kWaypoint.x, p.y - kWaypoint.y);
             if (dGoal < minDistToDest) minDistToDest = dGoal;
+            if (!recordingStarted) {
+                recordingStarted = true;
+                recordingStartMs = frame.gameTime;
+            }
+            recorder.Sample(frame.gameTime, frame.gameTime - recordingStartMs, v, rideState, nullptr);
         }
+        finalDriverTargetMps = rideState.targetSpeedMps;
+        finalGas = rideState.gasPedal;
+        finalBrake = rideState.brakePedal;
+        finalSteerRad = rideState.steerAngle;
+        finalPrimaryThreat = rideState.primaryThreat;
+        finalPlannerTargetMps = plannerState.targetSpeedMps;
+        finalSelectedTargetMps = plannerState.selectedTargetSpeedMps;
+        finalSelectedProfile = plannerState.selectedProfile;
+        finalSelectedPathFamily = plannerState.selectedPathFamily;
         if (rideState.routeNodes > maxRouteNodes) maxRouteNodes = rideState.routeNodes;
         return ok;
     }
 
     void Plan() override {
+        recorder.Start(RunId());
         oldGps = Cfg().gps;
         savedGps = true;
         Cfg().gps = true;
@@ -100,7 +148,9 @@ struct AskForRideWaypointAndExit final : Scenario {
                       L"PedRobbery", L"PedRobbery.asi", "PedRobberyGetProbeStateV1");
                   getRideState = pedride::FindModExport<askride::probe::GetStateFn>(
                       L"AskForRide", L"AskForRide.asi", "AskForRideGetProbeStateV1");
-                  if (!setInput || !getPedRobState || !getRideState) return false;
+                  getPlannerState = pedride::FindModExport<askride::probe::GetPlannerStateFn>(
+                      L"AskForRide", L"AskForRide.asi", "AskForRideGetPlannerStateV1");
+                  if (!setInput || !getPedRobState || !getRideState || !getPlannerState) return false;
                   if (!RefreshStates() || !rideState.boundToHost) return false;
 
                   if (!fixture.Stream({445, 21, 596, 280})) return false;
@@ -139,7 +189,7 @@ struct AskForRideWaypointAndExit final : Scenario {
                  return false;
              });
 
-        Wait("board-and-drive", "CJ enters passenger seat and autonomous Pure Pursuit driving starts on GPS route",
+         Wait("board-and-drive", "CJ enters passenger seat and the configured GPS driver starts",
              12000, [this] {
                  PulsePedRob(-1, false, false, false);
                  RefreshStates();
@@ -148,12 +198,15 @@ struct AskForRideWaypointAndExit final : Scenario {
                  }
                  auto* me = game::FindPlayerPed(0);
                  auto* v = game::GetVehicle(carHandle);
-                 bool driving = me && me->InVehicle() && me->Vehicle() == v &&
-                                rideState.phase == 3 /* Driving */ &&
-                                rideState.usingDirectPhysics == 1 && rideState.usingGpsRoute == 1 &&
-                                rideState.routeNodes >= 2;
-                 if (!driving) return false;
-                 sawGpsAndDirect = true;
+                  bool driving = me && me->InVehicle() && me->Vehicle() == v &&
+                                 rideState.phase == 3 /* Driving */ &&
+                                 rideState.usingDirectPhysics == 1 && rideState.usingGpsRoute == 1 &&
+                                 rideState.routeNodes >= 2 &&
+                                 (!plannerState.enabled || (plannerState.active && plannerState.feasible &&
+                                                            plannerState.candidateCount > 0));
+                  if (!driving) return false;
+                  sawGpsAndDirect = true;
+                  sawPlanner = plannerState.active != 0;
                  if (maxDrivenDist < 30.0f) return false;
                  Record("driving on gps route");
                  phaseMs = NowMs();
@@ -231,6 +284,7 @@ struct AskForRideWaypointAndExit final : Scenario {
     void Observe() override { RefreshStates(); }
 
     void Reset() override {
+        recorder.Close();
         if (setInput) setInput(nullptr);
         pedride::ClearMapWaypoint();
         if (savedGps) {
@@ -243,6 +297,8 @@ struct AskForRideWaypointAndExit final : Scenario {
         out << ",\"bound\":" << int(rideState.boundToHost)
             << ",\"phase\":" << int(rideState.phase)
             << ",\"direct_physics\":" << int(sawGpsAndDirect)
+            << ",\"planner_enabled\":" << int(plannerState.enabled)
+            << ",\"planner_active\":" << int(sawPlanner)
             << ",\"saw_offer\":" << int(sawAskOffer)
             << ",\"saw_hurry\":" << int(sawHurry)
             << ",\"saw_pull_over\":" << int(sawPulledOverStop)
@@ -257,7 +313,22 @@ struct AskForRideWaypointAndExit final : Scenario {
             << ",\"min_dest_m\":" << minDistToDest
             << ",\"max_route_nodes\":" << maxRouteNodes
             << ",\"reverse_count\":" << rideState.reverseCount
-            << ",\"reposition_count\":" << rideState.repositionCount;
+            << ",\"reposition_count\":" << rideState.repositionCount
+            << ",\"planner_status\":" << int(plannerState.status)
+            << ",\"planner_candidates\":" << maxPlannerCandidates
+            << ",\"planner_actors\":" << maxPlannerActors
+            << ",\"planner_objects\":" << maxPlannerObjects
+            << ",\"planner_contact_risks\":" << maxPlannerContactRisks
+            << ",\"final_speed_mps\":" << finalSpeedMps
+            << ",\"final_driver_target_mps\":" << finalDriverTargetMps
+            << ",\"final_planner_target_mps\":" << finalPlannerTargetMps
+            << ",\"final_selected_target_mps\":" << finalSelectedTargetMps
+            << ",\"final_selected_profile\":" << finalSelectedProfile
+            << ",\"final_selected_path_family\":" << finalSelectedPathFamily
+            << ",\"final_gas\":" << finalGas
+            << ",\"final_brake\":" << finalBrake
+            << ",\"final_steer_rad\":" << finalSteerRad
+            << ",\"final_primary_threat\":" << finalPrimaryThreat;
     }
 };
 

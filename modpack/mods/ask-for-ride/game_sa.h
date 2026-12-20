@@ -88,6 +88,7 @@ struct CEntity {
     void* vtable;
     CSimpleTransform& Placement() { return Field<CSimpleTransform>(this, 0x04); }
     CMatrix*& Matrix() { return Field<CMatrix*>(this, 0x14); }
+    uint32_t& Flags() { return Field<uint32_t>(this, 0x1C); }
     uint16_t& ModelIndex() { return Field<uint16_t>(this, 0x22); }
     int8_t& AreaCode() { return Field<int8_t>(this, 0x2F); }
     uint8_t Type() const { return Field<uint8_t>(this, 0x36) & 7u; }
@@ -189,6 +190,7 @@ struct CPed : CPhysical {
     int32_t& PedType() { return Field<int32_t>(this, 0x598); }
 
     bool InVehicle() { return ((PedFlags() >> 8) & 1u) != 0; }
+    bool IsPlayer() { return PedType() == PED_TYPE_PLAYER1 || PedType() == PED_TYPE_PLAYER2; }
     bool IsAlive() { return Health() > 0.0f && PedState() != 54 && PedState() != 55; }
 };
 

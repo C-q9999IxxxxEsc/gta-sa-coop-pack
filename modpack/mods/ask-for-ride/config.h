@@ -1,5 +1,6 @@
 #pragma once
 // Configuration for AskForRide.asi (loaded from scripts/AskForRide.ini).
+#include "planner_settings.h"
 #include <string>
 
 namespace askride {
@@ -29,6 +30,10 @@ struct Config {
     float normalMaxLatAccel = 5.4f;
     float hurryMaxLatAccel = 11.5f;
     bool enableEmergencyReposition = true;
+    PlannerSettings planner;
+    bool debugLogging = false;
+    int maxLogMiB = 256;
+    int debugLoggingKey = 0x75;  // F6, zero disables the shortcut
 
     // Win32 VK codes, or kUseHostKey (0) to inherit PedRobbery's configured keys.
     int askRideKey = kUseHostKey;   // HOST -> PedRobbery DefuseKey (default X)

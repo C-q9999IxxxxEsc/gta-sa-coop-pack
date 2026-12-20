@@ -1,6 +1,8 @@
 #pragma once
+#include <iomanip>
 #include <set>
 #include "TrafficRide.h"
+#include "RideRecorder.h"
 
 namespace coop::test {
 
@@ -11,7 +13,10 @@ struct DowntownRide final : TrafficRide {
     static constexpr uint32_t limit = junction ? 35000 : 120000;
     bool entered = false, cleared = false;
     askride::probe::GetPlanFn getPlan = nullptr;
+    askride::probe::GetPlannerStateFn getPlanner = nullptr;
+    askride::probe::PlannerState planner{};
     askride::probe::Plan plan{};
+    RideRecorder recorder;
     uint32_t started = 0, travel = 0, idle = 0, progressAt = 0, sampleAt = 0, lastHit = 0;
     uint32_t reverses = 0, repositions = 0, nextRecord = 250, stoppedAt = 0;
     uint8_t lastRecovery = 0;
@@ -55,15 +60,24 @@ struct DowntownRide final : TrafficRide {
         if (rideState.phase == 3) {
             if (!started) getPlan = pedride::FindModExport<askride::probe::GetPlanFn>(
                 L"AskForRide", L"AskForRide.asi", "AskForRideGetProbePlanV1");
+            if (!started) getPlanner = pedride::FindModExport<askride::probe::GetPlannerStateFn>(
+                L"AskForRide", L"AskForRide.asi", "AskForRideGetPlannerStateV1");
+            planner.size = sizeof(planner);
+            if (getPlanner) getPlanner(&planner);
             plan.size = sizeof(plan);
-            if (getPlan) getPlan(&plan);
+            bool validPlan = getPlan && getPlan(&plan);
             if (!started) started = frame.gameTime;
+            recorder.Sample(frame.gameTime, frame.gameTime - started, game::GetVehicle(carHandle),
+                            rideState, validPlan ? &plan : nullptr);
             reverses = rideState.reverseCount;
             repositions = rideState.repositionCount;
+        } else if (started) {
+            recorder.Sample(frame.gameTime, frame.gameTime - started, game::GetVehicle(carHandle), rideState, nullptr);
         }
     }
 
     void Plan() override {
+        recorder.Start(RunId());
         if (junction) {
             StartRide(true, goal, 1.75f, {1890.f, -1498.f, 3.2f}, 90.f);
             Setup("approach", "GPS follows the westbound ramp", 1500, [this] {
@@ -143,14 +157,22 @@ struct DowntownRide final : TrafficRide {
         });
     }
 
+    void Reset() override {
+        recorder.Close();
+        TrafficRide::Reset();
+    }
+
     void Metrics(std::ostream& out) const override {
         out << ",\"reverse_count\":" << reverses << ",\"reposition_count\":" << repositions
+            << ",\"planner_enabled\":" << int(planner.enabled) << ",\"planner_active\":" << int(planner.active)
+            << ",\"planner_candidates\":" << planner.candidateCount
             << ",\"gps_route_switches\":" << gpsRouteSwitches
             << ",\"travel_ms\":" << travel << ",\"stationary_ms\":" << idle << ",\"health\":" << health
             << ",\"damage_events\":" << hits << ",\"moving_cars\":" << traffic.size()
             << ",\"crossing_cars\":" << crossing.size() << ",\"passed\":" << passed.size()
             << ",\"remaining_m\":" << remaining << ",\"speed_mps\":" << speed
-            << ",\"x\":" << pos.x << ",\"y\":" << pos.y << ",\"z\":" << pos.z
+            // Preserve the float coordinates used by the 12 m junction checks.
+            << std::setprecision(9) << ",\"x\":" << pos.x << ",\"y\":" << pos.y << ",\"z\":" << pos.z
             << ",\"threat\":" << int(rideState.primaryThreat) << ",\"steer\":" << rideState.steerAngle
             << ",\"target_mps\":" << rideState.targetSpeedMps << ",\"route_nodes\":" << rideState.routeNodes
             << ",\"phase\":" << int(rideState.phase) << ",\"hurry\":" << int(rideState.hurry);

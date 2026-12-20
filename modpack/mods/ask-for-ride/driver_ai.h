@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <vector>
 #include "ask_for_ride_probe.h"
+#include "planner_runtime.h"
+#include "ride_incidents.h"
 #include "../../../src/client/shared/api/RoadGeometry.h"
 
 namespace drive {
@@ -110,6 +112,8 @@ struct DriverAiSettings {
     float flippedTimeoutSeconds = 1.3f;
     float stuckMinProgressMeters = 1.8f;
     bool enableEmergencyReposition = true;
+    PlannerSettings planner;
+    RideRecorder* recorder = nullptr;
 };
 
 struct PurePursuitOutput {
@@ -179,6 +183,7 @@ struct DriverAiState {
     uint32_t routeLockedMs = 0;
     uint32_t offRouteSinceMs = 0;
     std::vector<RoadPoint> cachedRoute;
+    PlannerRuntimeState planner;
 };
 
 void PlanTraffic(const VehiclePose& pose, const std::vector<RoadPoint>& lane, size_t hint,
@@ -231,11 +236,21 @@ struct RuntimeStepResult {
     bool repositioned = false;
     bool usingDirectPhysics = false;
     bool usingGpsRoute = false;
+    bool usingExperimentalPlanner = false;
     float steerAngle = 0.0f;
     float gasPedal = 0.0f;
     float brakePedal = 0.0f;
     bool handbrake = false;
     float targetSpeedMps = 0.0f;
+    uint32_t plannerCandidates = 0;
+    uint32_t plannerActors = 0;
+    uint32_t plannerObjects = 0;
+    uint32_t plannerContactRisks = 0;
+    uint8_t plannerStatus = 0;
+    uint8_t plannerSelectedProfile = 255;
+    uint8_t plannerSelectedPathFamily = 255;
+    float plannerSelectedTargetSpeedMps = 0.0f;
+    float plannerLateralErrorM = 0.0f;
 };
 
 RuntimeStepResult TickRuntimeDriver(sa::CVehicle* veh, int vehHandle, sa::CPed* driver, sa::CPed* playerPed,

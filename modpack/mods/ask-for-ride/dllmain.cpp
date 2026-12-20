@@ -111,6 +111,10 @@ __declspec(dllexport) int __cdecl AskForRideGetProbePlanV1(askride::probe::Plan*
     return askride::GetProbePlan(out);
 }
 
+__declspec(dllexport) int __cdecl AskForRideGetPlannerStateV1(askride::probe::PlannerState* out) {
+    return askride::GetPlannerProbeState(out);
+}
+
 __declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() {
     return hotreload::kApiVersion;
 }

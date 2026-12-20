@@ -254,6 +254,7 @@ void CommitRoute(DriverAiState& state, std::vector<RoadPoint>&& route, const Dri
     state.lockedRouteReach = reach;
     state.routeLockedMs = nowMs;
     state.offRouteSinceMs = 0;
+    ResetLivePlanner(state.planner);
 }
 
 void RefreshRouteFromGps(const VehiclePose& pose, const DriveTarget& target, DriverAiState& state,
@@ -1177,6 +1178,13 @@ RuntimeStepResult TickRuntimeDriver(sa::CVehicle* veh, int vehHandle, sa::CPed* 
                                     DriverAiState& state, const drive::Api* driveApi, uint32_t nowMs,
                                     bool forceRouteRefresh) {
     RuntimeStepResult res{};
+    auto* recorder = settings.recorder;
+    if (recorder && (!settings.planner.enabled || !target.valid ||
+        (mode != DriveMode::DrivingNormal && mode != DriveMode::DrivingHurry) ||
+        !driveApi || !driveApi->setControlOverride)) {
+        recorder->Pause();
+        recorder = nullptr;
+    }
     if (!veh || vehHandle < 0) return res;
 
     VehiclePose pose = SampleVehiclePose(veh);
@@ -1185,6 +1193,69 @@ RuntimeStepResult TickRuntimeDriver(sa::CVehicle* veh, int vehHandle, sa::CPed* 
     if (driveApi && driveApi->setControlOverride) {
         if (mode == DriveMode::DrivingNormal || mode == DriveMode::DrivingHurry) {
             RefreshRouteFromGps(pose, target, state, driveApi, nowMs, forceRouteRefresh, res.usingGpsRoute);
+        }
+
+        if (settings.planner.enabled) {
+            if (mode == DriveMode::DrivingNormal || mode == DriveMode::DrivingHurry) {
+                const auto planned = StepLivePlanner(
+                    veh, state.cachedRoute, state.lockedRouteReach, state.routeLockedMs, target.x, target.y,
+                    mode == DriveMode::DrivingHurry, settings.planner, state.planner, nowMs, forceRouteRefresh,
+                    recorder != nullptr);
+                res.usingExperimentalPlanner = true;
+                res.usingGpsRoute = state.cachedRoute.size() >= 2 && state.routeLocked;
+                res.stage = RecoveryStage::Normal;
+                res.targetSpeedMps = planned.targetSpeedMps;
+                res.plannerCandidates = planned.candidateCount;
+                res.plannerActors = planned.actorCount;
+                res.plannerObjects = planned.objectCount;
+                res.plannerContactRisks = planned.contactRiskCount;
+                res.plannerStatus = planned.planStatus;
+                res.plannerSelectedProfile = planned.selectedProfile;
+                res.plannerSelectedPathFamily = planned.selectedPathFamily;
+                res.plannerSelectedTargetSpeedMps = planned.selectedTargetSpeedMps;
+                res.plannerLateralErrorM = planned.lateralErrorM;
+
+                planning::ControlInput control = planned.control;
+                WhiskerReadings whiskers{};
+                if (settings.planner.whiskerGuard || recorder)
+                    whiskers = SampleWorldWhiskers(veh, pose);
+                const auto staticGuard = settings.planner.whiskerGuard
+                    ? EvaluateObstacles(pose, whiskers, {}, settings, mode) : ObstacleAssessment{};
+                if (staticGuard.hardStop) {
+                    control.gas = 0.0;
+                    control.brake = 1.0;
+                    control.handbrake = std::fabs(pose.forwardSpeedMps) < 0.25f;
+                    res.primaryThreat = ObstacleKind::StaticWall;
+                    res.targetSpeedMps = 0.f;
+                } else if (settings.planner.whiskerGuard && staticGuard.speedCapMps + 0.5f < planned.targetSpeedMps) {
+                    // Keep the LOS whiskers as an independent guard for static
+                    // geometry outside the sampled collision primitives.
+                    control.gas = 0.0;
+                    const float excess = std::max(0.f, pose.forwardSpeedMps - staticGuard.speedCapMps);
+                    const double guardBrake = std::clamp(static_cast<double>(excess) / 5.0, 0.0, 0.8);
+                    control.brake = std::max(control.brake, guardBrake);
+                    res.primaryThreat = ObstacleKind::StaticWall;
+                    res.targetSpeedMps = staticGuard.speedCapMps;
+                }
+
+                res.steerAngle = static_cast<float>(control.steerRad);
+                res.gasPedal = static_cast<float>(control.gas);
+                res.brakePedal = static_cast<float>(control.brake);
+                res.handbrake = control.handbrake;
+                drive::ControlOverride ctrl{};
+                ctrl.steerAngle = res.steerAngle;
+                ctrl.gasPedal = res.gasPedal;
+                ctrl.brakePedal = res.brakePedal;
+                ctrl.handbrake = res.handbrake ? 1u : 0u;
+                res.usingDirectPhysics = driveApi->setControlOverride(vehHandle, &ctrl) != 0;
+                if (recorder) {
+                    recorder->Observe(nowMs, std::hypot(pose.vx, pose.vy), settings, state.planner,
+                                      planned, whiskers, staticGuard.hardStop, res);
+                }
+                if (res.usingDirectPhysics) return res;
+            } else {
+                ResetLivePlanner(state.planner);
+            }
         }
 
         WhiskerReadings whiskers{};

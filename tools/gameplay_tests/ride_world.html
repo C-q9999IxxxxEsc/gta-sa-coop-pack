@@ -1,0 +1,1088 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask for Ride · World recording</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:auto; max-width:1100px; padding:16px; background:#101923; color:#dfebf7;
+         font:15px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+  h1 { font-size:19px; margin:0 }
+  header,nav,footer { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:8px 0 }
+  header { justify-content:space-between }
+  canvas { display:block; width:100%; height:min(64vh,760px); background:#172330; border:1px solid #344558 }
+  button,select { color:inherit; background:#253649; border:1px solid #506476; padding:6px 12px; border-radius:5px }
+  button { cursor:pointer }
+  input { accent-color:#72e8c1; flex:1; min-width:90px }
+  #time { min-width:160px }
+  #info,small { color:#b3c5d5 }
+  #road { display:flex; flex-wrap:wrap; gap:4px 20px; font-size:14px; padding:9px 12px;
+          background:#203246; border-left:3px solid #70dae8 }
+  #segment { color:#70dae8; font-weight:600 }
+  #paths[hidden] { display:none }
+  #paths { font-size:14px }
+  #paths input { min-width:0; vertical-align:middle }
+  #stats { color:#cee0ef; display:flex; flex-wrap:wrap; gap:4px 15px; flex-basis:100% }
+  #paths { row-gap:6px }
+  #paths label { white-space:nowrap; cursor:pointer }
+  #recording { max-width:100%; color:#91ebd0 }
+  #jump { flex:none; min-width:0; width:71px; background:#172330; color:inherit; border:1px solid #506476; padding:6px; border-radius:4px }
+  #graphKey { color:#b3c5d5; font-size:13px }
+  #stats { min-height:21px }
+  #inspect { max-width:270px }
+  #paths.physics :is(#inspect,#showLabel,#motionLabel) { display:none }
+  #paths.prediction :is(#inspect,#showLabel,#motionLabel) { display:none }
+  #paths.trajectories :is(#inspect,#showLabel,#motionLabel) { display:none }
+  #paths.sim :is(#inspect,#showLabel,#motionLabel), #paths:not(.sim) .simControl { display:none }
+  button:disabled { opacity:.5; cursor:default }
+  #simEvent { max-width:245px }
+  #road.contact { border-color:#ff7979; background:#442934 }
+  #road.contact #segment { color:#ff9898 }
+  #physicsInfo { flex-basis:100%; color:#b3c5d5 }
+</style>
+<header><h1 id="title">Ask for Ride</h1><select id="recording" aria-label="Recording" hidden></select><output id="metrics"></output></header>
+<header><small id="result"></small><output id="state"></output></header>
+<div id="road"><span id="segment"></span><span id="lanes"></span><span id="offset"></span><span id="preview"></span></div>
+<nav id="paths" hidden>
+  <select id="algorithm" aria-label="Path generator">
+    <option value="local">Local lattice</option>
+    <option value="paths">Steering fan</option><option value="splines">GPS splines</option>
+    <option value="physics">Physics replay</option>
+    <option value="prediction">World prediction</option>
+    <option value="trajectories">Trajectory planning</option>
+    <option value="sim">Closed-loop sim</option>
+  </select>
+  <select id="simMode" class="simControl" aria-label="Simulation mode"></select>
+  <select id="simEvent" class="simControl" aria-label="Simulation events"></select>
+  <button id="simContact" class="simControl">Next contact</button>
+  <button id="simReverse" class="simControl">Next reverse</button>
+  <select id="trajModel" aria-label="Trajectory model" hidden>
+    <option value="axles">T2 · V2 Axles rollout</option>
+    <option value="envelope">T1 · Kinematic envelope</option>
+  </select>
+  <select id="trajInspect" aria-label="Inspect trajectory" hidden></select>
+  <label id="trajShowPredLabel" hidden><input id="trajShowPred" type="checkbox" checked> Traffic pred</label>
+  <label id="trajShowRejLabel" hidden><input id="trajShowRej" type="checkbox" checked> Rejected</label>
+  <button id="trajFallback" hidden>Fallback frame</button>
+  <select id="predModel" aria-label="Prediction model" hidden>
+    <option value="road">P3 · Road-guided</option>
+    <option value="ctra">P2 · Damped CTRA</option>
+    <option value="cv_raw">P1a · CV (raw)</option>
+  </select>
+  <label id="predCompareLabel" hidden><input id="predCompare" type="checkbox"> Compare CV</label>
+  <select id="predHorizon" aria-label="World prediction horizon" hidden>
+    <option value="500">0.5 s</option><option value="1000">1 second</option>
+    <option value="2000">2 seconds</option><option value="3000" selected>3 seconds</option>
+    <option value="4000">4 seconds</option>
+  </select>
+  <label id="predUncLabel" hidden><input id="predUnc" type="checkbox" checked> Uncertainty</label>
+  <label id="predTruthLabel" hidden><input id="predTruth" type="checkbox" checked> Actual future</label>
+  <button id="predWorst" hidden>Worst error</button>
+  <select id="trial" aria-label="Calibration trial" hidden></select>
+  <select id="vehicleModel" aria-label="Vehicle model" hidden>
+    <option value="baseline">V1 · Baseline</option>
+    <option value="axles">V2 · Two axles</option>
+  </select>
+  <label id="compareLabel" hidden><input id="compare" type="checkbox"> Show both</label>
+  <select id="horizon" aria-label="Prediction horizon" hidden>
+    <option value="100">0.1 s</option><option value="500">0.5 s</option>
+    <option value="1000" selected>1 second</option><option value="2000">2 seconds</option>
+    <option value="3000">3 seconds</option>
+  </select>
+  <select id="grade" aria-label="Road slope model" hidden>
+    <option value="held">Hold current slope</option>
+    <option value="route">GPS slope ahead · experimental</option>
+    <option value="surface">GPS + surface speed · experimental</option>
+  </select>
+  <button id="worst" hidden>Worst error</button>
+  <button id="trialWorst" hidden>Worst in trial</button>
+  <label id="showLabel"><input id="show" type="checkbox" checked> Candidates <span id="count"></span></label>
+  <select id="inspect" aria-label="Inspect candidate"><option value="">All paths</option></select>
+  <label><input id="footprints" type="checkbox" checked> Footprints</label>
+  <label id="gpsLabel"><input id="gps" type="checkbox" checked> GPS</label>
+  <label id="motionLabel"><input id="motion" type="checkbox"> Recorded motion</label>
+  <label id="graphLabel"><input id="graph" type="checkbox"> Lattice</label>
+  <output id="stats"></output>
+  <output id="physicsInfo" hidden></output>
+  <div id="graphKey" hidden></div>
+</nav>
+<canvas aria-label="North-up traffic map and possible paths"></canvas>
+<nav>
+  <button id="prev" aria-label="Previous frame">◀</button>
+  <button id="play">Play</button>
+  <button id="next" aria-label="Next frame">▶</button>
+  <input id="frame" aria-label="Frame" type="range" min="0" value="0">
+  <output id="time"></output>
+  <input id="jump" type="number" min="0" step="1" aria-label="Go to frame">
+  <select id="zoom" aria-label="Visible height">
+    <option value="50">50 m</option><option value="90" selected>90 m</option><option value="180">180 m</option>
+  </select>
+</nav>
+<footer>
+  <span id="rideKey" style="color:#72e8c1">Ride</span><span style="color:#ffb773">Traffic</span>
+  <span style="color:#ffa3cb">People</span><span id="objects" style="color:#a7b5c7">Object bounds</span>
+  <span style="color:#7ac4ff">GPS</span><span style="color:#70dae8">Matched segment</span>
+  <span style="color:#e7dc92">Lane anchors</span>
+  <small>North ↑ · 5 m grid · 1 s velocity arrows · ← / → to step</small>
+</footer>
+<div id="info"></div>
+<small>Hover over a vehicle or object for details. Faded traffic is on a different elevation. Object boxes may include empty space.</small>
+<script>
+const archive = /*DATA*/;
+const $ = id => document.getElementById(id);
+const canvas = document.querySelector("canvas"), c = canvas.getContext("2d");
+const slider=$("frame"), recording=$("recording"), initial=new URLSearchParams(location.hash.slice(1));
+let data,frames,loading=0;
+const positions=new Map();
+const decisions=["Cruise","Approach","Yield","Commit","Clear","Queue","Recovery"];
+let hits = [], playing = false, started;
+const inspect=$("inspect"), colors=["#ce9aff","#5ceaff","#ff8c90","#a5e874"];
+let requested="", pathHits=[];
+const algorithm=$("algorithm");
+if(initial.get("view")==="physics") algorithm.value="physics";
+if(initial.get("view")==="prediction") algorithm.value="prediction";
+if(initial.get("view")==="trajectories") algorithm.value="trajectories";
+if(initial.get("view")==="sim") algorithm.value="sim";
+const simMode=$("simMode"), simEvent=$("simEvent");
+function timeIndex(list,ms){
+  let lo=0, hi=list.length-1;
+  while(lo<hi){
+    const mid=(lo+hi)>>1;
+    if(list[mid].ms<ms) lo=mid+1; else hi=mid;
+  }
+  return lo && ms-list[lo-1].ms<list[lo].ms-ms ? lo-1 : lo;
+}
+function useTimeline(frame){
+  stop();
+  const ms=frames[+slider.value]?.ms ?? 0;
+  const sim=algorithm.value==="sim" && data.sim?.modes[simMode.value];
+  frames=sim ? sim.frames : data.frames;
+  slider.max=$("jump").max=frames.length-1;
+  slider.value=frame ?? timeIndex(frames,ms);
+  $("result").textContent=(sim?"Recording: ":"")+data.verdict+" · "+data.reason;
+  $("rideKey").textContent=sim?"Simulated car":"Ride";
+  $("road").classList.remove("contact");
+  if(sim){
+    const contacts=[], reverse=[];
+    simEvent.replaceChildren(new Option("Jump to event…",""));
+    function event(i,label){simEvent.add(new Option(`${(frames[i].ms/1000).toFixed(2)} s · ${label}`,i))}
+    frames.forEach((f,i)=>{
+      const prev=frames[i-1];
+      if(f.flags && !prev?.flags){contacts.push(i);event(i,"Contact: "+contactLabel(f.flags))}
+      if(f.profile===7 && prev?.profile!==7){reverse.push(i);event(i,"Reverse")}
+      if(f.status===1 && prev?.status!==1) event(i,"Fallback");
+      if(f.source==null && prev?.source!=null) event(i,"Traffic recording ended");
+      if(f.status===2 && prev?.status!==2 && sim.kpis.arrived) event(i,"Goal radius");
+    });
+    for(const [id,indices] of [["simContact",contacts],["simReverse",reverse]]){
+      $(id).disabled=!indices.length;
+      $(id).onclick=()=>{slider.value=indices.find(i=>i>+slider.value) ?? indices[0];step(0)};
+    }
+    event(frames.length-1,sim.kpis.arrived || data.triggerFrame!=null?"End":"Timeout");
+  }
+  draw();
+}
+simMode.onchange=()=>useTimeline();
+simEvent.onchange=()=>{if(simEvent.value!==""){slider.value=simEvent.value;step(0);simEvent.value=""}};
+function contactLabel(bits){
+  return ["static","front/side","rear"].filter((_,i)=>bits&(1<<i)).join(" + ");
+}
+const horizon=$("horizon"), trial=$("trial");
+const predModel=$("predModel"), predHorizon=$("predHorizon");
+const trajModel=$("trajModel"), trajInspect=$("trajInspect");
+let selectedActor="", selectedTraj=-1;
+if(["axles","envelope"].includes(initial.get("tmodel"))) trajModel.value=initial.get("tmodel");
+trajModel.onchange=$("trajShowPred").onchange=$("trajShowRej").onchange=()=>{selectedTraj=-1;draw()};
+trajInspect.onchange=()=>{selectedTraj=trajInspect.value===""?-1:+trajInspect.value;draw()};
+$("trajFallback").onclick=()=>{
+  const fr=data.trajectories?.stats?.[trajModel.value]?.fallback_frame;
+  if(fr!=null && fr>=0){selectedTraj=-1;slider.value=fr;step(0)}
+};
+if(["road","ctra","cv_raw"].includes(initial.get("pmodel"))) predModel.value=initial.get("pmodel");
+if(algorithm.value==="prediction" && [...predHorizon.options].some(o=>o.value===initial.get("ms"))) predHorizon.value=initial.get("ms");
+$("predCompare").checked=initial.get("compare")==="1";
+predModel.onchange=$("predCompare").onchange=predHorizon.onchange=$("predUnc").onchange=$("predTruth").onchange=draw;
+$("predWorst").onclick=()=>{
+  const msKey=data.prediction?.vehicles?.[predModel.value]?.[predHorizon.value]?predHorizon.value:"3000";
+  const info=data.prediction?.vehicles?.[predModel.value]?.[msKey];
+  if(!info || info.worst_err<0) return;
+  selectedActor="0:"+info.worst_handle;
+  slider.value=info.worst_frame;step(0);
+};
+const grade=$("grade");
+const vehicleModel=$("vehicleModel");
+if(initial.get("model")==="axles") vehicleModel.value="axles";
+$("compare").checked=initial.get("compare")==="1";
+vehicleModel.onchange=$("compare").onchange=draw;
+if(["route","surface"].includes(initial.get("grade"))) grade.value=initial.get("grade");
+grade.onchange=draw;
+function predictionKey(axles=vehicleModel.value==="axles"){
+  const key=grade.value+"Physics";
+  return (data[key]?key:"physics")+(axles?"Axles":"");
+}
+function physicsReport(){return data[predictionKey()]}
+if([...horizon.options].some(option=>option.value===initial.get("ms"))) horizon.value=initial.get("ms");
+horizon.onchange=draw;
+trial.onchange=()=>{slider.value=trial.value;step(0)};
+$("worst").onclick=()=>{slider.value=physicsReport().moving[horizon.value].worst_frame;step(0)};
+$("trialWorst").onclick=()=>{
+  const name=frames[+slider.value].trial;
+  slider.value=physicsReport().trials[name][horizon.value].worst_frame;
+  step(0);
+};
+async function openRun(index,frame){
+  stop();
+  const token=++loading;
+  if(data) positions.set(data.run,frames[+slider.value].ms);
+  let next=archive;
+  if(archive.runs){
+    const run=archive.runs[index];
+    $("title").textContent="Loading…";
+    const raw=atob(run.packed), bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
+    const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    next=await new Response(stream).json();
+    if(token!==loading) return;
+  }
+  stop();data=next;frames=data.frames;requested="";selectedActor="";selectedTraj=-1;
+  slider.max=$("jump").max=frames.length-1;
+  slider.value=timeIndex(frames,positions.get(data.run) ?? 0);
+  $("title").textContent=archive.runs?"Ask for Ride":data.scenario.split("/").pop()+" · "+data.run.slice(0,8);
+  $("result").textContent=data.verdict+" · "+data.reason;
+  $("objects").textContent=frames[0].graph?"Collision proxies":"Object bounds";
+  if(!data.generator){draw();return}
+  $("paths").hidden=false;
+  $("paths").title=data.generator+" · "+JSON.stringify(data.overrides);
+  if($("zoom").options.length===3){
+    $("zoom").add(new Option("Fit paths","fit"));$("zoom").value="fit";
+  }
+  inspect.onchange=()=>{requested=inspect.value;draw()};
+  const calibration=!!frames[0].trial;
+  trajModel.querySelector('option[value="live"]')?.remove();
+  if(data.triggerFrame!=null){
+    trajModel.add(new Option("Recorded live decision","live"));
+    trajModel.value="live";
+    if(!initial.has("view")) algorithm.value="trajectories";
+    if(algorithm.value==="trajectories") frame??=data.focusFrame;
+  }
+  for(const option of algorithm.options)
+    option.disabled=["physics","prediction","trajectories","sim"].includes(option.value)?
+      !data[option.value]:!frames[0][option.value];
+  const mode=simMode.value || initial.get("mode");
+  simMode.length=0;
+  for(const [key,m] of Object.entries(data.sim?.modes ?? {}))
+    simMode.add(new Option(m.label,key,false,key===mode));
+  if(calibration) algorithm.value="physics";
+  else if(!frames[0].splines){algorithm.value="paths";algorithm.selectedOptions[0].text=data.generator}
+  else if(algorithm.selectedOptions[0].disabled) algorithm.value="local";
+  algorithm.disabled=calibration || !frames[0].splines;
+  $("gpsLabel").hidden=calibration;
+  trial.hidden=$("trialWorst").hidden=!calibration;trial.length=0;
+  if(calibration) frames.forEach((f,i)=>{
+    if(f.trial!==frames[i-1]?.trial) trial.add(new Option(f.trial,i));
+    f.trialStart=trial.options[trial.length-1].value;
+  });
+  algorithm.onchange=()=>{requested="";useTimeline()};
+  for(const id of ["show","footprints","gps","motion","graph"]) $(id).onchange=draw;
+  useTimeline(frame);
+}
+function style(p){
+  if(!p.family) return {color:colors[p.lane%colors.length],group:`Lane ${p.lane+1}`,
+    label:`Lane ${p.lane+1} · ${p.offset>0?"+":""}${+p.offset.toFixed(2)} m · join ${+p.transition.toFixed(1)} m`};
+  const left=p.maneuver>0, side=left?"left":"right", n=Math.abs(p.maneuver)-1;
+  if(p.family==="follow") return p.occupied ?
+    {color:"#ff92ae",group:"Follow · occupied",label:"Follow · needs timing",dashed:true} :
+    {color:"#92c8ff",group:"Follow",label:"Follow lane"};
+  if(p.family==="stop") return {color:"#ffe589",group:"Stop point",label:`Stop at ${p.length.toFixed(1)} m`,stop:true};
+  if(p.family==="bypass") return {color:left?"#cf9bff":"#5ceaff",group:left?"Left options":"Right options",
+    label:`${left?"Left":"Right"} ${n+1} · ${Math.abs(p.offset).toFixed(1)} m offset`};
+  if(p.family==="turn") return {color:left?"#ce9aff":"#5ceaff",group:left?"Left turns":"Right turns",
+    label:`Turn ${side} · ${["gentle","moderate","strong","sharp"][n]}`};
+  if(p.family==="shift") return {color:"#b9ec70",group:"S-shift",label:`Shift ${side} · ${n?"wide":"small"}`};
+  if(p.family==="avoid") return {color:"#ffb858",group:"Out and back",label:`Move ${side} and return`};
+  return {color:"#f5f8ff",group:"Straighten",label:"Unwind steering"};
+}
+function comparison(f){
+  if(f.trial) trial.value=f.trialStart;
+  const ms=+horizon.value, summary=physicsReport().moving[ms], stats=$("stats");
+  const model=predictionKey();
+  const axles=vehicleModel.value==="axles", otherModel=predictionKey(!axles);
+  const name=axles?"V2":"V1", otherName=axles?"V1":"V2";
+  $("footprints").disabled=false;
+  $("worst").disabled=!summary;
+  const source=data.physics.every_tick?"Every game tick":"Sparse controls · missing ticks approximated";
+  $("physicsInfo").textContent=source+" · Replays future recorded controls · "+name+(summary?
+    ` · Moving starts (n=${summary.count}): median ${summary.position_m.median.toFixed(3)} m · p95 ${summary.position_m.p95.toFixed(3)} m`:"");
+  if(f.trial){
+    const trialStats=physicsReport().trials[f.trial][ms];
+    $("trialWorst").disabled=!trialStats;
+    if(trialStats) $("physicsInfo").textContent+=` · Trial, all starts (n=${trialStats.count}): p95 ${trialStats.position_m.p95.toFixed(3)} m`;
+  }
+  const otherStats=(f.trial?data[otherModel].trials[f.trial]:data[otherModel].moving)[ms];
+  if(otherStats) $("physicsInfo").textContent+=` · ${otherName} ${f.trial?"trial":"moving"} p95 ${otherStats.position_m.p95.toFixed(3)} m`;
+  stats.replaceChildren();
+  const count=ms/100;
+  if(f.physics.length<2*count){
+    stats.textContent="Insufficient remaining recording before end or reset";return [];
+  }
+  function prediction(key,j){return key==="physics"?f.physics[2*j]:f[key][j]}
+  function trace(keyName,label,color){
+    const dashed=!keyName;
+    const key=document.createElement("span");key.style.color=color;
+    key.textContent=(dashed?"┄ ":"━ ")+label;stats.append(key);
+    const points=[[0,0,f.ego[5]]];
+    for(let j=0;j<count;j++) points.push(dashed?f.physics[2*j+1]:prediction(keyName,j));
+    return {points,color,label,dashed,selected:true,comparison:true};
+  }
+  const paths=[];
+  if($("compare").checked) paths.push(trace(otherModel,otherName,"#ffbd67"));
+  paths.push(trace(model,name,"#ff99dc"),trace(null,"Recorded","#72e8c1"));
+  const [a,b]=paths.slice(-2).map(p=>p.points.at(-1)), angle=a[2]-b[2];
+  const degrees=Math.abs(Math.atan2(Math.sin(angle),Math.cos(angle)))*180/Math.PI;
+  stats.append(`${name} error at +${ms/1000} s: ${Math.hypot(a[0]-b[0],a[1]-b[1]).toFixed(3)} m · ${degrees.toFixed(2)}° · ${Math.abs(a[3]-b[3]).toFixed(2)} m/s`);
+  stats.append(` · Speed: ${a[3].toFixed(2)} vs ${b[3].toFixed(2)} m/s`);
+  const suffix=axles?"Axles":"";
+  for(const [key,label] of [[otherModel,otherName],["physics"+suffix,"Held"],["routePhysics"+suffix,"GPS"],["surfacePhysics"+suffix,"GPS + surface"]]){
+    if(key===model || !f[key]) continue;
+    const other=prediction(key,count-1);
+    stats.append(` · ${label}: ${Math.hypot(other[0]-b[0],other[1]-b[1]).toFixed(3)} m`);
+  }
+  if(data.routePhysics){
+    const dx=a[0]-b[0], dy=a[1]-b[1], cos=Math.cos(b[2]), sin=Math.sin(b[2]);
+    // The full trace above guarantees a bracketing sample in the same segment.
+    let end=+slider.value+1;
+    while(frames[end].ms<f.ms+ms) end++;
+    const next=frames[end], prev=frames[end-1];
+    const fraction=(f.ms+ms-prev.ms)/(next.ms-prev.ms);
+    const dz=prev.ego[4]+fraction*(next.ego[4]-prev.ego[4])-f.ego[4];
+    const details=document.createElement("span");
+    details.style.flexBasis="100%";
+    details.textContent=`Error relative to recorded car: ${(dy*cos-dx*sin).toFixed(2)} m forward · ${(dx*cos+dy*sin).toFixed(2)} m right · Recorded elevation change: ${dz.toFixed(2)} m`;
+    if(next.health<f.health){
+      const loss=document.createElement("strong");
+      loss.style.color="#ffb773";
+      loss.textContent=` · Health loss: ${(f.health-next.health).toFixed(1)}`;
+      details.append(loss);
+    }
+    stats.append(details);
+  }
+  return paths;
+}
+function simPaths(f){
+  const sim=data.sim, k=sim.modes[simMode.value].kpis;
+  $("footprints").disabled=false;
+  const gap=v=>v>=999?"—":`${v.toFixed(2)} m`;
+  const result=k.arrived?`Arrival ${k.arrival_sec.toFixed(2)} s`:k.trigger_frame!=null?
+    `Local replay · ${k.goal_progress_m} m closer (recorded ${k.observed_goal_progress_m} m) · ${k.stopped_sec} s stopped`:
+    `Timeout · ${k.final_dist_goal_m.toFixed(1)} m left`;
+  const deadline=k.deadline_sec?` / ${k.deadline_sec} s`:"";
+  $("stats").textContent=`${result}${deadline} · ${k.collision_events} contact${k.collision_events===1?"":"s"} · `+
+    `${k.avg_speed_mps.toFixed(1)} avg / ${k.max_speed_mps.toFixed(1)} max m/s · ${k.reverse_steps} reverse ticks · ${k.fallback_pct}% fallback · `+
+    `${k.deferred_spawns} delayed spawns · `+
+    (k.outside_vehicle_radius_sec==null?"":`${k.outside_vehicle_radius_sec.toFixed(2)} s outside vehicle range · `)+
+    `${k.unrecorded_sec.toFixed(2)} s beyond recording`;
+  $("physicsInfo").textContent=`Solid gap ${gap(f.fixed)} · Traffic gap ${gap(f.dynamic)} · `+
+    `Tracking error ${f.tracking.toFixed(2)} m · Plan p95 ${(k.plan_p95_us/1000).toFixed(1)} ms`;
+  const paths=[];
+  if(f.plan.length) paths.push({points:f.plan,color:"#ff99dc",selected:true,comparison:true});
+  const past=frames.slice(Math.max(0,+slider.value-75),+slider.value+1);
+  const trace=(list,color,dashed)=>({
+    points:list.map(({ego})=>[ego[2]-f.ego[2],ego[3]-f.ego[3],ego[5]]),
+    color,dashed,comparison:true,selected:true,trail:true
+  });
+  paths.push(trace(past,"#72e8c1",false));
+  if(f.source!=null){
+    const start=timeIndex(data.frames,Math.max(0,f.ms-3000));
+    paths.push(trace(data.frames.slice(start,f.source+1),"#92b9ff",true));
+  }
+  return paths;
+}
+function simDetails(f){
+  const sim=data.sim, rec=data.frames[f.source];
+  const dist=rec?Math.hypot(rec.ego[2]-f.ego[2],rec.ego[3]-f.ego[3]):null;
+  const issues=["empty","static","dynamic","tracking","stopping distance"].filter((_,i)=>f.violations&(1<<i));
+  $("metrics").textContent=`Sim ${f.v.toFixed(2)} m/s · steer ${f.steer.toFixed(2)} rad · gas ${f.gas.toFixed(2)} · brake ${f.brake.toFixed(2)}${f.hand?" · handbrake":""}`;
+  const missing=["vehicle","pedestrian"].filter((_,i)=>dist>sim.coverage[i]);
+  $("state").textContent=rec?`Recorded ${Math.hypot(...rec.ego.slice(6)).toFixed(1)} m/s · ${dist.toFixed(1)} m apart`+
+    (missing.length?` · Outside ${missing.join(" & ")} range`:""):"Recording ended · no traffic replay";
+  $("road").classList.toggle("contact",!!f.flags);
+  $("segment").textContent=f.flags?"Contact: "+contactLabel(f.flags):f.status===2?
+    (sim.modes[simMode.value].kpis.arrived?"Goal braking":"No candidates"):sim.statuses[f.status];
+  $("lanes").textContent=f.status===2?"":`${sim.families[f.family]} · ${sim.profiles[f.profile]}${issues.length?" · "+issues.join(", "):""}`;
+  $("offset").textContent=`Link ${f.segment+1}/${sim.route.length-1} · ${Math.hypot(f.ego[2]-sim.target[0],f.ego[3]-sim.target[1]).toFixed(1)} m to pin`;
+  $("preview").textContent=`${f.vehicles.length} vehicles · ${f.peds.length} people`;
+  $("info").textContent="Pink: active plan · Green: simulated motion · Dashed blue: recorded motion · Hover for details";
+}
+function candidates(f){
+  if(!data.generator) return [];
+  const physics=algorithm.value==="physics";
+  const prediction=algorithm.value==="prediction";
+  const trajectories=algorithm.value==="trajectories";
+  const sim=algorithm.value==="sim";
+  $("paths").classList.toggle("sim",sim);
+  $("paths").classList.toggle("physics",physics);
+  $("paths").classList.toggle("prediction",prediction);
+  $("paths").classList.toggle("trajectories",trajectories);
+  horizon.hidden=$("worst").hidden=!physics;
+  $("physicsInfo").hidden=!physics && !prediction && !trajectories && !sim;
+  vehicleModel.hidden=$("compareLabel").hidden=!physics;
+  grade.hidden=!physics || !data.routePhysics;
+  predModel.hidden=$("predCompareLabel").hidden=predHorizon.hidden=$("predUncLabel").hidden=
+    $("predTruthLabel").hidden=$("predWorst").hidden=!prediction;
+  trajModel.hidden=trajInspect.hidden=$("trajShowPredLabel").hidden=$("trajShowRejLabel").hidden=
+    $("trajFallback").hidden=!trajectories;
+  const local=algorithm.value==="local";
+  $("graphLabel").hidden=!local;
+  $("graphKey").hidden=!local || !$("graph").checked;
+  if(physics) return comparison(f);
+  if(sim) return simPaths(f);
+  if(prediction || trajectories){$("footprints").disabled=false;return [];}
+  if(!$("graphKey").hidden){
+    const counts=[0,0,0,0];
+    for(const [,,status] of f.graph.edges) counts[status]++;
+    $("graphKey").textContent=`${f.graph.nodes.length} samples · Connections: ${counts[0]} open (green), ${counts[1]} traffic (pink), ${counts[2]} solid (red), ${counts[3]} steering limit (grey) · Lines link sample centers`;
+  }
+  const visible=$("show").checked, paths=f[algorithm.value], styles=paths.map(style);
+  $("count").textContent=`(${paths.length})`;
+  const options=styles.map(s=>s.label);
+  if(inspect.options.length!==paths.length+1 || paths.some((p,i)=>
+      inspect.options[i+1].value!==p.id || inspect.options[i+1].text!==options[i])){
+    inspect.length=1;
+    paths.forEach((p,i)=>inspect.add(new Option(options[i],p.id)));
+  }
+  const selected=paths.find(p=>p.id===requested);
+  inspect.value=selected?.id ?? "";
+  inspect.disabled=!visible || !paths.length;
+  $("footprints").disabled=!visible || !selected;
+  const stats=$("stats");
+  stats.replaceChildren();
+  if(!visible) return [];
+  if(!paths.length){
+    stats.textContent=local?(f.graph.nodes.length?"No complete forward path or stop point · inspect lattice":"No usable road preview or vehicle geometry"):
+      algorithm.value==="splines"?"No forward preview":"No steering candidates";return []
+  }
+  if(!local && paths[0].family) stats.append(f.reverse?"Reverse":"Forward");
+  if(selected){
+    const r=selected.peak ? (1/selected.peak).toFixed(2)+" m" : "∞";
+    stats.append(`Length ${selected.length.toFixed(1)} m · peak |κ| ${selected.peak.toFixed(3)} /m · min radius ${r}`);
+    if(local){
+      const gap=n=>n<0?">4 m":n.toFixed(2)+" m";
+      stats.append(` · Solid gap ${gap(selected.fixedGap)} · traffic ${selected.occupied?"occupied":gap(selected.trafficGap)}`);
+      if(selected.family==="stop") stats.append(" · Braking unchecked");
+    }
+  } else {
+    for(const [group,color] of new Map(styles.map(s=>[s.group,s.color]))){
+      const item=document.createElement("span");
+      item.style.color=color;item.textContent=`● ${group}`;
+      stats.append(item);
+    }
+    stats.append(local?"Geometry only · timing unchecked":"Unscored · click a curve to inspect");
+  }
+  if($("motion").checked) stats.append(" · ┄ Recorded next 3.5 s");
+  return paths.map((p,index)=>{
+    const raw=atob(p.xyh), points=[];
+    const i16=i=>(raw.charCodeAt(i) | raw.charCodeAt(i+1)<<8)<<16>>16;
+    for(let i=0;i<raw.length;i+=6) points.push([i16(i)/50,i16(i+2)/50,i16(i+4)/10000]);
+    return {points,...styles[index],id:p.id,selected:p===selected};
+  }).sort((a,b)=>a.selected-b.selected);
+}
+function drawPaths(paths,s,cx,cy,box){
+  c.save();c.translate(cx,cy);c.lineJoin="round";
+  const inspecting=paths.some(p=>p.selected);
+  for(const p of paths){
+    c.globalAlpha=p.selected ? 1 : inspecting ? .18 : .92;
+    c.beginPath();
+    for(const [x,y] of p.points){
+      c.lineTo(x*s,-y*s);
+      if(!p.comparison) pathHits.push({px:cx+x*s,py:cy-y*s,id:p.id,label:p.label});
+    }
+    if(!p.comparison || !p.dashed){c.strokeStyle="#0d1928";c.lineWidth=p.selected?6:3.8;c.stroke()}
+    c.strokeStyle=c.fillStyle=p.color;c.lineWidth=p.selected?3.5:2;
+    if(p.comparison && p.dashed) c.lineWidth=2.5;
+    if(p.dashed)c.setLineDash([6,5]);
+    c.stroke();
+    c.setLineDash([]);
+    const [x,y]=p.points.at(-1);
+    c.beginPath();c.arc(x*s,-y*s,p.selected?5:3,0,Math.PI*2);c.fill();
+    if(p.stop){
+      c.save();c.translate(x*s,-y*s);c.rotate(-p.points.at(-1)[2]);c.lineWidth=4;
+      c.beginPath();c.moveTo(-1.4*s,0);c.lineTo(1.4*s,0);c.stroke();c.restore();
+    }
+    if(p.selected && !p.trail && box && $("footprints").checked){
+      const [[left,back],[right,front]]=box;
+      c.globalAlpha=.7;c.lineWidth=1;
+      let distance=0;
+      for(let i=1;i<p.points.length;i++){
+        const [u,v,a]=p.points[i], prev=p.points[i-1];
+        distance+=Math.hypot(u-prev[0],v-prev[1]);
+        // Compare both cars at the same half-second instants, even as speeds diverge.
+        if((p.comparison ? i%5!==0 : distance<6) && i!==p.points.length-1) continue;
+        distance=0;c.save();c.translate(u*s,-v*s);c.rotate(-a);
+        c.strokeRect(left*s,-front*s,(right-left)*s,(front-back)*s);
+        c.restore();
+      }
+    }
+  }
+  c.restore();
+}
+function drawGraph(graph,s,cx,cy){
+  c.save();c.translate(cx,cy);
+  c.strokeStyle="#a5b8ca";c.fillStyle="#445467";c.lineWidth=1;
+  for(const [x,y,a,b,h] of graph.solids){
+    c.save();c.translate(x*s,-y*s);c.rotate(-h);
+    c.fillRect(-a*s,-b*s,2*a*s,2*b*s);c.strokeRect(-a*s,-b*s,2*a*s,2*b*s);c.restore();
+  }
+  if($("graph").checked && algorithm.value==="local"){
+    const color=["#67f2bf","#ff92ae","#ff6f54","#889bb0"];
+    c.setLineDash([3,4]);
+    for(const [i,j,status] of graph.edges){
+      const [x,y]=graph.nodes[i],[u,v]=graph.nodes[j];
+      c.strokeStyle=color[status];c.globalAlpha=status===3 ? .45 : .85;
+      c.beginPath();c.moveTo(x*s,-y*s);c.lineTo(u*s,-v*s);c.stroke();
+    }
+    c.setLineDash([]);c.globalAlpha=1;
+    for(const [x,y,status] of graph.nodes){
+      c.fillStyle=color[status];c.beginPath();c.arc(x*s,-y*s,4,0,Math.PI*2);c.fill();
+    }
+  }
+  c.restore();
+}
+function arrow(x,y,vx,vy,color) {
+  const len = Math.hypot(vx,vy);
+  if(len < .5) return;
+  c.save(); c.translate(x,y); c.rotate(Math.atan2(vy,vx)); c.strokeStyle=color;
+  c.beginPath(); c.moveTo(0,0); c.lineTo(len,0); c.lineTo(len-4,-3);
+  c.moveTo(len,0); c.lineTo(len-4,3); c.stroke(); c.restore();
+}
+function draw() {
+  if(!frames) return;
+  const sim=algorithm.value==="sim" && data.sim;
+  const f=frames[+slider.value], [,,x,y,z,,vx,vy]=f.ego;
+  const w=canvas.clientWidth,h=canvas.clientHeight, dpr=devicePixelRatio, paths=candidates(f);
+  let s=h/+$("zoom").value, cx=w/2, cy=h/2;
+  if($("zoom").value==="fit"){
+    let l=-8,r=8,b=-8,t=8;
+    for(const p of paths) for(const [u,v] of p.points){
+      l=Math.min(l,u);r=Math.max(r,u);b=Math.min(b,v);t=Math.max(t,v);
+    }
+    if(f.graph && algorithm.value==="local") for(const [u,v] of f.graph.nodes){
+      l=Math.min(l,u);r=Math.max(r,u);b=Math.min(b,v);t=Math.max(t,v);
+    }
+    s=paths.length || (f.graph?.nodes.length && algorithm.value==="local") ? Math.min(w/(r-l+14),h/(t-b+14)):h/65;
+    cx-=(r+l)*s/2;cy+=(t+b)*s/2;
+  }
+  canvas.width=w*dpr; canvas.height=h*dpr; c.scale(dpr,dpr);
+  const X=a=>cx+(a-x)*s, Y=b=>cy-(b-y)*s;
+  hits=[];pathHits=[];
+  c.strokeStyle="#263748"; c.beginPath();
+  for(let i=X(5*Math.floor((x-cx/s)/5));i<w;i+=5*s){c.moveTo(i,0);c.lineTo(i,h)}
+  for(let i=Y(5*Math.ceil((y+cy/s)/5));i<h;i+=5*s){c.moveTo(0,i);c.lineTo(w,i)}
+  c.stroke();
+  const route=sim?sim.route.slice(Math.max(0,f.segment-3),f.segment+21):f.route, drawn=new Set();
+  for(const id of route) {
+    const node=data.roads[id], [a,b]=node.position;
+    for(const exit of node.exits) {
+      if(drawn.has(exit.link_id)) continue;
+      drawn.add(exit.link_id);
+      c.strokeStyle="#465d70"; c.lineWidth=2; c.beginPath(); c.moveTo(X(a),Y(b));
+      c.lineTo(X(exit.end[0]),Y(exit.end[1])); c.stroke();
+      if(!exit.lanes) continue;
+      for(const lane of exit.lanes) {
+        const [u,v]=lane.anchor_xy, [dx,dy]=exit.direction_xy, l=lane.direction*s;
+        c.lineWidth=1.2; arrow(X(u)-dx*l,Y(v)+dy*l,2*dx*l,-2*dy*l,"#e7dc92");
+      }
+    }
+  }
+  if($("gps").checked){
+    c.beginPath(); c.lineWidth=2; c.strokeStyle="#7ac4ff";
+    for(const id of route) { const [a,b]=data.roads[id].position; c.lineTo(X(a),Y(b)) }
+    c.stroke();
+    if(sim){
+      const [a,b]=data.roads[sim.route[f.segment]].position;
+      const [u,v]=data.roads[sim.route[f.segment+1]].position;
+      c.beginPath();c.strokeStyle="#70dae8";c.lineWidth=4;
+      c.moveTo(X(a),Y(b));c.lineTo(X(u),Y(v));c.stroke();
+      c.save();c.beginPath();c.setLineDash([6,5]);c.lineWidth=1.5;
+      c.arc(X(sim.target[0]),Y(sim.target[1]),(sim.modes[simMode.value].kpis.arrival_radius_m ?? 15)*s,0,Math.PI*2);
+      c.stroke();c.restore();
+    }
+  }
+  if(f.match && $("gps").checked) {
+    const [a,b]=data.roads[route[0]].position, [u,v]=data.roads[route[1]].position;
+    c.beginPath(); c.strokeStyle="#70dae8"; c.lineWidth=4;
+    c.moveTo(X(a),Y(b)); c.lineTo(X(u),Y(v)); c.stroke();
+  }
+  function entity([model,id,a,b,e,heading,u,v],kind,color) {
+    const profile=data.models[model], box=profile.bounds;
+    const px=X(a),py=Y(b);
+    c.save(); c.lineWidth=1.3;
+    if(kind!=="object" && Math.abs(e-z)>3.5) c.globalAlpha=.3;
+    c.fillStyle=c.strokeStyle=color;
+    c.save(); c.translate(px,py); c.rotate(-heading);
+    if(kind==="person" || !box) {
+      c.beginPath(); c.arc(0,0,Math.max(3,.38*s),0,Math.PI*2); c.fill();
+    } else {
+      const [[left,back],[right,front]]=box;
+      const rect=[left*s,-front*s,(right-left)*s,(front-back)*s];
+      if(kind==="object") {
+        c.globalAlpha=right-left>15 || front-back>15 ? .17 : .6;
+        c.strokeRect(...rect);
+      } else {
+        c.fillRect(...rect); c.fillStyle="#162638";
+        c.fillRect(left*s+1,-front*s+rect[3]*.2,rect[2]-2,rect[3]*.14);
+      }
+    }
+    c.restore();
+    if((kind!=="ride" || (algorithm.value!=="physics" && (!f.paths || $("motion").checked))) &&
+       algorithm.value!=="prediction" && Math.hypot(u,v)>.4) arrow(px,py,u*s,-v*s,color);
+    c.restore();
+    const actorKey=(kind==="vehicle"?"0:":kind==="person"?"1:":"")+id;
+    hits.push({px,py,actorKey:id==null?null:actorKey,label:`${profile.name || kind} · model ${model}${id==null?"":" · ID "+id} · ${Math.hypot(u,v).toFixed(1)} m/s · XYZ ${[a,b,e].map(n=>n.toFixed(2)).join(", ")}`});
+  }
+  function decodePred(b64,knotCount){
+    if(!b64) return [];
+    const raw=atob(b64), buf=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++) buf[i]=raw.charCodeAt(i);
+    const dv=new DataView(buf.buffer), out=[];
+    for(let off=0;off<buf.length;){
+      const kb=dv.getUint8(off), stat=!!(kb&128), kind=kb&127;
+      const handle=dv.getInt32(off+1,true), flags=dv.getUint8(off+5);
+      off+=6;
+      const pts=[];
+      for(let k=0;k<knotCount;k++){
+        if(stat){
+          pts.push([0,0,null,dv.getUint8(off)/10,dv.getUint8(off+1)/10]);
+          off+=2;
+        } else {
+          pts.push([dv.getInt16(off,true)/20,dv.getInt16(off+2,true)/20,dv.getInt16(off+4,true)/1000,
+                    dv.getUint8(off+6)/10,dv.getUint8(off+7)/10]);
+          off+=8;
+        }
+      }
+      out.push([kind,handle,flags,pts]);
+    }
+    return out;
+  }
+  function drawPredictionOverlay(){
+    if(algorithm.value!=="prediction" || !f.pred || !data.prediction) return;
+    const m=predModel.value, ms=+predHorizon.value, rep=data.prediction;
+    const knotsMs=rep.knots_ms||[500,1000,2000,3000,4000];
+    const kn=Math.max(1,knotsMs.findIndex(v=>v>=ms)+1 || knotsMs.length);
+    const msKey=rep.vehicles?.[m]?.[ms]?String(ms):"3000";
+    const vStat=rep.vehicles?.[m]?.[msKey], cvStat=rep.vehicles?.cv_raw?.[msKey];
+    $("predWorst").disabled=!vStat || vStat.worst_err<0;
+    const infoParts=[`${rep.models?.[m]||m} · ${rep.timings_us?.[m]??"?"} µs/frame`];
+    if(vStat && vStat.median!=null)
+      infoParts.push(`Vehicles +${+msKey/1000} s (n=${vStat.count}): med ${vStat.median.toFixed(2)} m · p95 ${vStat.p95.toFixed(2)} m · 95% cov ${(100*vStat.contain95).toFixed(1)}%`);
+    if(m!=="cv_raw" && cvStat && cvStat.median!=null)
+      infoParts.push(`vs CV med ${cvStat.median.toFixed(2)} m · p95 ${cvStat.p95.toFixed(2)} m`);
+    $("physicsInfo").textContent=infoParts.join(" · ");
+
+    const curMap=new Map();
+    for(const v of f.vehicles) curMap.set("0:"+v[1],v);
+    for(const p of f.peds) curMap.set("1:"+p[1],p);
+    const items=decodePred(f.pred[m],knotsMs.length);
+    const cvMap=new Map();
+    if($("predCompare").checked && m!=="cv_raw" && f.pred.cv_raw)
+      for(const a of decodePred(f.pred.cv_raw,knotsMs.length)) cvMap.set(a[0]+":"+a[1],a);
+
+    function wrapA(a){return Math.atan2(Math.sin(a),Math.cos(a))}
+    function actorFuture(kind,handle){
+      const i0=+slider.value, t0=f.ms, listKey=kind?"peds":"vehicles";
+      const start=curMap.get(kind+":"+handle);
+      if(!start) return null;
+      const pts=[[start[2],start[3],start[5],0]];
+      let prev=start, targetPose=null;
+      for(let j=i0+1;j<frames.length;j++){
+        const dtMs=frames[j].ms-t0;
+        const found=frames[j][listKey].find(a=>a[1]===handle && a[0]===start[0]);
+        if(!found) break;
+        const stepS=(frames[j].ms-frames[j-1].ms)/1000;
+        if(Math.hypot(found[2]-prev[2],found[3]-prev[3])>Math.max(kind?2:5,(kind?15:45)*stepS)) break;
+        if(dtMs>=ms){
+          const prevDt=frames[j-1].ms-t0;
+          const frac=(ms-prevDt)/Math.max(1,dtMs-prevDt);
+          const gx=prev[2]+frac*(found[2]-prev[2]), gy=prev[3]+frac*(found[3]-prev[3]);
+          const gh=wrapA(prev[5]+frac*wrapA(found[5]-prev[5]));
+          pts.push([gx,gy,gh,ms]);
+          targetPose=[gx,gy,gh];
+          break;
+        }
+        pts.push([found[2],found[3],found[5],dtMs]);
+        prev=found;
+      }
+      return {pts,targetPose};
+    }
+
+    let selectedSummary="";
+    const flagNames=[[1,"parked"],[2,"queued"],[4,"hint"],[8,"next-link"],[16,"turn"],[32,"lane-chg"],[64,"lead-cap"],[128,"hist"]];
+    for(const [kind,handle,flags,pts] of items){
+      const key=kind+":"+handle, cur=curMap.get(key);
+      if(!cur) continue;
+      const focused=selectedActor===key, dim=selectedActor && !focused;
+      const ax=cur[2], ay=cur[3], az=cur[4], ah=cur[5];
+      if(Math.abs(az-z)>3.5 && !focused) continue;
+      const n=Math.min(kn,pts.length);
+      if(n<1) continue;
+      const knots=[[ax,ay,ah,0,0]];
+      for(let i=0;i<n;i++) knots.push([ax+pts[i][0],ay+pts[i][1],pts[i][2]==null?ah:pts[i][2],pts[i][3],pts[i][4]]);
+      const col=kind?"#ff92d0":"#5ceaff";
+
+      c.save();
+      c.globalAlpha=dim?.14:focused?1:.88;
+
+      const cvItem=cvMap.get(key);
+      if(cvItem){
+        const cp=cvItem[3], cn=Math.min(kn,cp.length);
+        c.beginPath();c.moveTo(X(ax),Y(ay));
+        for(let i=0;i<cn;i++) c.lineTo(X(ax+cp[i][0]),Y(ay+cp[i][1]));
+        c.strokeStyle="#ffbd67";c.lineWidth=focused?2.5:1.5;c.setLineDash([5,4]);c.stroke();c.setLineDash([]);
+      }
+
+      let fut=null;
+      if($("predTruth").checked || focused){
+        fut=actorFuture(kind,handle);
+        if(fut && $("predTruth").checked && fut.pts.length>1){
+          c.beginPath();
+          for(const [gx,gy] of fut.pts) c.lineTo(X(gx),Y(gy));
+          c.strokeStyle="#72e8c1";c.lineWidth=focused?2.6:1.6;c.setLineDash([5,4]);c.stroke();c.setLineDash([]);
+          if(fut.targetPose && $("footprints").checked){
+            const [gx,gy,gh]=fut.targetPose, box=data.models[cur[0]]?.bounds;
+            c.save();c.translate(X(gx),Y(gy));c.rotate(-gh);c.strokeStyle="#72e8c1";c.lineWidth=focused?1.8:1.1;c.setLineDash([3,3]);
+            if(kind || !box){c.beginPath();c.arc(0,0,Math.max(3,.38*s),0,Math.PI*2);c.stroke()}
+            else{const [[l,b],[r,fr]]=box;c.strokeRect(l*s,-fr*s,(r-l)*s,(fr-b)*s)}
+            c.restore();
+          }
+        }
+      }
+
+      if($("predUnc").checked){
+        const drawEllipse=(knot,scale,fillA,strokeA)=>{
+          const [px,py,ph,sl,sr]=knot;
+          if(sl<.05 && sr<.05) return;
+          c.save();c.translate(X(px),Y(py));c.rotate(-ph);
+          c.beginPath();c.ellipse(0,0,Math.max(1.5,sr*scale*s),Math.max(1.5,sl*scale*s),0,0,Math.PI*2);
+          c.fillStyle=kind?`rgba(255,146,208,${fillA})`:`rgba(92,234,255,${fillA})`;
+          c.strokeStyle=col;c.globalAlpha=(dim?.12:strokeA);c.lineWidth=1;c.fill();c.stroke();c.restore();
+        };
+        if(focused){
+          for(let i=2;i<knots.length;i++) drawEllipse(knots[i],2.448,.05,.35);
+          drawEllipse(knots.at(-1),1.0,.14,.85);
+        }
+        drawEllipse(knots.at(-1),2.448,focused?.10:.07,focused?.75:.42);
+      }
+
+      c.beginPath();
+      for(const [px,py] of knots) c.lineTo(X(px),Y(py));
+      c.strokeStyle=col;c.lineWidth=focused?3.2:1.9;c.stroke();
+      const end=knots.at(-1);
+      c.fillStyle=col;c.beginPath();c.arc(X(end[0]),Y(end[1]),focused?4.5:2.8,0,Math.PI*2);c.fill();
+
+      if($("footprints").checked){
+        const box=data.models[cur[0]]?.bounds;
+        const drawBox=([px,py,ph],alpha)=>{
+          c.save();c.globalAlpha=dim?.14:alpha;c.translate(X(px),Y(py));c.rotate(-ph);
+          c.strokeStyle=col;c.lineWidth=focused?1.8:1.2;
+          if(kind || !box){c.beginPath();c.arc(0,0,Math.max(3,.38*s),0,Math.PI*2);c.stroke()}
+          else{const [[l,b],[r,fr]]=box;c.strokeRect(l*s,-fr*s,(r-l)*s,(fr-b)*s)}
+          c.restore();
+        };
+        if(focused) for(let i=2;i<knots.length;i++) drawBox(knots[i],.45);
+        drawBox(end,focused?.95:.75);
+      }
+      c.restore();
+
+      if(focused){
+        const prof=data.models[cur[0]]?.name||(kind?"ped":"vehicle");
+        const tags=flagNames.filter(([bit])=>flags&bit).map(([,nm])=>nm).join(", ")||"kinematic";
+        const [px,py,ph,sl,sr]=end;
+        selectedSummary=`${prof} #${handle} [${tags}] · σ=(${sl.toFixed(2)}m long, ${sr.toFixed(2)}m lat)`;
+        if(fut?.targetPose){
+          const [gx,gy,gh]=fut.targetPose, dx=gx-px, dy=gy-py;
+          const err=Math.hypot(dx,dy), cs=Math.cos(ph), sn=Math.sin(ph);
+          const el=dy*cs-dx*sn, er=dx*cs+dy*sn;
+          const dh=Math.abs(wrapA(gh-ph))*180/Math.PI;
+          const m2=(el/Math.max(.05,sl))**2+(er/Math.max(.05,sr))**2;
+          selectedSummary+=` · +${ms/1000}s err ${err.toFixed(2)} m (long ${el>=0?"+":""}${el.toFixed(2)}, lat ${er>=0?"+":""}${er.toFixed(2)}, hdg ${dh.toFixed(1)}°) · ${m2<=5.991?"inside 95%":"outside 95%"}`;
+        } else selectedSummary+=` · actor leaves range before +${ms/1000}s`;
+      }
+    }
+
+    const stats=$("stats");
+    stats.replaceChildren();
+    const legend=[["#5ceaff","━ Vehicle pred"],["#ff92d0","━ Ped pred"]];
+    if($("predTruth").checked) legend.push(["#72e8c1","┄ Actual future"]);
+    if($("predCompare").checked && m!=="cv_raw") legend.push(["#ffbd67","┄ CV baseline"]);
+    if($("predUnc").checked) legend.push(["#9fd8ea","◯ 95% ellipse"]);
+    for(const [color,text] of legend){
+      const sp=document.createElement("span");sp.style.color=color;sp.textContent=text;stats.append(sp);
+    }
+    stats.append(selectedSummary || "Click a vehicle or pedestrian to inspect · click empty space to reset");
+  }
+  function drawTrajectoryOverlay(){
+    if(algorithm.value!=="trajectories" || !f.traj || !data.trajectories) return;
+    const m=trajModel.value, rep=data.trajectories, entry=f.traj[m];
+    if(!entry) return;
+    const [status, cands]=entry;
+    const stInfo=rep.stats?.[m];
+    $("trajFallback").disabled=!stInfo || stInfo.fallback_frame<0;
+    const stNames=["Feasible optimal","Fallback (min violation)","No candidates"];
+    $("physicsInfo").textContent=`${rep.models?.[m]||m} · ${stNames[status]||status}`+
+      (stInfo && m!=="live"?` · Run: ${stInfo.feasible} feasible, ${stInfo.fallback} fallback · ${stInfo.total_us_med} µs/frame`:"");
+    if(m==="live") $("physicsInfo").textContent+=` · ${f.command.reason} · ${cands.length} candidates`;
+
+    // Populate trajectory selector dropdown
+    if(trajInspect.options.length!==cands.length+1 || cands.some((q,i)=>trajInspect.options[i+1]?.text!==`${q[0]?"★ ":q[2]?"✕ ":"○ "}${q[1]} (${q[3]>=0?"+":""}${q[3].toFixed(2)})`)){
+      trajInspect.length=0;
+      trajInspect.add(new Option(m==="live" && status!==0?"Brake hold":"Selected winner",""));
+      cands.forEach((q,i)=>trajInspect.add(new Option(`${q[0]?"★ ":q[2]?"✕ ":"○ "}${q[1]} (${q[3]>=0?"+":""}${q[3].toFixed(2)})`,String(i))));
+    }
+    const activeIdx=selectedTraj>=0 && selectedTraj<cands.length ? selectedTraj : cands.findIndex(q=>q[0]===1);
+    trajInspect.value=selectedTraj>=0 && selectedTraj<cands.length ? String(selectedTraj) : "";
+
+    // Optional predicted traffic context (P3 road-guided at +2s/+3s)
+    if($("trajShowPred").checked && (m==="live"?f.livePrediction:f.pred?.road)){
+      const curMap=new Map();
+      for(const v of f.vehicles) curMap.set("0:"+v[1],v);
+      for(const p of f.peds) curMap.set("1:"+p[1],p);
+      const pItems=m==="live"?f.livePrediction.map(([kind,id,pts])=>[kind,id,0,pts]):
+        decodePred(f.pred.road,(data.prediction?.knots_ms||[500,1000,2000,3000,4000]).length);
+      for(const [kind,handle,,pts] of pItems){
+        const cur=curMap.get(kind+":"+handle);
+        if(!cur || Math.abs(cur[4]-z)>3.5) continue;
+        const ax=m==="live"?0:cur[2], ay=m==="live"?0:cur[3], ah=cur[5];
+        c.save();c.globalAlpha=.42;c.strokeStyle=kind?"#ff92d0":"#ffb773";c.lineWidth=1.5;c.setLineDash([4,4]);
+        c.beginPath();c.moveTo(X(cur[2]),Y(cur[3]));
+        const count=m==="live"?pts.length:Math.min(4,pts.length);
+        for(let i=0;i<count;i++) c.lineTo(X(ax+pts[i][0]),Y(ay+pts[i][1]));
+        c.stroke();c.setLineDash([]);
+        const endPt=pts[count-1];
+        if(endPt && $("footprints").checked){
+          const box=data.models[cur[0]]?.bounds;
+          c.translate(X(ax+endPt[0]),Y(ay+endPt[1]));c.rotate(-(endPt[2]==null?ah:endPt[2]));
+          if(kind||!box){c.beginPath();c.arc(0,0,Math.max(3,.38*s),0,Math.PI*2);c.stroke()}
+          else{const [[l,b],[r,fr]]=box;c.strokeRect(l*s,-fr*s,(r-l)*s,(fr-b)*s)}
+        }
+        c.restore();
+      }
+    }
+
+    function decodeTraj(b64){
+      const raw=atob(b64), buf=new Uint8Array(raw.length);
+      for(let i=0;i<raw.length;i++) buf[i]=raw.charCodeAt(i);
+      const dv=new DataView(buf.buffer), pts=[];
+      for(let off=0;off+7<=buf.length;off+=7)
+        pts.push([x+dv.getInt16(off,true)/50,y+dv.getInt16(off+2,true)/50,dv.getInt16(off+4,true)/1000,dv.getUint8(off+6)/5]);
+      return pts;
+    }
+
+    // Draw non-active candidates first, then active/selected on top
+    const order=cands.map((_,i)=>i).sort((a,b)=>(a===activeIdx)-(b===activeIdx));
+    const egoBox=data.models[f.ego[0]]?.bounds;
+    for(const idx of order){
+      const q=cands[idx];
+      const [isWin,label,viol,cost,stGap,dynGap,dynT,cHandle,trkErr,distM,endV,parts,b64]=q;
+      if(viol && !$("trajShowRej").checked && idx!==activeIdx) continue;
+      const pts=m==="live"?b64:decodeTraj(b64);
+      if(pts.length<2) continue;
+      const focused=idx===activeIdx;
+      const col=viol?"#ff6f7a":isWin?(status===0?"#72e8c1":"#ffbd67"):"#7ac4ff";
+      c.save();
+      c.globalAlpha=focused?1:(viol?.38:.58);
+      c.beginPath();
+      for(const [px,py] of pts){
+        c.lineTo(X(px),Y(py));
+        pathHits.push({px:X(px),py:Y(py),id:String(idx),label:`${label} · cost ${cost.toFixed(2)}`});
+      }
+      if(focused){c.strokeStyle="#0d1928";c.lineWidth=6;c.stroke()}
+      c.strokeStyle=col;c.lineWidth=focused?3.4:1.8;
+      if(viol) c.setLineDash([5,4]);
+      c.stroke();c.setLineDash([]);
+      const end=pts.at(-1);
+      c.fillStyle=col;c.beginPath();c.arc(X(end[0]),Y(end[1]),focused?5:3,0,Math.PI*2);c.fill();
+      if(focused && distM<.25){
+        c.beginPath();c.arc(X(x),Y(y),Math.max(10,2.8*s),0,Math.PI*2);
+        c.strokeStyle=col;c.lineWidth=2.5;c.setLineDash([4,3]);c.stroke();c.setLineDash([]);
+      }
+
+      // Footprints at +1s (idx 5), +2s (idx 10), +3s (idx 15), and endpoint
+      if(focused && egoBox && $("footprints").checked){
+        const [[l,b],[r,fr]]=egoBox;
+        c.lineWidth=1.2;c.globalAlpha=.75;
+        for(const ki of [5,10,15,pts.length-1]){
+          if(ki>=pts.length) continue;
+          const [px,py,ph]=pts[ki];
+          c.save();c.translate(X(px),Y(py));c.rotate(-ph);
+          c.strokeStyle=col;c.strokeRect(l*s,-fr*s,(r-l)*s,(fr-b)*s);c.restore();
+        }
+      }
+      c.restore();
+    }
+
+    const stats=$("stats");
+    stats.replaceChildren();
+    for(const [col,txt] of [["#72e8c1","━ Selected"],["#7ac4ff","━ Feasible"],["#ff6f7a","┄ Rejected"]]){
+      const sp=document.createElement("span");sp.style.color=col;sp.textContent=txt;stats.append(sp);
+    }
+    if(activeIdx>=0 && cands[activeIdx]){
+      const [isWin,label,viol,cost,stGap,dynGap,dynT,cHandle,trkErr,distM,endV,parts]=cands[activeIdx];
+      const reasons=[];
+      if(viol&1) reasons.push("empty");
+      if(viol&2) reasons.push("static");
+      if(dynT>=0 && !(viol&2)) reasons.push("soft static risk");
+      if(viol&4) reasons.push(`dyn@${dynT}s(#${cHandle})`);
+      const miss=cands[activeIdx][13];
+      if(miss!=null){
+        reasons.push(`actor prediction error ${miss.toFixed(2)}m`);
+        if($("trajShowPred").checked){
+          const [predicted,observed]=cands[activeIdx].slice(14);
+          c.save();c.setLineDash([4,3]);c.strokeStyle="#fff";c.lineWidth=2;c.beginPath();
+          c.moveTo(X(predicted[0]),Y(predicted[1]));c.lineTo(X(observed[0]),Y(observed[1]));c.stroke();
+          for(const [point,color,label] of [[predicted,"#ffbd67","Predicted"],[observed,"#72e8c1","Observed"]]){
+            const px=X(point[0]),py=Y(point[1]);
+            c.fillStyle=color;c.beginPath();c.arc(px,py,5,0,Math.PI*2);c.fill();
+            hits.push({px,py,label:`${label} #${cHandle} at +${dynT}s`});
+          }
+          c.restore();
+        }
+      }
+      if(viol&8) reasons.push(`trk ${trkErr}m`);
+      if(viol&16) reasons.push("terminal-stop");
+      if(dynT>=0 && !(viol&4)) reasons.push(`soft risk@${dynT}s(#${cHandle})`);
+      const feasStr=(viol?"REJECTED":"FEASIBLE")+(reasons.length?` [${reasons.join(", ")}]`:"");
+      stats.append(`${isWin?"★ ":""}${label} · ${feasStr} · ${distM} m (end ${endV} m/s) · gap(st ${stGap>=9.9?">4":stGap}m, dyn ${dynGap>=9.9?">4":dynGap}m) · cost ${cost.toFixed(2)} [prog ${parts[0]}, spd ${parts[1]}, lane ${parts[2]}, comf ${parts[3]}, stBuf ${parts[4]}, dynRisk ${parts[5]}]`);
+      if(parts[6]) stats.append(` · tracking +${parts[6]} (${trkErr} m peak error)`);
+      if(parts[7]) stats.append(` · previous trajectory +${parts[7]}`);
+    }
+  }
+  if(sim){
+    const [[,,bottom],[,,top]]=data.models[f.ego[0]].bounds ?? [[0,0,-.99],[0,0,.87]];
+    const solids=[];
+    for(const [a,b,u,v,angle,lo,hi,model] of sim.solids){
+      if(lo>z+top || hi<z+bottom+.3 || Math.abs(X(a)-w/2)>w/2+(u+v)*s || Math.abs(Y(b)-h/2)>h/2+(u+v)*s) continue;
+      solids.push([a-x,b-y,u,v,angle]);
+      hits.push({px:X(a),py:Y(b),label:`${data.models[model].name} · model ${model} · solid ${(2*u).toFixed(2)} × ${(2*v).toFixed(2)} m`});
+    }
+    drawGraph({solids},s,cx,cy);
+    if(f.source!=null) entity(data.frames[f.source].ego,"recorded","#92b9ff");
+  }
+  else if(f.graph) drawGraph(f.graph,s,cx,cy);
+  else for(const ob of f.objects) entity(ob,"object","#a7b5c7");
+  drawPaths(paths,s,cx,cy,data.models[f.ego[0]].bounds);
+  drawPredictionOverlay();
+  drawTrajectoryOverlay();
+  if(f.paths && algorithm.value!=="physics" && $("motion").checked){
+    c.save();c.beginPath();c.setLineDash([6,5]);
+    for(let i=+slider.value;i<frames.length && frames[i].ms<=f.ms+3500;i++){
+      const car=frames[i].ego;
+      c.lineTo(X(car[2]),Y(car[3]));
+    }
+    c.lineWidth=4;c.strokeStyle="#152133";c.stroke();
+    c.lineWidth=2;c.strokeStyle="#72e8c1";c.stroke();c.restore();
+  }
+  for(const v of f.vehicles) entity(v,"vehicle","#ffb773");
+  for(const p of f.peds) entity(p,"person","#ffa3cb");
+  entity(f.ego,"ride","#72e8c1");
+  $("time").textContent=`${(f.ms/1000).toFixed(2)} s · ${sim?"tick":"frame"}`;
+  $("jump").value=slider.value;
+  if(sim){simDetails(f);return}
+  if(f.match && $("gps").checked) {
+    const [a,b]=f.match.projected;
+    c.beginPath(); c.strokeStyle="#70dae8"; c.lineWidth=1.5;
+    c.moveTo(X(x),Y(y)); c.lineTo(X(a),Y(b)); c.stroke();
+    c.beginPath(); c.arc(X(a),Y(b),4,0,Math.PI*2); c.fillStyle="#101923"; c.fill(); c.stroke();
+  }
+  const nodeLabel=id=>`${id&65535}:${id>>>16}`;
+  const site=data.scenario.endsWith("/grade-calibration")?"Grove Street rise":"LS airport";
+  $("segment").textContent=f.trial?site+" · "+f.trial:f.match?`Route ${f.revision} · ${nodeLabel(route[0])} → ${nodeLabel(route[1])}`:
+    (route.length?"No road match":"GPS cleared");
+  $("lanes").textContent=f.counts?`${f.counts[0]} forward · ${f.counts[1]} opposing`:"";
+  $("offset").textContent=f.match?`${Math.abs(f.match.lateral_m).toFixed(2)} m ${f.match.lateral_m<0?"left":"right"} of GPS`:"";
+  $("preview").textContent=f.match?`${route.length-1} ahead · ${f.available.toFixed(1)} m`:"";
+  if(f.wheels){
+    const heading=f.ego[5], lateral=vx*Math.cos(heading)+vy*Math.sin(heading);
+    const states=["rolling","spinning","skidding","locked"];
+    $("lanes").textContent=`Gear ${f.gear || "R"} · Wheels: ${f.wheels.map(w=>states[w]).join(" / ")}`;
+    $("offset").textContent=`Yaw ${f.yaw.toFixed(2)} rad/s · Lateral ${lateral.toFixed(2)} m/s`;
+    $("preview").textContent=`Pitch ${(Math.asin(f.forwardZ)*180/Math.PI).toFixed(1)}° · Z ${z.toFixed(2)} m`;
+  }
+  const speed=f.trial?vy*Math.cos(f.ego[5])-vx*Math.sin(f.ego[5]):Math.hypot(vx,vy);
+  $("metrics").textContent=`Recorded: ${speed.toFixed(1)} m/s · steer ${f.command.steer_rad.toFixed(2)} rad · gas ${f.command.gas.toFixed(2)} · brake ${f.command.brake.toFixed(2)}`;
+  $("state").textContent=f.trial?"Admiral · controlled sweep":`${f.command.reason ?? decisions[f.command.decision] ?? "No decision"} · target ${f.command.target_mps.toFixed(1)} m/s · ${f.vehicles.length} vehicles · ${f.peds.length} pedestrians`;
+  $("info").textContent=hits.at(-1).label;
+}
+function stop(){ playing=false; $("play").textContent="Play" }
+function step(delta){ stop(); slider.value=+slider.value+delta; draw() }
+function tick(now) {
+  if(!playing) return;
+  let i=+slider.value;
+  while(i+1<frames.length && frames[i+1].ms<=now-started) ++i;
+  if(i!==+slider.value){slider.value=i;draw()}
+  if(i===frames.length-1) stop(); else requestAnimationFrame(tick);
+}
+$("play").onclick=()=>{
+  if(!frames) return;
+  if(playing) return stop();
+  if(slider.value===slider.max) step(-frames.length);
+  playing=true; $("play").textContent="Pause"; started=performance.now()-frames[+slider.value].ms;
+  requestAnimationFrame(tick);
+};
+$("prev").onclick=()=>step(-1); $("next").onclick=()=>step(1);
+slider.oninput=()=>step(0); $("zoom").onchange=draw; window.onresize=draw;
+$("jump").onchange=()=>{slider.value=$("jump").value;step(0)};
+window.onkeydown=e=>{
+  if(e.target.tagName==="SELECT" || e.target===$("jump")) return;
+  if(e.key==="ArrowLeft" || e.key==="ArrowRight"){e.preventDefault();step(e.key==="ArrowRight"?1:-1)}
+};
+function nearestPath(e){
+  let best=10, hit=null;
+  for(const p of pathHits){
+    const distance=Math.hypot(e.offsetX-p.px,e.offsetY-p.py);
+    if(distance<best){best=distance;hit=p}
+  }
+  return hit;
+}
+canvas.onclick=e=>{
+  if(algorithm.value==="prediction"){
+    let best=18, hit=null;
+    for(const h of hits){
+      if(!h.actorKey || h.actorKey.startsWith(":")) continue;
+      if(!h.actorKey.startsWith("0:") && !h.actorKey.startsWith("1:")) continue;
+      const d=Math.hypot(e.offsetX-h.px,e.offsetY-h.py);
+      if(d<best){best=d;hit=h}
+    }
+    if(!hit && !selectedActor) return;
+    stop();selectedActor=hit && selectedActor!==hit.actorKey?hit.actorKey:"";draw();return;
+  }
+  if(algorithm.value==="trajectories"){
+    const p=nearestPath(e);
+    if(!p && selectedTraj<0) return;
+    stop();selectedTraj=p && selectedTraj!==+p.id?+p.id:-1;draw();return;
+  }
+  const p=nearestPath(e);
+  if(!p && !requested) return;
+  stop();requested=p && requested!==p.id?p.id:"";draw();
+};
+canvas.onmousemove=e=>{
+  if(!hits.length) return;
+  const distance=o=>Math.hypot(o.px-e.offsetX,o.py-e.offsetY);
+  const closest=hits.reduce((a,b)=>distance(a)<distance(b)?a:b);
+  const path=nearestPath(e);
+  canvas.style.cursor=path?"pointer":"default";
+  $("info").textContent=(distance(closest)<15?closest:path || hits.at(-1)).label;
+};
+function failed(e){$("title").textContent="Could not open recording";$("result").textContent=e.message}
+if(archive.runs){
+  recording.hidden=false;
+  for(const r of archive.runs){
+    const schedule=r.schedule?` · ${r.schedule}`:"";
+    const name=r.verdict==="CAPTURE"?`${r.schedule} · ${r.run}`:`${r.scenario.split("/").pop()}${schedule} · ${r.run.slice(0,8)}`;
+    recording.add(new Option(`${name} · ${r.seconds} s · ${r.verdict}`,r.run));
+  }
+  const id=initial.get("run");
+  recording.selectedIndex=Math.max(0,archive.runs.findIndex(r=>r.run.startsWith(id || "")));
+  recording.onchange=()=>openRun(recording.selectedIndex).catch(failed);
+}
+openRun(recording.selectedIndex,initial.get("frame")).catch(failed);
+</script>
+</html>

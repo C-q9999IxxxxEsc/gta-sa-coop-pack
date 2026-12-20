@@ -159,11 +159,68 @@ Config ParseConfigText(const std::string& text) {
             else if (key == "ENABLEEMERGENCYREPOSITION") {
                 cfg.enableEmergencyReposition = ParseBool(val, cfg.enableEmergencyReposition);
             }
+        } else if (section == "PLANNER") {
+            if (key == "ENABLED") cfg.planner.enabled = ParseBool(val, cfg.planner.enabled);
+            else if (key == "DEBUGLOGGING") cfg.debugLogging = ParseBool(val, cfg.debugLogging);
+            else if (key == "MAXLOGMIB") cfg.maxLogMiB = ParseInt(val, cfg.maxLogMiB, 1, 1024);
+            else if (key == "WHISKERGUARD") cfg.planner.whiskerGuard = ParseBool(val, cfg.planner.whiskerGuard);
+            else if (key == "HARDPREDICTEDCOLLISIONS") cfg.planner.hardPredictedCollisions = ParseBool(val, cfg.planner.hardPredictedCollisions);
+            else if (key == "HARDSTATICOBSTACLES") cfg.planner.hardStaticObstacles = ParseBool(val, cfg.planner.hardStaticObstacles);
+            else if (key == "HARDTRACKINGCUTOFF") cfg.planner.hardTrackingCutoff = ParseBool(val, cfg.planner.hardTrackingCutoff);
+            else if (key == "PREVIOUSTAILPENALTY") {
+                cfg.planner.previousTailPenalty = ParseFloat(val, cfg.planner.previousTailPenalty, 0.f, 5.f);
+            } else if (key == "LANECENTERINGWEIGHT") {
+                cfg.planner.laneCenteringWeight = ParseFloat(val, cfg.planner.laneCenteringWeight, 0.f, 5.f);
+            } else if (key == "DYNAMICRISKBUFFERMETERS") {
+                cfg.planner.dynamicRiskBufferM = ParseFloat(val, cfg.planner.dynamicRiskBufferM, 0.f, 5.f);
+            } else if (key == "DYNAMICRISKWEIGHT") {
+                cfg.planner.dynamicRiskWeight = ParseFloat(val, cfg.planner.dynamicRiskWeight, 0.f, 30.f);
+            } else if (key == "COMFORTWEIGHT") {
+                cfg.planner.comfortWeight = ParseFloat(val, cfg.planner.comfortWeight, 0.f, 5.f);
+            } else if (key == "SPEEDWEIGHT") {
+                cfg.planner.speedWeight = ParseFloat(val, cfg.planner.speedWeight, 0.f, 10.f);
+            } else if (key == "PROGRESSWEIGHT") {
+                cfg.planner.progressWeight = ParseFloat(val, cfg.planner.progressWeight, 0.f, 30.f);
+            } else if (key == "STATICBUFFERWEIGHT") {
+                cfg.planner.staticBufferWeight = ParseFloat(val, cfg.planner.staticBufferWeight, 0.f, 30.f);
+            } else if (key == "REPLANINTERVALMS") {
+                cfg.planner.replanIntervalMs = static_cast<uint32_t>(
+                    ParseInt(val, static_cast<int>(cfg.planner.replanIntervalMs), 50, 1000));
+            } else if (key == "HORIZONSECONDS") {
+                cfg.planner.horizonSec = ParseFloat(val, cfg.planner.horizonSec, 1.5f, 5.0f);
+            } else if (key == "PREDICTIONRANGEMETERS") {
+                cfg.planner.predictionRangeM = ParseFloat(val, cfg.planner.predictionRangeM, 20.0f, 100.0f);
+            } else if (key == "NORMALSPEEDMPS") {
+                cfg.planner.normalSpeedMps = ParseFloat(val, cfg.planner.normalSpeedMps, 4.0f, 28.0f);
+            } else if (key == "HURRYSPEEDMPS") {
+                cfg.planner.hurrySpeedMps = ParseFloat(val, cfg.planner.hurrySpeedMps, 6.0f, 72.0f);
+            } else if (key == "MAXLATERALACCELMPS2") {
+                cfg.planner.maxLateralAccelMps2 = ParseFloat(val, cfg.planner.maxLateralAccelMps2, 2.0f, 12.0f);
+            } else if (key == "ROADSIDESEARCHMETERS") {
+                cfg.planner.roadsideSearchM = ParseFloat(val, cfg.planner.roadsideSearchM, 0.0f, 10.0f);
+            } else if (key == "ROADSIDECANDIDATEOFFSETMETERS") {
+                cfg.planner.roadsideCandidateOffsetM =
+                    ParseFloat(val, cfg.planner.roadsideCandidateOffsetM, 0.0f, 5.0f);
+            } else if (key == "HARDVEHICLEMARGINMETERS") {
+                cfg.planner.hardVehicleMarginM = ParseFloat(val, cfg.planner.hardVehicleMarginM, 0.1f, 3.0f);
+            } else if (key == "HARDPEDMARGINMETERS") {
+                cfg.planner.hardPedMarginM = ParseFloat(val, cfg.planner.hardPedMarginM, 0.1f, 3.0f);
+            } else if (key == "CLEARANCERECOVERYMETERS") {
+                cfg.planner.clearanceRecoveryM = ParseFloat(val, cfg.planner.clearanceRecoveryM, 0.f, 6.f);
+            } else if (key == "FOLLOWCROSSTRACKGAIN") {
+                cfg.planner.followCrossTrackGain = ParseFloat(val, cfg.planner.followCrossTrackGain, 0.0f, 2.0f);
+            } else if (key == "FOLLOWHEADINGGAIN") {
+                cfg.planner.followHeadingGain = ParseFloat(val, cfg.planner.followHeadingGain, 0.0f, 2.0f);
+            } else if (key == "FOLLOWSPEEDKP") {
+                cfg.planner.followSpeedKp = ParseFloat(val, cfg.planner.followSpeedKp, 0.5f, 5.0f);
+            }
         } else if (section == "KEYS") {
             if (key == "ASKRIDEKEY") cfg.askRideKey = ParseKeyOrHost(val, cfg.askRideKey);
             else if (key == "HURRYKEY") cfg.hurryKey = ParseKeyOrHost(val, cfg.hurryKey);
             else if (key == "PULLOVERKEY") cfg.pullOverKey = ParseKeyOrHost(val, cfg.pullOverKey);
             else if (key == "EXITKEY") cfg.exitKey = ParseKeyOrHost(val, cfg.exitKey);
+            else if (key == "DEBUGLOGGINGKEY")
+                cfg.debugLoggingKey = Upper(val) == "OFF" ? 0 : ParseKeyOrHost(val, cfg.debugLoggingKey);
         }
     }
 
@@ -178,6 +235,9 @@ Config ParseConfigText(const std::string& text) {
     }
     if (cfg.hurryMaxLatAccel < cfg.normalMaxLatAccel) {
         cfg.hurryMaxLatAccel = cfg.normalMaxLatAccel;
+    }
+    if (cfg.planner.hurrySpeedMps < cfg.planner.normalSpeedMps) {
+        cfg.planner.hurrySpeedMps = cfg.planner.normalSpeedMps;
     }
 
     return cfg;

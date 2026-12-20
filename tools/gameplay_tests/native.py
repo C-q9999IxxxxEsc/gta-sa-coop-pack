@@ -23,13 +23,13 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def compile_cached(name, sources, includes, *, dll=False):
+def compile_cached(name, sources, includes, *, dll=False, optimized=False):
     """Track content, including transitive project headers, even across git checkouts."""
     compiler = build.CXX
     directory = OUT / name
     directory.mkdir(parents=True, exist_ok=True)
     binary = directory / (name + (".dll" if dll else ".exe"))
-    flags = ["-std=c++20", "-O0", *build.COMMON_DEFS, *[f"-I{path}" for path in includes]]
+    flags = ["-std=c++20", "-O2" if optimized else "-O0", *build.COMMON_DEFS, *[f"-I{path}" for path in includes]]
     link = ["-static", "-lwinmm", "-luser32"] + (["-shared"] if dll else [])
     # llvm-mingw's named compiler is a tiny wrapper around the versioned clang and DLL.
     tools = [compiler, *compiler.parent.glob("clang-*.exe"), compiler.with_name("libclang-cpp.dll")]

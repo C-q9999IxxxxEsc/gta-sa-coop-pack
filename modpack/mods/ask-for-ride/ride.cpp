@@ -81,6 +81,7 @@ struct ActiveRide {
 
 Config g_cfg;
 ActiveRide g_ride;
+RideRecorder g_recorder;
 
 const pedrob::api::HostApi* g_host = nullptr;
 uint32_t g_extToken = 0;
@@ -92,6 +93,11 @@ bool g_driveApiResolved = false;
 bool g_prevCustomHurryDown = false;
 bool g_prevCustomPullOverDown = false;
 bool g_prevCustomExitDown = false;
+bool g_prevLoggingDown = false;
+
+void ArmRecording() {
+    g_recorder.Arm(size_t(g_cfg.maxLogMiB) * 1024 * 1024);
+}
 
 void EnsureDriveApi() {
     if (g_driveApiResolved) return;
@@ -117,6 +123,8 @@ DriverAiSettings MakeDriverSettings() {
     s.hurryMaxLatAccel = g_cfg.hurryMaxLatAccel;
     s.stuckTimeoutSeconds = g_cfg.stuckTimeoutSeconds;
     s.enableEmergencyReposition = g_cfg.enableEmergencyReposition;
+    s.planner = g_cfg.planner;
+    if (g_recorder.Enabled()) s.recorder = &g_recorder;
     return s;
 }
 
@@ -133,6 +141,7 @@ const char* DriverSpeakerName(int32_t pedType) {
 }
 
 void ReleaseActiveRide() {
+    if (g_ride.phase != RidePhase::None) g_recorder.Stop();
     EnsureDriveApi();
     if (g_ride.vehHandle >= 0) {
         CVehicle* veh = GetVehicle(g_ride.vehHandle);
@@ -176,6 +185,7 @@ void PushHudAction(pedrob::api::HudOverride& ov, int vk, const char* explicitKey
 }
 
 void TriggerArrival(CPed* me, CPed* driver, CVehicle* veh, uint32_t now) {
+    g_recorder.Stop();
     g_ride.phase = RidePhase::Arrived;
     g_ride.lastReportedRecovery = RecoveryStage::Normal;
     DriverAiSettings aiCfg = MakeDriverSettings();
@@ -316,6 +326,17 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     bool customHurryPressed = SampleCustomPress(g_cfg.hurryKey, focused, g_prevCustomHurryDown);
     bool customPullOverPressed = SampleCustomPress(g_cfg.pullOverKey, focused, g_prevCustomPullOverDown);
     bool customExitPressed = SampleCustomPress(g_cfg.exitKey, focused, g_prevCustomExitDown);
+    bool loggingPressed = SampleCustomPress(g_cfg.debugLoggingKey, focused, g_prevLoggingDown);
+
+    // Handle the shortcut on foot too, so the first driving frame can be recorded.
+    if (g_cfg.enabled && g_cfg.planner.enabled && loggingPressed && input->controlsOk) {
+        if (g_recorder.Enabled()) g_recorder.Stop();
+        else ArmRecording();
+        g_host->showFeedback(g_recorder.Enabled() ? "RIDE LOG ON - ONE TRIP" : "RIDE LOG OFF",
+                             0x8ED498, input->nowMs, 2200);
+    }
+    if (const char* error = g_recorder.TakeError())
+        g_host->showFeedback(error, 0xE8A848, input->nowMs, 3200);
 
     if (!g_cfg.enabled || g_ride.phase == RidePhase::None) return 0;
 
@@ -513,7 +534,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     // Build Ride HUD panel (keeps PedRobbery's RobKey 'R' untouched so the car radio still works).
     outHud->active = 1;
     outHud->armedMode = 0;
-    CopyStr(outHud->targetTitle, sizeof(outHud->targetTitle), "RIDE");
+    CopyStr(outHud->targetTitle, sizeof(outHud->targetTitle), g_recorder.Recording() ? "RIDE [REC]" : "RIDE");
     outHud->actionCount = 0;
 
     bool flashHurry = (now < g_ride.flashUntilMs && g_ride.flashSlot == kFlashHurry);
@@ -596,6 +617,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
                 g_host->showFeedback("RESUMING RIDE", 0x8ED498, now, 2000);
             }
         } else if (exitPressed) {
+            g_recorder.Stop();
             g_ride.lastActionMs = now;
             g_ride.flashSlot = kFlashExit;
             g_ride.flashUntilMs = now + 200;
@@ -618,6 +640,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
 }
 
 void __cdecl ExtOnReset() {
+    if (g_ride.phase != RidePhase::None) g_recorder.Stop();
     EnsureDriveApi();
     if (g_driveApi && g_driveApi->clearControlOverride && g_ride.vehHandle >= 0) {
         g_driveApi->clearControlOverride(g_ride.vehHandle);
@@ -693,6 +716,9 @@ void UnbindFromHost() {
 
 void InitRide(const Config& cfg) {
     g_cfg = cfg;
+    g_recorder.Stop();
+    if (cfg.enabled && cfg.planner.enabled && cfg.debugLogging) ArmRecording();
+    g_prevLoggingDown = false;
     g_ride = ActiveRide{};
     g_prevCustomHurryDown = false;
     g_prevCustomPullOverDown = false;
@@ -703,7 +729,12 @@ void InitRide(const Config& cfg) {
 }
 
 void ReloadRideConfig(const Config& cfg) {
+    const bool wasArmedByConfig = g_cfg.enabled && g_cfg.planner.enabled && g_cfg.debugLogging;
     g_cfg = cfg;
+    if (!cfg.enabled || !cfg.planner.enabled || (wasArmedByConfig && !cfg.debugLogging))
+        g_recorder.Stop();
+    else if (!wasArmedByConfig && cfg.debugLogging)
+        ArmRecording();
     if (!g_cfg.enabled && g_ride.phase != RidePhase::None) {
         ReleaseActiveRide();
     }
@@ -723,6 +754,7 @@ void TickHostBinding() {
     // While the player opens ESC -> Map in co-op (world keeps ticking while PedRobbery hides its HUD),
     // keep the physics hold override alive so GTA's stock AI never drives off during waypoint selection.
     if (g_ride.phase != RidePhase::None && g_ride.vehHandle >= 0 && MenuActive()) {
+        g_recorder.Pause();
         EnsureDriveApi();
         if (g_driveApi && g_driveApi->setControlOverride) {
             drive::ControlOverride hold{};
@@ -784,6 +816,28 @@ int GetProbeState(probe::State* out) {
     out->gasPedal = g_ride.lastStep.gasPedal;
     out->brakePedal = g_ride.lastStep.brakePedal;
     out->targetSpeedMps = g_ride.lastStep.targetSpeedMps;
+    return 1;
+}
+
+int GetPlannerProbeState(probe::PlannerState* out) {
+    if (!out || out->size != sizeof(probe::PlannerState)) return 0;
+    std::memset(out, 0, sizeof(*out));
+    out->size = sizeof(*out);
+    out->enabled = g_cfg.planner.enabled ? 1u : 0u;
+    out->active = g_ride.lastStep.usingExperimentalPlanner ? 1u : 0u;
+    out->status = g_ride.lastStep.plannerStatus;
+    out->feasible = out->active && out->status == 0 ? 1u : 0u;
+    out->candidateCount = g_ride.lastStep.plannerCandidates;
+    out->actorCount = g_ride.lastStep.plannerActors;
+    out->objectCount = g_ride.lastStep.plannerObjects;
+    out->contactRiskCount = g_ride.lastStep.plannerContactRisks;
+    out->routeNodes = static_cast<uint32_t>(g_ride.ai.cachedRoute.size());
+    out->lastPlanMs = g_ride.ai.planner.lastPlanMs;
+    out->targetSpeedMps = g_ride.lastStep.targetSpeedMps;
+    out->lateralErrorM = g_ride.lastStep.plannerLateralErrorM;
+    out->selectedProfile = g_ride.lastStep.plannerSelectedProfile;
+    out->selectedPathFamily = g_ride.lastStep.plannerSelectedPathFamily;
+    out->selectedTargetSpeedMps = g_ride.lastStep.plannerSelectedTargetSpeedMps;
     return 1;
 }
 

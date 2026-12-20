@@ -10,10 +10,10 @@ import time
 import uuid
 
 if __package__:
-    from .gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, warm
+    from .gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, ride_world, warm
     from .modpack import ROOT, read_json, sha
 else:
-    from gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, warm
+    from gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, ride_world, warm
     from modpack import ROOT, read_json, sha
 
 atomic = warm.atomic
@@ -21,6 +21,7 @@ atomic = warm.atomic
 DOWNTOWN = "ask-for-ride/downtown-traffic"
 JUNCTION = "ask-for-ride/downtown-junction"
 RIDE_TIMEOUTS = {DOWNTOWN: 190, JUNCTION: 95}
+RECORDABLE_WORLD = set(RIDE_TIMEOUTS) | {"ask-for-ride/waypoint-ride-and-exit"}
 
 
 def main():
@@ -54,6 +55,11 @@ def main():
     parser.add_argument("--keep-open", action="store_true", help="reuse GTA across commands (15 min idle timeout)")
     parser.add_argument("--repeat", type=int, default=1, help="run N times in one GTA process, stopping on failure")
     parser.add_argument("--benchmark", action="store_true", help="five Downtown traffic rides; require four arrivals")
+    parser.add_argument("--record-world", action="store_true", help="capture supported live ride worlds every game tick")
+    parser.add_argument("--planner", action="store_true",
+                        help="require an active AskForRide planner for waypoint or Downtown rides")
+    parser.add_argument("--record-ride", action="store_true",
+                        help="capture a continuous .ride log with --planner")
     parser.add_argument("--instance", type=Path)
     parser.add_argument("--save", type=Path)
     binary = parser.add_mutually_exclusive_group()
@@ -61,6 +67,8 @@ def main():
     binary.add_argument("--fair-police-asi", type=Path, help="legacy Fair Police alias for --asi")
     parser.add_argument("--timeout", type=int, help="process deadline in seconds (60 solo, 90 paired, 95 junction, 190 Downtown)")
     args = parser.parse_args()
+    if args.record_world and not (args.rerun_last or (args.game and args.scenario in RECORDABLE_WORLD)):
+        parser.error("--record-world requires a supported ride --game")
     if args.benchmark:
         if not args.game or args.scenario not in RIDE_TIMEOUTS or args.repeat != 1 or args.keep_open:
             parser.error("--benchmark requires a Downtown ride --game without --repeat or --keep-open")
@@ -77,7 +85,8 @@ def main():
     if not generated and (args.trials is not None or (args.seed is not None and not args.network)):
         parser.error("--trials requires generated checks; --seed requires generated checks or --network")
     if args.replay or args.native is not None or args.list_native or args.changed or generated or args.diagnose:
-        if (args.scenario or args.keep_open or args.repeat != 1 or args.instance or args.save or args.asi or args.fair_police_asi):
+        if (args.scenario or args.keep_open or args.repeat != 1 or args.instance or args.save or args.asi or
+                args.fair_police_asi or args.planner or args.record_ride):
             parser.error("offline actions don't take a live case or game options")
         if args.diagnose:
             try:
@@ -145,6 +154,10 @@ def main():
                 parser.error("--rerun-last takes no case name and requires a previous run")
             last = read_json(warm.LAST)
             args.scenario = last["scenario"]
+            args.record_world |= last.get("record_world", False)
+            args.planner |= last.get("planner", False)
+            if args.record_world and args.scenario not in RECORDABLE_WORLD:
+                parser.error("--record-world requires a supported ride")
             if last.get("coop"):
                 args.coop = True
                 for key in ("observer", "network", "direction", "seed", "timeout"):
@@ -157,11 +170,16 @@ def main():
             if previous and not (args.asi or args.fair_police_asi):
                 args.asi = Path(previous)
         if args.timeout is None:
-            args.timeout = RIDE_TIMEOUTS.get(args.scenario, 90 if args.coop else 60)
+            args.timeout = RIDE_TIMEOUTS.get(args.scenario, 150 if args.scenario in ride_world.CALIBRATIONS
+                                            else 90 if args.coop else 60)
         cases = registry.discover()
         if args.scenario not in cases:
             parser.error("select an available scenario with --game or --coop; use --list")
         suite = cases[args.scenario]
+        if args.planner and args.scenario not in RECORDABLE_WORLD:
+            parser.error("--planner requires a waypoint or Downtown ride")
+        if args.record_ride and not args.planner:
+            parser.error("--record-ride requires --planner")
         if args.fair_police_asi and suite.plugin != "FairPolice":
             parser.error("--fair-police-asi requires a Fair Police scenario")
         args.asi = args.asi or args.fair_police_asi
@@ -283,7 +301,9 @@ def publish_checks(report, start):
     return {"PASS": 0, "FAIL": 1, "SETUP_ERROR": 2}[report["verdict"]]
 
 
-def deploy(game, report, suite, mod, hot):
+def deploy(game, report, suite, mod, hot, planner=False):
+    if report.get("record_world"):
+        atomic(game / "record-world.txt", report["run_id"])
     report["save_sha256"] = sha(game / "p" / host.SLOT)
     binaries = ["gta_sa.exe", "vorbisFile.dll", "coop.asi", "coop/coop-server.exe"]
     if not hot:
@@ -296,7 +316,11 @@ def deploy(game, report, suite, mod, hot):
         else:
             binaries.append(f"scripts/{suite.plugin}.asi")
             shutil.copyfile(mod, game / binaries[-1])
-            (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
+        if not hot or suite.plugin == "AskForRide":
+            ini = "[General]\nEnabled=1\nDebug=1\n"
+            if planner:
+                ini += f"\n[Planner]\nEnabled=1\nDebugLogging={int(report.get('record_ride', False))}\n"
+            (game / f"scripts/{suite.plugin}.ini").write_text(ini)
     report["sha256"] = {name: sha(game / name) for name in binaries}
 
 
@@ -305,7 +329,7 @@ def warm_run(args, instance, save, artifacts, suite, mod, report, built):
                                      [plugin for _, plugin in suite.deps])
     try:
         with host.evidence(game, artifacts, suite.plugin, reused, outputs=suite.outputs):
-            deploy(game, report, suite, mod, True)
+            deploy(game, report, suite, mod, True, args.planner)
             launched = time.monotonic()
             report.update(reused=reused, deploy_s=round(launched - built, 3), step="launch", expected="ready game")
             deadline = launched + args.timeout
@@ -340,6 +364,12 @@ def run_case(args, suite, build, index):
     artifacts.mkdir(parents=True)
     start = time.monotonic()
     command = ["python", "tools/test.py", args.scenario, "--game"]
+    if args.planner:
+        command.append("--planner")
+    if args.record_ride:
+        command.append("--record-ride")
+    if args.record_world:
+        command.append("--record-world")
     if args.warm:
         command.append("--keep-open")
     for key in ("instance", "save", "asi", "timeout"):
@@ -347,12 +377,15 @@ def run_case(args, suite, build, index):
             command.extend(["--" + key.replace("_", "-"), str(getattr(args, key))])
     rerun = subprocess.list2cmdline(command)
     report = dict(run_id=run, scenario=args.scenario, trigger=suite.trigger, seed=0, rerun=rerun,
+                  record_world=args.record_world, planner=args.planner, record_ride=args.record_ride,
                   iteration=index + 1, warm=args.warm, verdict="SETUP_ERROR", step="inputs",
                   expected="managed game and valid slot")
     try:
         instance, save = host.inputs(args.instance, args.save)
         if not index:
             last = dict(scenario=args.scenario, keep_open=args.keep_open, instance=str(instance), save=str(save),
+                        record_world=args.record_world,
+                        planner=args.planner,
                         asi=str(args.asi.resolve()) if args.asi else None)
             atomic(warm.LAST, json.dumps(last))
         report.update(instance=str(instance), step="build", expected="successful incremental build (see build.log)")
@@ -369,7 +402,7 @@ def run_case(args, suite, build, index):
             warm_run(args, instance, save, artifacts, suite, mod, report, built)
         else:
             with host.sandbox(instance, save) as game, host.evidence(game, artifacts, suite.plugin, outputs=suite.outputs):
-                deploy(game, report, suite, mod, False)
+                deploy(game, report, suite, mod, False, args.planner)
                 atomic(game / "request.txt", f"{args.scenario} {run}\n")
                 launched = time.monotonic()
                 report.update(deploy_s=round(launched - built, 3), step="launch", expected="fresh probe result")
@@ -377,6 +410,16 @@ def run_case(args, suite, build, index):
                     host.wait(game, job, launched + args.timeout)
         report.update(step="evidence", expected="matching result and scenario evidence")
         result = registry.check(artifacts, run, args.scenario, suite)
+        if args.planner:
+            rows = [json.loads(line) for line in (artifacts / "timeline.jsonl").read_text().splitlines()]
+            active = any(row.get("planner_enabled") and row.get("planner_active") and
+                         row.get("planner_candidates", 0) > 0 for row in rows)
+            if not active and result["verdict"] == "PASS":
+                result.update(verdict="FAIL", step="planner-active", expected="feasible live planner candidates",
+                              actual="probe passed without observing an enabled active planner")
+        if args.record_world and result["verdict"] != "SETUP_ERROR":
+            report.update(step="world capture", expected="consistent samples, profiles and route geometry")
+            report["world_capture"] = ride_world.extract(artifacts, instance, run)
         result["startup_ms"] += report.get("launch_ms", 0)
         report.update(result)
     except Exception as error:
@@ -407,6 +450,8 @@ def run_case(args, suite, build, index):
         print(f"Build {report['build_s']}s | deploy {report['deploy_s']}s | probe startup {report['startup_ms']}ms"
               f" | scenario {report['scenario_ms']}ms | reset {report['reset_ms']}ms")
     print(f"Artifacts: {artifacts}\nRerun: {rerun}")
+    if "world_capture" in report:
+        print("World capture:", json.dumps(report["world_capture"]))
     if report["verdict"] != "PASS":
         print(f'Diagnose: python tools/test.py --diagnose "{artifacts}"')
     if "capture" in report:

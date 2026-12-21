@@ -65,10 +65,10 @@ int main() {
     applied.usingDirectPhysics = true;
     applied.brakePedal = 1;
     RideRecorder log;
-    auto observe = [&](uint32_t ms, float speed, bool guard=false) {
+    auto observe = [&](uint32_t ms, float speed) {
         w.ego.motion.velocityMps.y = speed;
         out.replanned = ms % 200 == 0;
-        log.Observe(ms, speed, settings, state, out, {}, guard, applied);
+        log.Observe(ms, speed, settings, state, out, {}, applied);
     };
     for (unsigned ms = 0; ms < 900; ms += 100) observe(ms, 0);
     assert(!log.Enabled() && !log.Recording());
@@ -76,7 +76,7 @@ int main() {
     observe(900, 12); // wait for first complete snapshot
     assert(log.Enabled() && !log.Recording());
     for (unsigned ms = 1000; ms <= 10100; ms += 100) {
-        observe(ms, 12, ms == 6000);
+        observe(ms, 12);
         observe(ms, 12); // same-tick driver updates must not duplicate commands
     }
     assert(log.Recording());

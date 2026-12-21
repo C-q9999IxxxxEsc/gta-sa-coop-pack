@@ -31,7 +31,6 @@ enum class RideDriveMode : uint8_t {
 struct DriveTarget {
     float x{};
     float y{};
-    float fallbackZ{};
     bool valid{};
 };
 
@@ -64,7 +63,6 @@ struct WhiskerReadings {
 // Route-locking state shared by the planner adapter and its route tests.
 struct PlannerDriverState {
     size_t lastClosestSeg{};
-    uint32_t lastFallbackCmdMs{};
     uint32_t lastRoutePlanMs{};
     bool routeLocked{};
     drive::RoadPoint lockedRouteTarget{};
@@ -79,7 +77,6 @@ struct PlannerStepResult {
     bool usingDirectPhysics{};
     bool usingGpsRoute{};
     bool usingPlanner{};
-    bool staticGuardActive{};
     float steerAngle{};
     float gasPedal{};
     float brakePedal{};
@@ -105,8 +102,9 @@ bool ShouldAdoptNewRoute(const PlannerVehiclePose& pose, const DriveTarget& targ
 
 void ResetPlannerDriverState(PlannerDriverState& state);
 
-PlannerStepResult TickLivePlannerDriver(sa::CVehicle* vehicle, int vehicleHandle, sa::CPed* driver,
-                                        sa::CPed* playerPed, RideDriveMode mode, const DriveTarget& target,
+// Without usingDirectPhysics in the result, the car did not take the command and the trip must end.
+PlannerStepResult TickLivePlannerDriver(sa::CVehicle* vehicle, int vehicleHandle, RideDriveMode mode,
+                                        const DriveTarget& target,
                                         const Config& config, RideRecorder* recorder,
                                         PlannerDriverState& state, const drive::Api* driveApi,
                                         uint32_t nowMs, bool forceRouteRefresh);

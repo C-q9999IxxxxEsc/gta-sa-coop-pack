@@ -10,7 +10,7 @@ struct State {
     uint8_t boundToHost;
     uint8_t phase;               // askride::RidePhase
     uint8_t recoveryStage;       // Reserved for V1 ABI compatibility; always zero.
-    uint8_t primaryThreat;       // 1 when the optional static planner guard intervened, otherwise zero.
+    uint8_t primaryThreat;       // Reserved for V1 ABI compatibility; always zero.
     uint8_t usingDirectPhysics;
     uint8_t usingGpsRoute;
     uint8_t hurry;

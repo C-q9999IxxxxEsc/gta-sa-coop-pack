@@ -158,7 +158,7 @@ struct DowntownRide final : TrafficRide {
             << ",\"remaining_m\":" << remaining << ",\"speed_mps\":" << speed
             // Preserve the float coordinates used by the 12 m junction checks.
             << std::setprecision(9) << ",\"x\":" << pos.x << ",\"y\":" << pos.y << ",\"z\":" << pos.z
-            << ",\"threat\":" << int(rideState.primaryThreat) << ",\"steer\":" << rideState.steerAngle
+            << ",\"steer\":" << rideState.steerAngle
             << ",\"target_mps\":" << rideState.targetSpeedMps << ",\"route_nodes\":" << rideState.routeNodes
             << ",\"phase\":" << int(rideState.phase) << ",\"hurry\":" << int(rideState.hurry);
     }

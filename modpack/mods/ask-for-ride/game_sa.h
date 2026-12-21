@@ -251,11 +251,6 @@ inline bool IsVehicleValid(CVehicle* v) {
     return pool->byteMap[idx] >= 0;
 }
 
-inline float FindGroundZFor3DCoord(float x, float y, float z, bool& found) {
-    found = false;
-    return Call<0x5696C0, float>(x, y, z, &found, static_cast<CEntity**>(nullptr));
-}
-
 inline bool ProcessLineOfSight(const CVector& from, const CVector& to, CColPoint& outCol, CEntity*& outEntity,
                                bool buildings, bool vehicles, bool peds, bool objects, bool dummies,
                                CEntity* ignoreEntity = nullptr) {
@@ -342,7 +337,6 @@ private:
 };
 
 namespace op {
-constexpr uint16_t CAR_GOTO_COORDINATES = 0x00A7;
 constexpr uint16_t CAR_WANDER_RANDOMLY = 0x00A8;
 constexpr uint16_t SET_CAR_COORDINATES = 0x00AB;
 constexpr uint16_t SET_CAR_CRUISE_SPEED = 0x00AD;

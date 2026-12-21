@@ -137,10 +137,6 @@ Config ParseConfigText(const std::string& text) {
 
         if (section.empty() || section == "GENERAL") {
             if (key == "ENABLED") cfg.enabled = ParseBool(val, cfg.enabled);
-            else if (key == "NORMALCRUISESPEED") cfg.normalCruiseSpeed = ParseFloat(val, cfg.normalCruiseSpeed, 4.0f, 60.0f);
-            else if (key == "HURRYCRUISESPEED") cfg.hurryCruiseSpeed = ParseFloat(val, cfg.hurryCruiseSpeed, 6.0f, 80.0f);
-            else if (key == "NORMALDRIVINGSTYLE") cfg.normalDrivingStyle = ParseInt(val, cfg.normalDrivingStyle, 0, 3);
-            else if (key == "HURRYDRIVINGSTYLE") cfg.hurryDrivingStyle = ParseInt(val, cfg.hurryDrivingStyle, 0, 3);
             else if (key == "ARRIVALRADIUS") cfg.arrivalRadius = ParseFloat(val, cfg.arrivalRadius, 5.0f, 60.0f);
             else if (key == "WAYPOINTAUTOCLEARGRACERADIUS") {
                 cfg.waypointAutoClearGraceRadius = ParseFloat(val, cfg.waypointAutoClearGraceRadius, 0.0f, 120.0f);
@@ -151,7 +147,6 @@ Config ParseConfigText(const std::string& text) {
         } else if (section == "PLANNER") {
             if (key == "DEBUGLOGGING") cfg.debugLogging = ParseBool(val, cfg.debugLogging);
             else if (key == "MAXLOGMIB") cfg.maxLogMiB = ParseInt(val, cfg.maxLogMiB, 1, 1024);
-            else if (key == "WHISKERGUARD") cfg.planner.whiskerGuard = ParseBool(val, cfg.planner.whiskerGuard);
             else if (key == "HARDPREDICTEDCOLLISIONS") cfg.planner.hardPredictedCollisions = ParseBool(val, cfg.planner.hardPredictedCollisions);
             else if (key == "HARDSTATICOBSTACLES") cfg.planner.hardStaticObstacles = ParseBool(val, cfg.planner.hardStaticObstacles);
             else if (key == "HARDTRACKINGCUTOFF") cfg.planner.hardTrackingCutoff = ParseBool(val, cfg.planner.hardTrackingCutoff);
@@ -214,9 +209,6 @@ Config ParseConfigText(const std::string& text) {
         }
     }
 
-    if (cfg.hurryCruiseSpeed < cfg.normalCruiseSpeed) {
-        cfg.hurryCruiseSpeed = cfg.normalCruiseSpeed;
-    }
     if (cfg.waypointAutoClearGraceRadius > 0.0f && cfg.waypointAutoClearGraceRadius < cfg.arrivalRadius) {
         cfg.waypointAutoClearGraceRadius = cfg.arrivalRadius;
     }

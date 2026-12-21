@@ -10,11 +10,6 @@ constexpr int kUseHostKey = 0;
 struct Config {
     bool enabled = true;
 
-    float normalCruiseSpeed = 18.0f;
-    float hurryCruiseSpeed = 38.0f;
-    int normalDrivingStyle = 0;
-    int hurryDrivingStyle = 2;
-
     float arrivalRadius = 18.0f;
     float waypointAutoClearGraceRadius = 45.0f;
     float boardingTimeoutSeconds = 14.0f;

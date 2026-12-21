@@ -9,7 +9,7 @@
 namespace coop::test {
 
 // Live GTA SA 1.0 US probe on San Fierro's sloped streets (using Bobcat model 422 from user's repro):
-// Verifies pitch-aware world whiskers & drivable-slope filtering prevent false uphill wall stops,
+// Verifies slopes do not cause false uphill wall stops,
 // and route hysteresis keeps the driver cleanly on its committed road route up/down San Fierro hills.
 struct AskForRideSanFierroHillRide final : Scenario {
     // San Fierro Doherty -> uphill north-west along Garcia/Queens road toward (-2151, -74) (~220 m with slopes).

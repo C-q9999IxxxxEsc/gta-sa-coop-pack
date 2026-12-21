@@ -18,7 +18,7 @@ public:
     void Stop();
     void Observe(uint32_t now, float speed, const Config& settings,
                  const PlannerRuntimeState& planner, const PlannerRuntimeOutput& planned,
-                 const WhiskerReadings& rays, bool hardStop, const PlannerStepResult& result);
+                 const WhiskerReadings& rays, const PlannerStepResult& result);
 
 private:
     void Append(const std::vector<char>& record);

@@ -42,15 +42,15 @@ The separate `CoopGetPlayerDriveApiV1` export uses the same API layout. GTA 1.0 
 `CAutomobile::ProcessControlInputs` (`0x6AD690`) through the virtual call at `0x6B4CD4`.
 The hook lets GTA process inputs first, then applies the command only while the local player
 remains the driver of the same owned car. Manual input and forced braking take priority.
-Only NPC rides fall back to GTA's stock waypoint-driving commands when the bridge is unavailable.
+Both NPC rides and driver-seat AI need the bridge. Without it the request is refused with a message.
+If the game rejects a command mid-trip, the trip ends.
 
 ## Live trajectory planner
 
 The live trajectory planner is always used for ride driving. At the configured interval the
 planner copies the current GPS route and nearby live GTA pools into owning world snapshots,
 predicts nearby vehicles and pedestrians, checks candidate trajectories, then runs `FollowPlan`
-on every game tick to refresh the co-op physics override. `WhiskerGuard=1` adds
-an optional static-wall speed/stop guard.
+on every game tick to refresh the co-op physics override.
 
 The planner applies a selected trajectory only when its hard feasibility checks pass. If route
 geometry is missing, no safe candidate is available, or the plan expires, it brakes and retries;
@@ -139,8 +139,7 @@ space, move, register new wasted drive effort or have a reverse arc become safe 
 attempt. Replanning preserves
 the reverse distance, initial clearance budget and wiggle start. Reverse enforces predicted
 traffic clearance even with `HardPredictedCollisions=0`.
-With `WhiskerGuard=1`, the rear rays guard reverse travel. Incident replays use the same gate;
-set `trajectory.reverseOnStaticStall` to `false` to compare against forward-only recovery.
+In offline simulation, set `trajectory.reverseOnStaticStall` to `false` to compare against forward-only recovery.
 
 The planner works backwards from each bend, reducing available braking as cornering uses more
 grip. It applies the slope contribution separately. The approach assumes normal braking
@@ -219,8 +218,8 @@ the GPS preview available at each rollout's start. Neither mode simulates collis
   the dashed white line joins the forecast position (orange) and interpolated observation (green)
   at the first predicted conflict. A large miss warrants investigation; traffic can react to the ride.
 - `decisions.jsonl` has one record per replan. `selected` is the planner's index, including any
-  withheld fallback. `ticks` contains pre-guard controls, sensor ranges, final commands and bridge
-  acceptance. Candidate samples are `[seconds,x,y,z,heading,speed,acceleration,curvature,steer,gas,brake,distance]`.
+  withheld fallback. `ticks` contains planned controls, wall-ray ranges, final commands and bridge
+  acceptance. `guard` is always `none` unless the recording predates removal of the wall guard. Candidate samples are `[seconds,x,y,z,heading,speed,acceleration,curvature,steer,gas,brake,distance]`.
   Forecast samples are `[seconds,x,y,z,heading,speed,sigmaLong,sigmaLat,sigmaHeading]` in SI units.
   Conflict errors require a continuous same-model track through the forecast time.
 - **Closed-loop sim** starts from the first observation. Use `--start-frame N` in `ride_sim` to

@@ -59,7 +59,6 @@ struct AskForRideWaypointAndExit final : Scenario {
     float finalGas = 0.0f;
     float finalBrake = 0.0f;
     float finalSteerRad = 0.0f;
-    uint32_t finalPrimaryThreat = 0;
     float maxDrivenDist = 0.0f;
     float minDistToDest = 9999.0f;
     uint32_t maxRouteNodes = 0;
@@ -122,7 +121,6 @@ struct AskForRideWaypointAndExit final : Scenario {
         finalGas = rideState.gasPedal;
         finalBrake = rideState.brakePedal;
         finalSteerRad = rideState.steerAngle;
-        finalPrimaryThreat = rideState.primaryThreat;
         finalPlannerTargetMps = plannerState.targetSpeedMps;
         finalSelectedTargetMps = plannerState.selectedTargetSpeedMps;
         finalSelectedProfile = plannerState.selectedProfile;
@@ -324,8 +322,7 @@ struct AskForRideWaypointAndExit final : Scenario {
             << ",\"final_selected_path_family\":" << finalSelectedPathFamily
             << ",\"final_gas\":" << finalGas
             << ",\"final_brake\":" << finalBrake
-            << ",\"final_steer_rad\":" << finalSteerRad
-            << ",\"final_primary_threat\":" << finalPrimaryThreat;
+            << ",\"final_steer_rad\":" << finalSteerRad;
     }
 };
 

@@ -64,16 +64,14 @@ void WriteLog(const char* status, const askride::Config& cfg, bool hookTick) {
     std::fprintf(f,
                  "AskForRide.asi status: %s (PID %lu)\n"
                  "Enabled: %s\n"
-                 "Speeds: Normal=%.1f (style %d) Hurry=%.1f (style %d)\n"
+                 "Speeds: Normal=%.1f Hurry=%.1f m/s\n"
                  "ArrivalRadius: %.1fm (WaypointAutoClearGrace: %.1fm)\n"
                  "Hook: GameProcess=%s\n",
                  status,
                  static_cast<unsigned long>(GetCurrentProcessId()),
                  cfg.enabled ? "YES" : "NO",
-                 cfg.normalCruiseSpeed,
-                 cfg.normalDrivingStyle,
-                 cfg.hurryCruiseSpeed,
-                 cfg.hurryDrivingStyle,
+                 cfg.planner.normalSpeedMps,
+                 cfg.planner.hurrySpeedMps,
                  cfg.arrivalRadius,
                  cfg.waypointAutoClearGraceRadius,
                  hookTick ? "OK" : "FAILED");
@@ -124,7 +122,7 @@ __declspec(dllexport) bool __cdecl HotReloadInit(const hotreload::HotReloadConte
         char msg[160];
         std::snprintf(msg, sizeof(msg), "Init gen=%u enabled=%d bound=%d speed=%.0f/%.0f",
                       ctx->generation, cfg.enabled ? 1 : 0, askride::IsBoundToHost() ? 1 : 0,
-                      cfg.normalCruiseSpeed, cfg.hurryCruiseSpeed);
+                      cfg.planner.normalSpeedMps, cfg.planner.hurrySpeedMps);
         ctx->logFn("AskForRide", msg);
     }
     return true;
@@ -137,7 +135,7 @@ __declspec(dllexport) void __cdecl HotReloadOnConfigChanged(const hotreload::Hot
     if (ctx->logFn) {
         char msg[160];
         std::snprintf(msg, sizeof(msg), "Config reloaded enabled=%d speed=%.0f/%.0f arrival=%.1fm",
-                      cfg.enabled ? 1 : 0, cfg.normalCruiseSpeed, cfg.hurryCruiseSpeed, cfg.arrivalRadius);
+                      cfg.enabled ? 1 : 0, cfg.planner.normalSpeedMps, cfg.planner.hurrySpeedMps, cfg.arrivalRadius);
         ctx->logFn("AskForRide", msg);
     }
 }

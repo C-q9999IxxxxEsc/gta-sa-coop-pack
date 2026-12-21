@@ -27,7 +27,6 @@ using drive::RoadPoint;
 void TestPlayerDriveHandoff() {
     // SampleVehiclePose reads the placement and velocity via the 1.0 US vehicle view.
     struct CarFixture : sa::CVehicle { unsigned char fields[0xA18]; } car{};
-    sa::CPed player{};
     PlannerDriverState state;
     drive::Api api{};
     api.setControlOverride = [](int32_t handle, const drive::ControlOverride* cmd) {
@@ -35,18 +34,18 @@ void TestPlayerDriveHandoff() {
         return 1;
     };
     auto hold = [&] {
-        return TickLivePlannerDriver(&car, 42, &player, &player, RideDriveMode::HoldStopped,
+        return TickLivePlannerDriver(&car, 42, RideDriveMode::HoldStopped,
                                      {}, {}, nullptr, state, &api, 5000, true);
     };
     assert(hold().usingDirectPhysics);
     api.setControlOverride = [](int32_t, const drive::ControlOverride*) { return 0; };
     assert(!hold().usingDirectPhysics);
-    // A missing bridge must never issue a scripted NPC cruise or goto command.
+    // Without the bridge the driver reports no control. A script command would crash here.
     api.setControlOverride = nullptr;
     assert(!hold().usingDirectPhysics);
-    const auto result = TickLivePlannerDriver(&car, 42, &player, &player, RideDriveMode::DrivingNormal,
-                                              {0, 100, 0, true}, {}, nullptr, state, nullptr, 5000, true);
-    assert(!result.usingDirectPhysics && state.lastFallbackCmdMs == 0);
+    const auto result = TickLivePlannerDriver(&car, 42, RideDriveMode::DrivingNormal,
+                                              {0, 100, true}, {}, nullptr, state, nullptr, 5000, true);
+    assert(!result.usingDirectPhysics && !result.usingPlanner);
 }
 
 PlannerVehiclePose MakeNorthPose(float x, float y, float speedMps) {
@@ -2491,10 +2490,6 @@ int main() {
         "; AskForRide config test\n"
         "[General]\n"
         "Enabled=1\n"
-        "NormalCruiseSpeed=20.0\n"
-        "HurryCruiseSpeed=15.0 ; clamped up to NormalCruiseSpeed\n"
-        "NormalDrivingStyle=1\n"
-        "HurryDrivingStyle=9 ; clamped to 3\n"
         "ArrivalRadius=22.0\n"
         "WaypointAutoClearGraceRadius=10.0 ; clamped up to ArrivalRadius\n"
         "BoardingTimeoutSeconds=12.0\n"
@@ -2525,10 +2520,6 @@ int main() {
         "ExitKey=SPACE\n";
     Config cfg = ParseConfigText(ini);
     assert(cfg.enabled == true);
-    assert(std::fabs(cfg.normalCruiseSpeed - 20.0f) < 0.01f);
-    assert(std::fabs(cfg.hurryCruiseSpeed - 20.0f) < 0.01f);
-    assert(cfg.normalDrivingStyle == 1);
-    assert(cfg.hurryDrivingStyle == 3);
     assert(std::fabs(cfg.arrivalRadius - 22.0f) < 0.01f);
     assert(std::fabs(cfg.waypointAutoClearGraceRadius - 22.0f) < 0.01f);
     assert(std::fabs(cfg.boardingTimeoutSeconds - 12.0f) < 0.01f);
@@ -2597,7 +2588,7 @@ int main() {
     assert(!IsDrivableGroundHit(0.95f, 14.2f, 14.0f, true));
 
     PlannerDriverState routeState{};
-    DriveTarget farDest{0.0f, 500.0f, 14.0f, true};
+    DriveTarget farDest{0.0f, 500.0f, true};
     std::vector<RoadPoint> routeA = {{0.0f, 0.0f}, {0.0f, 200.0f}, {0.0f, 500.0f}};
     std::vector<RoadPoint> routeB = {{0.0f, 0.0f}, {80.0f, 100.0f}, {80.0f, 400.0f}, {0.0f, 500.0f}};
     assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 5.0f, 12.0f), farDest, routeState,
@@ -2611,7 +2602,7 @@ int main() {
     // Ignore GPS tie-breaks while committed to a valid route.
     assert(!ShouldAdoptNewRoute(MakeNorthPose(2.0f, 40.0f, 15.0f), farDest, routeState,
                                 routeB, 1.0f, 6000, false));
-    DriveTarget newDest{200.0f, 500.0f, 14.0f, true};
+    DriveTarget newDest{200.0f, 500.0f, true};
     assert(ShouldAdoptNewRoute(MakeNorthPose(2.0f, 40.0f, 15.0f), newDest, routeState,
                                routeB, 1.0f, 2000, false));
 

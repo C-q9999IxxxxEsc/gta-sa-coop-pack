@@ -210,7 +210,7 @@ void RideRecorder::Stop() {
 
 void RideRecorder::Observe(uint32_t now, float speed, const Config& settings,
                             const PlannerRuntimeState& planner, const PlannerRuntimeOutput& planned,
-                            const WhiskerReadings& rays, bool hardStop, const PlannerStepResult& res) {
+                            const WhiskerReadings& rays, const PlannerStepResult& res) {
     if (!Enabled() || planner.history.empty()) return;
     if (lastTick && now == *lastTick) return;
     if (lastTick && now < *lastTick) { Stop(); return; }
@@ -218,13 +218,13 @@ void RideRecorder::Observe(uint32_t now, float speed, const Config& settings,
     if (!Enabled() || (!planned.replanned && !Recording())) return;
     lastTick = now;
 
-    // Include intervening control ticks: a guard can take over between two replans.
+    // Include the control ticks between two replans.
     Writer{ticks}.Put(now, speed, planned.targetSpeedMps, float(planned.control.steerRad),
         float(planned.control.gas), float(planned.control.brake), planned.control.handbrake,
         planned.lateralErrorM, planned.headingErrorRad, planned.planExpired,
         rays.frontLeftOuterDist, rays.frontLeftInnerDist, rays.frontCenterDist,
         rays.frontRightInnerDist, rays.frontRightOuterDist, rays.rearLeftDist, rays.rearRightDist,
-        uint8_t(hardStop ? 2 : res.staticGuardActive ? 1 : 0),
+        uint8_t{0}, // retired wall guard
         res.targetSpeedMps, res.steerAngle, res.gasPedal, res.brakePedal, res.handbrake,
         res.usingDirectPhysics);
     if (!planned.replanned) return;

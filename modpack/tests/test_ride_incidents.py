@@ -45,7 +45,8 @@ class IncidentTests(unittest.TestCase):
             self.assertEqual([t["game_ms"] for row in rows for t in row["ticks"]], list(range(1000, 10200, 100)))
             trigger = rows[25]
             self.assertEqual(trigger["config"]["trajectory"]["clearanceRecoveryM"], 4)
-            self.assertEqual(trigger["reason"], "wall sensor hard_stop")
+            self.assertEqual(trigger["reason"], "no feasible trajectory: brake (fallback withheld)")
+            self.assertEqual({t["guard"] for row in rows for t in row["ticks"]}, {"none"})
             self.assertEqual(len(trigger["ticks"]), 2)
             self.assertEqual([t["game_ms"] for t in trigger["ticks"]], [6000, 6100])
             self.assertEqual(trigger["top_conflict"]["handle"], 22)
@@ -93,3 +94,7 @@ class IncidentTests(unittest.TestCase):
         alt = d["farther_alternative"]
         self.assertEqual((alt["index"], alt["extra_travel_m"], alt["extra_cost"]), (1, 7, .5))
         self.assertEqual(alt["cost_deltas"], {"progress": -1, "comfort": 1.5})
+        # Older recordings may contain stops by the retired wall guard.
+        d["ticks"][0]["guard"] = "hard_stop"
+        ride_incidents.explain(d, {}, 0)
+        self.assertEqual(d["reason"], "wall sensor hard_stop")

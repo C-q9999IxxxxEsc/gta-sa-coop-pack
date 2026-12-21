@@ -5,7 +5,6 @@
 namespace askride {
 
 struct PlannerSettings {
-    bool whiskerGuard = false;
     bool hardPredictedCollisions = false;
     bool hardStaticObstacles = true;
     bool hardTrackingCutoff = true;

@@ -76,9 +76,7 @@ struct TrajectoryConfig {
     // Nor does a parked vehicle get the margin for where traffic may drift.
     bool clearCloseParked = false;
     bool hardStaticObstacles = true;
-    // Historical config names retained for recorded incidents and simulator overrides.
-    bool allowReverseEscape = false;
-    bool reverseOnStaticStall = false;
+    bool reverseOnStaticStall = false; // allow UNSTICK
 
     // Soft desirability buffers & normalized weights
     float softStaticBufferM = 0.85f;

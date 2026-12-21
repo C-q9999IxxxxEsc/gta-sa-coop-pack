@@ -71,14 +71,13 @@ class TrajectoryPlanningTests(unittest.TestCase):
         rec.routes[3] = replace(route, nodes=route.nodes[1:])
         self.assertEqual(ride_sim.select_primary_route(rec, first).nodes, route.nodes)
 
-    def test_sim_config_overrides_are_validated_and_reach_native_planner(self):
+    def test_sim_config_overrides_are_validated(self):
         merged = ride_sim.merge_config_overrides(
-            ride_sim.AGGRESSIVE_OVERRIDES,
+            {"trajectory": {"hardPedMarginM": -1.5, "desiredSpeedMps": 31.3}},
             {"trajectory": {"desiredSpeedMps": 24.0}, "follow": {"speedKp": 3.2}},
         )
         self.assertEqual(merged["trajectory"]["hardPedMarginM"], -1.5)
         self.assertEqual(merged["trajectory"]["desiredSpeedMps"], 24.0)
-        self.assertEqual(ride_sim.SIM_MODES["aggressive"][3], "aggressive")
         with self.assertRaises(ValueError):
             ride_sim.merge_config_overrides({}, {"trajectory": {"notASetting": 1.0}})
         with self.assertRaises(ValueError):
@@ -142,11 +141,8 @@ class TrajectoryPlanningTests(unittest.TestCase):
             html = viewer(self.folder, self.summary, generate=gen)
             text = html.read_text(encoding="utf-8")
             self.assertIn('"trajectories":', text)
-            self.assertIn('value="trajectories"', text)
-            self.assertIn('value="sim"', text)
             self.assertIn('"source":null', text)
             self.assertIn('"perturbed":', text)
-            self.assertIn('"aggressive":', text)
 
 
 if __name__ == "__main__":

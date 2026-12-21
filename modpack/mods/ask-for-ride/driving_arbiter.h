@@ -6,7 +6,7 @@ namespace askride::planning {
 
 class DrivingArbiter {
     DrivingMode mode_ = DrivingMode::Flow;
-    std::optional<Vec2> anchor_, lastPos_, exitPos_, blockedPos_;
+    std::optional<Vec2> lastPos_, exitPos_, blockedPos_;
     float exitHeading_{}, missedDistM_{}, reverseMissedM_{}, blockedRearM_{};
     bool enteredWithOpening_{};
     UnstickState unstick_;

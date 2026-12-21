@@ -5,8 +5,6 @@ using namespace collision;
 
 DrivingMode DrivingArbiter::Update(ArbiterSensors& s, const FlowDiagnostics& flow,
                                    const ThreadDiagnostics& thread, uint32_t nowMs) {
-    if (!anchor_ || Length(s.egoPos-*anchor_) > .6f) anchor_ = s.egoPos;
-    s.anchoredDispM = Length(s.egoPos-*anchor_);
     const auto delta = s.egoPos - lastPos_.value_or(s.egoPos);
     lastPos_ = s.egoPos;
     const float deficit = std::max(0.f, s.expectedSpeedMps-s.egoSpeedMps)*s.dt;
@@ -83,8 +81,7 @@ void DrivingSupervisor::Sense(const Vehicle& ego, uint32_t now, const Trajectory
                               const AxlePhysics& physics) {
     const float dt = lastTickMs_ ? std::min(.25f, float(now-*lastTickMs_)*.001f) : 0.f;
     sensors_ = field_.Sense(ego,dt);
-    sensors_.allowUnstick &= (cfg.reverseOnStaticStall || cfg.allowReverseEscape) &&
-                             cfg.hardStaticObstacles && cfg.clearanceRecoveryM > 0.f;
+    sensors_.allowUnstick &= cfg.reverseOnStaticStall && cfg.hardStaticObstacles && cfg.clearanceRecoveryM > 0.f;
     thread_ = {};
     if (sensors_.allowUnstick && (sensors_.egoSpeedMps < .8f || Mode() == DrivingMode::Unstick))
         thread_ = field_.ProbeForward(ego, physics, cfg.hardStaticMarginM);

@@ -287,7 +287,7 @@ def main():
     parser.add_argument("--all", action="store_true", help="combine all ride recordings under this directory")
     parser.add_argument("--source", type=Path, help="alternate C++ implementation of GeneratePaths")
     parser.add_argument("--config", type=Path, help="JSON generation overrides")
-    parser.add_argument("--sim-config-json", type=Path, help="JSON algorithm overrides for the aggressive offline simulation")
+    parser.add_argument("--sim-config-json", type=Path, help="JSON algorithm overrides for the offline simulation")
     parser.add_argument("--sim-prediction-model", choices=list(ride_predict.MODELS), default="road",
                         help="discrete prediction model used by the closed-loop simulation")
     parser.add_argument("--output", type=Path, help="destination HTML file")

@@ -7,7 +7,7 @@ struct ArbiterSensors {
     Vec2 egoPos;
     float headingRad{}, egoSpeedMps{}, dt{};
     float commandedThrottle{}, expectedSpeedMps{};
-    float anchoredDispM{}, clearAheadM{}, clearBehindM{}, initialFixedGapM = 1e6f;
+    float clearAheadM{}, clearBehindM{}, initialFixedGapM = 1e6f;
     bool obliqueNpcLock{};
     bool allowUnstick = true;
 };

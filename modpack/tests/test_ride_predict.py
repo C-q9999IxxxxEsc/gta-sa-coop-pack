@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 import math
 import tempfile
@@ -70,11 +71,17 @@ class WorldPredictionTests(unittest.TestCase):
         self.assertEqual((hint0.forward_lanes, hint0.opposite_lanes), (1, 1))
         self.assertEqual(hint0.median_half_width_m, 0.0)
 
-        # Inject a teleport jump at frame 10 and verify segment split
-        gt = rp.build_ground_truth_segments(snaps)
-        seg, idx = gt[(0, 10, 0)]
-        self.assertEqual(len(seg), 25)
-        self.assertEqual(idx, 0)
+        for jump, length in ((0, 25), (50, 10)):
+            moved = []
+            for i, snap in enumerate(snaps):
+                car = snap.vehicles[0]
+                pose = car.motion.pose
+                x, y, z = pose.position
+                pose = replace(pose, position=type(pose.position)(x + (jump if i >= 10 else 0), y, z))
+                car = replace(car, motion=replace(car.motion, pose=pose))
+                moved.append(replace(snap, vehicles=(car, *snap.vehicles[1:])))
+            seg, idx = rp.build_ground_truth_segments(moved)[(0, 10, 0)]
+            self.assertEqual((len(seg), idx), (length, 0))
 
     def test_native_predict_causality_and_viewer_overlay(self):
         from tools import build
@@ -99,7 +106,6 @@ class WorldPredictionTests(unittest.TestCase):
             html = viewer(self.folder, self.summary, generate=gen)
             text = html.read_text(encoding="utf-8")
             self.assertIn('"prediction":', text)
-            self.assertIn('value="prediction"', text)
 
 
 if __name__ == "__main__":

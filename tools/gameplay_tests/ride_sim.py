@@ -18,10 +18,9 @@ TRAFFIC_MODES = {
 }
 
 SIM_MODES = {
-    "reactive": ("reactive", 1.0, 1.0, "balanced", "S1 · Yielding replay"),
-    "raw": ("raw", 1.0, 1.0, "balanced", "S2 · Raw log-replay traffic (nominal)"),
-    "perturbed": ("reactive", 0.8, 0.8, "balanced", "S3 · Yielding · −20% grip & thrust"),
-    "aggressive": ("reactive", 1.0, 1.0, "aggressive", "A1 · Aggressive · Yielding replay"),
+    "reactive": ("reactive", 1.0, 1.0, "S1 · Yielding replay"),
+    "raw": ("raw", 1.0, 1.0, "S2 · Raw log-replay traffic (nominal)"),
+    "perturbed": ("reactive", 0.8, 0.8, "S3 · Yielding · −20% grip & thrust"),
 }
 DEADLINES = {"ask-for-ride/downtown-junction": 35, "ask-for-ride/downtown-traffic": 120}
 ARRIVAL_RADIUS_M = 15.0
@@ -29,12 +28,6 @@ ARRIVAL_RADIUS_M = 15.0
 FAMILIES = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")
 PROFILES = ("cruise", "moderate", "slow", "follow", "comfort_stop", "emergency_stop", "prev_tail", "reverse_escape")
 STATUSES = ("feasible", "fallback", "none")
-
-# Offline-only tuning profile, kept as JSON so it can be copied and edited.
-# It deliberately permits pedestrian overlap; the independent audit remains on.
-AGGRESSIVE_OVERRIDES = json.loads(
-    Path(__file__).with_name("ride_sim_aggressive.json").read_text(encoding="utf-8")
-)
 
 _FLOAT_CONFIG_KEYS = {
     "path": {
@@ -76,7 +69,7 @@ _FLOAT_CONFIG_KEYS = {
 _BOOL_CONFIG_KEYS = {
     "path": {"allowOccupiedBypass"},
     "prediction": {"includeVehicles", "includePedestrians", "includeEgoAsLeader"},
-    "trajectory": {"checkTerminalStop", "allowReverseEscape", "reverseOnStaticStall", "hardPredictedCollisions",
+    "trajectory": {"checkTerminalStop", "reverseOnStaticStall", "hardPredictedCollisions",
                    "hardStaticObstacles", "hardTrackingCutoff"},
     "follow": set(),
 }
@@ -415,8 +408,8 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
                    desired_speed_mps=18.0, sim_dt_sec=0.04, replan_every=3, max_sim_sec=None,
                    arrival_radius_m=ARRIVAL_RADIUS_M, grip_scale=None, thrust_scale=None, brake_scale=1.0,
                    config_overrides=None, exe=None):
-    traffic, grip, thrust, profile_name, _ = SIM_MODES[mode_name]
-    profile = AGGRESSIVE_OVERRIDES if profile_name == "aggressive" else {}
+    traffic, grip, thrust, _ = SIM_MODES[mode_name]
+    recorded_config = {}
     snapshots = list(recording.snapshots()) if snapshots is None else snapshots
     if len(snapshots) < 2:
         return None
@@ -425,13 +418,12 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
         return None
     incident = getattr(recording, "incident", None)
     if incident:
-        profile = merge_config_overrides(incident["config"], profile)
-        profile_name = "incident" if profile_name == "balanced" else "incident+aggressive"
+        recorded_config = incident["config"]
         replan_every = max(1, round(incident["replan_ms"] / (sim_dt_sec * 1000)))
         arrival_radius_m = incident["arrival_m"]
         if max_sim_sec is None:
             max_sim_sec = (snapshots[-1].elapsed_ms - snapshots[0].elapsed_ms) / 1000
-    resolved_overrides = merge_config_overrides(profile, config_overrides)
+    resolved_overrides = merge_config_overrides(recorded_config, config_overrides)
 
     exe = exe or sim_exe()
     packet = encode_sim_packet(
@@ -511,7 +503,7 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
         outside[0] += separation > snap.coverage.vehicles_m
         outside[1] += separation > snap.coverage.pedestrians_m
     kpis.update(deadline_sec=deadline, deferred_spawns=deferred, arrival_radius_m=arrival_radius_m,
-                driver_profile=profile_name, prediction_model=pred_model,
+                prediction_model=pred_model,
                 config_overrides=resolved_overrides,
                 outside_vehicle_radius_sec=round(outside[0]*sim_dt_sec, 2),
                 outside_pedestrian_radius_sec=round(outside[1]*sim_dt_sec, 2),
@@ -531,7 +523,7 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
     )
 
 
-def sim_overlay(recording, snapshots, *, modes=("reactive", "raw", "perturbed", "aggressive"),
+def sim_overlay(recording, snapshots, *, modes=tuple(SIM_MODES),
                 pred_model="road", config_overrides=None, exe=None):
     """Keep the simulator clock, including every contact and the post-recording tail."""
     route = select_primary_route(recording, snapshots[0]) if len(snapshots) >= 2 else None
@@ -544,8 +536,7 @@ def sim_overlay(recording, snapshots, *, modes=("reactive", "raw", "perturbed", 
     out_modes = {}
     for key in modes:
         res = run_simulation(recording, snapshots, mode_name=key, pred_model=pred_model,
-                             config_overrides=config_overrides if key == "aggressive" else None,
-                             exe=exe)
+                             config_overrides=config_overrides, exe=exe)
         if res is None:
             continue
 
@@ -595,8 +586,7 @@ def sim_overlay(recording, snapshots, *, modes=("reactive", "raw", "perturbed", 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="+", type=Path, help="recording directories to simulate")
-    parser.add_argument("--modes", nargs="+", default=["reactive", "raw", "perturbed"],
-                        choices=list(SIM_MODES.keys()))
+    parser.add_argument("--modes", nargs="+", default=list(SIM_MODES), choices=list(SIM_MODES))
     parser.add_argument("--speed", type=float, help="override trajectory desired speed (m/s)")
     parser.add_argument("--start-frame", type=int, default=0, help="start an incident replay at this recorded replan")
     parser.add_argument("--prediction-model", choices=list(PRED_MODELS), default="road")

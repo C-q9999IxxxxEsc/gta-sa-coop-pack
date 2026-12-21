@@ -279,7 +279,6 @@ void ApplyConfigOverrides(const std::vector<ConfigOverride>& values,
     addBool("trajectory.hardPredictedCollisions", trajectory.hardPredictedCollisions);
     addBool("trajectory.hardStaticObstacles", trajectory.hardStaticObstacles);
     addBool("trajectory.hardTrackingCutoff", trajectory.hardTrackingCutoff);
-    addBool("trajectory.allowReverseEscape", trajectory.allowReverseEscape);
     addBool("trajectory.reverseOnStaticStall", trajectory.reverseOnStaticStall);
     add("trajectory.softStaticBufferM", trajectory.softStaticBufferM);
     add("trajectory.softDynamicBufferM", trajectory.softDynamicBufferM);

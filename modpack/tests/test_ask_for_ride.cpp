@@ -952,9 +952,8 @@ void TestArbiterSensorsAndTransitions() {
     assert(arbiter.Retreat().targetReverseDistM == 3.f);
     s.egoPos.x = .4f;
     assert(tick() == Mode::Unstick && arbiter.Retreat().reversedDistM == 0.f);
-    assert(std::abs(s.anchoredDispM-.4f)<.001f);
     s.egoPos.y = -1.f;
-    assert(tick() == Mode::Unstick && s.anchoredDispM == 0.f);
+    assert(tick() == Mode::Unstick);
     s.egoPos.y = -3.f;
     assert(tick() == Mode::Thread);
     assert(tick() == Mode::Unstick && arbiter.Retreat().targetReverseDistM == 4.f);
@@ -1979,7 +1978,6 @@ void TestTrackingCosts() {
 void TestReverseEscapeRollout() {
     namespace p = askride::planning;
     p::TrajectoryConfig cfg;
-    cfg.allowReverseEscape = true;
     cfg.dtSec = .05f;
     cfg.horizonSec = 2.5f;
     auto physics = p::AdmiralAxlePhysics();
@@ -2053,7 +2051,6 @@ void TestReverseEscapeRollout() {
             w.ego.gear = car.gear;
         }
     }
-    cfg.allowReverseEscape = false;
     for (const auto& c : p::GenerateTrajectories(w, {}, {}, cfg, physics, &previous))
         assert(c.profile != p::SpeedProfileKind::ReverseEscape && c.profile != p::SpeedProfileKind::PreviousTail);
 }

@@ -155,7 +155,7 @@ def interpolate(a, b, fraction):
     return point
 
 
-def replay(segment, exe, *, grade_mode=None, roads=None, axles=False):
+def replay(segment, exe, *, grade_mode=None, roads=None):
     """Interpolate both traces to the same timestamps, never across trial resets."""
     packet = bytearray()
     profile = segment[0].handling
@@ -175,8 +175,6 @@ def replay(segment, exe, *, grade_mode=None, roads=None, axles=False):
             for point in points:
                 packet.extend(struct.pack("<3d", *point))
     command = [exe] if grade_mode is None else [exe, "--"+grade_mode]
-    if axles:
-        command.append("--axles")
     data = subprocess.check_output(command, input=packet, timeout=30)
     predictions = struct.iter_unpack("<4d", data)
     for i, start in enumerate(segment):
@@ -219,7 +217,7 @@ def simulator():
                                  [mod], optimized=True)
 
 
-def analyze(directory, summary, frames=None, *, grade_mode=None, axles=False, instance=None):
+def analyze(directory, summary, frames=None, *, grade_mode=None, instance=None):
     exe = simulator()
     calibration = summary["scenario"] in CALIBRATIONS
     legacy_handling = handling_profiles(instance) if instance else None
@@ -229,8 +227,6 @@ def analyze(directory, summary, frames=None, *, grade_mode=None, axles=False, in
     options = {}
     # Never export diagnostics which depend on future measured motion.
     field = {None: "physics", "route-grade": "routePhysics", "route-surface": "surfacePhysics"}[grade_mode]
-    if axles:
-        field += "Axles"
     if grade_mode:
         options = dict(grade_mode=grade_mode, roads=grade_routes(directory, summary["run_id"]))
     all_errors = {ms: [] for ms in HORIZONS}
@@ -240,12 +236,12 @@ def analyze(directory, summary, frames=None, *, grade_mode=None, axles=False, in
     for key, group in groupby(samples, lambda t: t.segment):
         segment = list(group)
         errors = {ms: [] for ms in HORIZONS}
-        for start, trace in zip(segment, replay(segment, exe, axles=axles, **options), strict=True):
+        for start, trace in zip(segment, replay(segment, exe, **options), strict=True):
             if frames is not None:
                 origin = start.state
                 frames[index][field] = [
                     [round(x-origin[0], 4), round(y-origin[1], 4), round(h, 6), round(v, 4)]
-                    for pair in trace for x, y, h, v in (pair[:1] if grade_mode or axles else pair)]
+                    for pair in trace for x, y, h, v in (pair[:1] if grade_mode else pair)]
             for ms in HORIZONS:
                 if ms > len(trace)*100:
                     break
@@ -267,7 +263,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path, help="one Downtown or calibration run, or parent of all runs")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--axles", action="store_true", help="use the experimental two-axle model")
     parser.add_argument("--route-grade", action="store_true",
                         help="use the GPS slope preview at rollout start instead of holding the initial slope")
     parser.add_argument("--instance", type=Path, help="managed GTA instance for backfilling legacy incident handling")
@@ -280,10 +275,8 @@ def main():
                 (directory/"calibration.jsonl").exists() and summary["verdict"] == "PASS"):
             continue
         grade_mode = "route-grade" if args.route_grade and (directory/"routes.jsonl").exists() else None
-        report = analyze(directory, summary, axles=args.axles, instance=args.instance, grade_mode=grade_mode)
+        report = analyze(directory, summary, instance=args.instance, grade_mode=grade_mode)
         report["grade"] = grade_mode or "held"
-        if args.axles:
-            report["model"] = "axles"
         reports.append(report)
         print(report["run"], summary["scenario"], report["grade"], "every tick" if report["every_tick"] else "sparse",
               "moving starts: median / p95 position error (m)")

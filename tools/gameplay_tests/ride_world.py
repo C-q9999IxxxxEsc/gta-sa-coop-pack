@@ -112,9 +112,7 @@ def physics_overlays(directory, summary, frames, *, gps=False):
     for mode, field in ((None, "physics"), ("route-grade", "routePhysics"), ("route-surface", "surfacePhysics")):
         if mode and not (gps and reports["physics"]["every_tick"]):
             break
-        for axles in (False, True):
-            reports[field + ("Axles" if axles else "")] = ride_physics.analyze(
-                directory, summary, frames, grade_mode=mode, axles=axles)
+        reports[field] = ride_physics.analyze(directory, summary, frames, grade_mode=mode)
     return reports
 
 

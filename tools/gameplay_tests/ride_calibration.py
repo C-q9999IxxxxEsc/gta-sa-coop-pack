@@ -1,4 +1,4 @@
-"""Summarize controlled Admiral sweeps and compare with the unchanged native model."""
+"""Summarize controlled Admiral sweeps and compare with the native two-axle model."""
 import argparse
 from collections import Counter
 from itertools import groupby, pairwise

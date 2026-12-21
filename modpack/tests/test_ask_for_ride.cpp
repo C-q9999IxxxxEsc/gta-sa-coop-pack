@@ -124,42 +124,6 @@ void TestSteeringFan() {
     assert(generate(w, cfg).empty());
 }
 
-void TestVehiclePhysics() {
-    namespace p = askride::planning;
-    const auto model = p::AdmiralPhysics();
-    const p::VehicleState initial{10, 20, 0, 15, 0};
-    const auto coast = SimulateVehicle(initial, {}, model, .04);
-    assert(coast.speedMps < 15 && coast.speedMps > 14 && coast.x == 10 && coast.y > 20);
-    assert(SimulateVehicle(initial, {.gas=1}, model, 0).y == initial.y);
-    const auto left = SimulateVehicle(initial, {.steerRad=.15}, model, .04);
-    const auto right = SimulateVehicle(initial, {.steerRad=-.15}, model, .04);
-    assert(left.x < 10 && right.x > 10 && left.headingRad > 0 && left.headingRad == -right.headingRad);
-    assert(std::abs(left.x+right.x-20) < 1e-9 && left.y == right.y);
-    assert(SimulateVehicle(initial, {.steerRad=2}, model, .5).x ==
-           SimulateVehicle(initial, {.steerRad=model.steeringLockRad}, model, .5).x);
-    auto reverse = SimulateVehicle({}, {.steerRad=.2, .gas=-.75}, model, .2);
-    assert(reverse.speedMps < 0 && reverse.y < 0 && reverse.headingRad < 0);
-    for (auto s : {initial, reverse}) {
-        auto stop = SimulateVehicle(s, {.brake=1}, model, 1.);
-        assert(stop.speedMps == 0 && stop.yawRateRadS == 0);
-        assert(SimulateVehicle(stop, {.brake=1}, model, .1).y == stop.y);
-    }
-    assert(SimulateVehicle(initial, {.grade=.1}, model, .04).speedMps < coast.speedMps);
-    assert(SimulateVehicle(initial, {.grade=-.1}, model, .04).speedMps > coast.speedMps);
-
-    // Recorded runway sweep, from rest. Compare several gear changes and
-    // the transition to coast, preserving the measured alternating timestep.
-    p::VehicleState launch{};
-    for (int i=0; i<135; ++i) {
-        launch = SimulateVehicle(launch, {.gas=1}, model, i%2 ? .047 : .033337);
-        if (i == 39) assert(std::abs(launch.speedMps-14.84) < .3);
-    }
-    assert(std::abs(launch.speedMps-31.257) < .3);
-    assert(std::abs(SimulateVehicle(launch, {}, model, .047).speedMps-31.102) < .3);
-    assert(std::abs(SimulateVehicle(initial, {.brake=.35}, model, .04).speedMps-14.515) < .01);
-    assert(std::abs(SimulateVehicle(initial, {.brake=1}, model, .04).speedMps-13.938) < .01);
-}
-
 void TestAxlePhysics() {
     namespace p = askride::planning;
     const auto model = p::AdmiralAxlePhysics();
@@ -2496,7 +2460,6 @@ void TestFollowPlanAndClosedLoop() {
 }  // namespace
 
 int main() {
-    TestVehiclePhysics();
     TestAxlePhysics();
     TestRuntimeHandlingPhysics();
     TestLocalLattice();

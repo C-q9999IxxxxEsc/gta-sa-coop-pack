@@ -84,7 +84,7 @@ class PhysicsReplayTests(unittest.TestCase):
         def speed():
             (self.directory/"decisions.jsonl").write_text("\n".join(map(json.dumps, timeline)))
             samples = list(ride_physics.ticks(self.directory, "sample"))
-            return next(ride_physics.replay(samples, ride_physics.simulator(), axles=True))[0][0][3]
+            return next(ride_physics.replay(samples, ride_physics.simulator()))[0][0][3]
         first = speed()
         self.assertAlmostEqual(first, 9.48, delta=.01)
         timeline[1]["ticks"][0]["brake"] = 0
@@ -110,8 +110,8 @@ class PhysicsReplayTests(unittest.TestCase):
         def replay():
             self.write()
             frames = [{} for _ in self.rows]
-            ride_physics.analyze(self.directory, self.summary, frames, axles=True)
-            return frames[0]["physicsAxles"]
+            ride_physics.analyze(self.directory, self.summary, frames)
+            return frames[0]["physics"][::2]
 
         for row in self.rows:
             row["ego"].update(gear=2, wheel_state=[0]*4, vel_mps=[0, 17, 0], gas=1)
@@ -174,7 +174,6 @@ class PhysicsReplayTests(unittest.TestCase):
         self.assertEqual(measured["held"], measured["flat"])
         self.assertEqual(measured["held"], measured["measured-grade"])
         self.assertEqual(measured["held"], measured["measured-surface"])
-        self.assertAlmostEqual(measured["measured-speed"]["position_m"], 0)
         self.assertLess(measured["route-grade"]["speed_mps"], measured["held"]["speed_mps"])
         routes[1]["nodes"] = []
         self.rows[4]["ego"]["pos"][2] = .4
@@ -184,7 +183,6 @@ class PhysicsReplayTests(unittest.TestCase):
         self.assertEqual(changed["route-grade"], measured["route-grade"])
         self.assertEqual(changed["route-surface"], measured["route-surface"])
         self.assertNotEqual(changed["measured-grade"], measured["measured-grade"])
-        self.assertNotEqual(changed["measured-speed"], measured["measured-speed"])
         routes[0]["nodes"] = []
         self.assertEqual(replay()["route-grade"], measured["held"])
 
@@ -196,7 +194,7 @@ class PhysicsReplayTests(unittest.TestCase):
         self.write()
         nodes = [dict(pos=[0, 0, 0]), dict(pos=[0, 20, 2])]
         (self.directory/"routes.jsonl").write_text(json.dumps(dict(run_id="sample", route=0, nodes=nodes)))
-        cases = list(ride_drift.windows(self.directory, "sample", compare=True))
+        cases = list(ride_drift.windows(self.directory, "sample"))
         self.assertAlmostEqual(cases[0]["height_change_m"], .5)
         self.assertEqual(cases[0]["damage"], 10)
         expected = ride_drift.summarize(cases)
@@ -205,10 +203,6 @@ class PhysicsReplayTests(unittest.TestCase):
             result = ride_physics.analyze(self.directory, self.summary, frames, grade_mode=mode)
             self.assertEqual(result["moving"][500]["position_m"], expected["modes"][mode or "held"]["position_m"])
             self.assertEqual(len(frames[0][field]), 7 if mode else 14)
-            axles = ride_physics.analyze(self.directory, self.summary, frames, grade_mode=mode, axles=True)
-            self.assertEqual(axles["moving"][500]["position_m"],
-                             expected["modes"]["axles-"+(mode or "held")]["position_m"])
-            self.assertEqual(len(frames[0][field+"Axles"]), 7)
 
     @unittest.skipUnless(build.CXX.exists(), "requires repository llvm-mingw")
     def test_calibration_trials_are_independent(self):
@@ -222,8 +216,6 @@ class PhysicsReplayTests(unittest.TestCase):
         self.assertEqual(data["physics"]["trials"]["coast"], {})
         self.assertEqual(data["physics"]["trials"]["partial"][100]["count"], 1)
         self.assertEqual(data["frames"][0]["physics"], [])
-        self.assertEqual(data["frames"][0]["physicsAxles"], [])
-        self.assertEqual(data["physicsAxles"]["trials"]["partial"][100]["count"], 1)
         self.assertEqual(data["frames"][3]["physics"][1], [0, 1, 0, 10])
 
         self.summary.update(scenario="ask-for-ride/response-calibration", tick_steering=True)
@@ -235,4 +227,3 @@ class PhysicsReplayTests(unittest.TestCase):
         self.assertEqual(response["frames"][0]["gear"], 0)
         self.assertEqual(response["frames"][0]["wheels"], [3, 0, 3, 0])
         self.assertEqual(response["frames"][0]["forwardZ"], -.1)
-        self.assertEqual(response["physics"], data["physics"])

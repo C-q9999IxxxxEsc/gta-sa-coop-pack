@@ -23,7 +23,7 @@ struct VehiclePhysics {
     std::array<double, 4> fullGasMps2, partialGasMps2;
     double launchBoostMps2, launchDecayMps;
     double coastLossMpsPerTick, dragPerM, brakeGainMps2, brakeLimitMps2;
-    double lateralMps2, yawResponseS, yawAccelRadS2, gravityMps2;
+    double gravityMps2;
     struct Gear {
         double maxVelocityMps{}, changeUpMps{}, changeDownMps{};
     };
@@ -33,12 +33,6 @@ struct VehiclePhysics {
     int gearCount{};
     std::array<Gear, 6> gears{};
 };
-
-[[nodiscard]] VehiclePhysics AdmiralPhysics();
-// One applied game tick (seconds); larger intervals up to 1 s approximate
-// multiple ticks at held inputs. Non-positive or unsupported dt leaves state unchanged.
-[[nodiscard]] VehicleState SimulateVehicle(VehicleState state, ControlInput input,
-                                           const VehiclePhysics& physics, double dtSeconds);
 
 // Dynamic bicycle model. Left and right wheels share an axle contact.
 enum class Grip { Rolling, Spinning, Skidding, Locked };
@@ -67,6 +61,8 @@ inline double GradeResistance(double grade, double gravity) {
     return gravity * grade / (1. + grade * grade);
 }
 
+// Model 445 measured at LS airport. The top speed measured was 31.3 m/s; the last
+// thrust band extrapolates above it.
 [[nodiscard]] AxlePhysics AdmiralAxlePhysics();
 // Convert the live handling snapshot into the two-axle model. Missing optional
 // values retain the calibrated fallback rather than inventing game parameters.
@@ -75,6 +71,8 @@ inline double GradeResistance(double grade, double gravity) {
 [[nodiscard]] double MaxForwardAccelerationMps2(double speedMps, const AxlePhysics& physics);
 // Full pedal at this tick's gear and inertia. Leave the rollout state untouched.
 [[nodiscard]] double FullThrottleMps2(AxleState state, const AxlePhysics& physics, bool reverse = false);
+// One applied game tick. Longer gaps up to 1 s subdivide at held inputs; an
+// unsupported dt leaves the state unchanged.
 [[nodiscard]] AxleState SimulateAxles(AxleState state, ControlInput input,
                                       const AxlePhysics& physics, double dtSeconds);
 

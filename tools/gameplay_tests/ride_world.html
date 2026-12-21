@@ -78,11 +78,6 @@
   <label id="predTruthLabel" hidden><input id="predTruth" type="checkbox" checked> Actual future</label>
   <button id="predWorst" hidden>Worst error</button>
   <select id="trial" aria-label="Calibration trial" hidden></select>
-  <select id="vehicleModel" aria-label="Vehicle model" hidden>
-    <option value="baseline">V1 · Baseline</option>
-    <option value="axles">V2 · Two axles</option>
-  </select>
-  <label id="compareLabel" hidden><input id="compare" type="checkbox"> Show both</label>
   <select id="horizon" aria-label="Prediction horizon" hidden>
     <option value="100">0.1 s</option><option value="500">0.5 s</option>
     <option value="1000" selected>1 second</option><option value="2000">2 seconds</option>
@@ -208,15 +203,11 @@ $("predWorst").onclick=()=>{
   slider.value=info.worst_frame;step(0);
 };
 const grade=$("grade");
-const vehicleModel=$("vehicleModel");
-if(initial.get("model")==="axles") vehicleModel.value="axles";
-$("compare").checked=initial.get("compare")==="1";
-vehicleModel.onchange=$("compare").onchange=draw;
 if(["route","surface"].includes(initial.get("grade"))) grade.value=initial.get("grade");
 grade.onchange=draw;
-function predictionKey(axles=vehicleModel.value==="axles"){
+function predictionKey(){
   const key=grade.value+"Physics";
-  return (data[key]?key:"physics")+(axles?"Axles":"");
+  return data[key]?key:"physics";
 }
 function physicsReport(){return data[predictionKey()]}
 if([...horizon.options].some(option=>option.value===initial.get("ms"))) horizon.value=initial.get("ms");
@@ -302,20 +293,16 @@ function comparison(f){
   if(f.trial) trial.value=f.trialStart;
   const ms=+horizon.value, summary=physicsReport().moving[ms], stats=$("stats");
   const model=predictionKey();
-  const axles=vehicleModel.value==="axles", otherModel=predictionKey(!axles);
-  const name=axles?"V2":"V1", otherName=axles?"V1":"V2";
   $("footprints").disabled=false;
   $("worst").disabled=!summary;
   const source=data.physics.every_tick?"Every game tick":"Sparse controls · missing ticks approximated";
-  $("physicsInfo").textContent=source+" · Replays future recorded controls · "+name+(summary?
+  $("physicsInfo").textContent=source+" · Replays future recorded controls"+(summary?
     ` · Moving starts (n=${summary.count}): median ${summary.position_m.median.toFixed(3)} m · p95 ${summary.position_m.p95.toFixed(3)} m`:"");
   if(f.trial){
     const trialStats=physicsReport().trials[f.trial][ms];
     $("trialWorst").disabled=!trialStats;
     if(trialStats) $("physicsInfo").textContent+=` · Trial, all starts (n=${trialStats.count}): p95 ${trialStats.position_m.p95.toFixed(3)} m`;
   }
-  const otherStats=(f.trial?data[otherModel].trials[f.trial]:data[otherModel].moving)[ms];
-  if(otherStats) $("physicsInfo").textContent+=` · ${otherName} ${f.trial?"trial":"moving"} p95 ${otherStats.position_m.p95.toFixed(3)} m`;
   stats.replaceChildren();
   const count=ms/100;
   if(f.physics.length<2*count){
@@ -330,15 +317,12 @@ function comparison(f){
     for(let j=0;j<count;j++) points.push(dashed?f.physics[2*j+1]:prediction(keyName,j));
     return {points,color,label,dashed,selected:true,comparison:true};
   }
-  const paths=[];
-  if($("compare").checked) paths.push(trace(otherModel,otherName,"#ffbd67"));
-  paths.push(trace(model,name,"#ff99dc"),trace(null,"Recorded","#72e8c1"));
-  const [a,b]=paths.slice(-2).map(p=>p.points.at(-1)), angle=a[2]-b[2];
+  const paths=[trace(model,"Predicted","#ff99dc"),trace(null,"Recorded","#72e8c1")];
+  const [a,b]=paths.map(p=>p.points.at(-1)), angle=a[2]-b[2];
   const degrees=Math.abs(Math.atan2(Math.sin(angle),Math.cos(angle)))*180/Math.PI;
-  stats.append(`${name} error at +${ms/1000} s: ${Math.hypot(a[0]-b[0],a[1]-b[1]).toFixed(3)} m · ${degrees.toFixed(2)}° · ${Math.abs(a[3]-b[3]).toFixed(2)} m/s`);
+  stats.append(`Error at +${ms/1000} s: ${Math.hypot(a[0]-b[0],a[1]-b[1]).toFixed(3)} m · ${degrees.toFixed(2)}° · ${Math.abs(a[3]-b[3]).toFixed(2)} m/s`);
   stats.append(` · Speed: ${a[3].toFixed(2)} vs ${b[3].toFixed(2)} m/s`);
-  const suffix=axles?"Axles":"";
-  for(const [key,label] of [[otherModel,otherName],["physics"+suffix,"Held"],["routePhysics"+suffix,"GPS"],["surfacePhysics"+suffix,"GPS + surface"]]){
+  for(const [key,label] of [["physics","Held"],["routePhysics","GPS"],["surfacePhysics","GPS + surface"]]){
     if(key===model || !f[key]) continue;
     const other=prediction(key,count-1);
     stats.append(` · ${label}: ${Math.hypot(other[0]-b[0],other[1]-b[1]).toFixed(3)} m`);
@@ -421,7 +405,6 @@ function candidates(f){
   $("paths").classList.toggle("trajectories",trajectories);
   horizon.hidden=$("worst").hidden=!physics;
   $("physicsInfo").hidden=!physics && !prediction && !trajectories && !sim;
-  vehicleModel.hidden=$("compareLabel").hidden=!physics;
   grade.hidden=!physics || !data.routePhysics;
   predModel.hidden=$("predCompareLabel").hidden=predHorizon.hidden=$("predUncLabel").hidden=
     $("predTruthLabel").hidden=$("predWorst").hidden=!prediction;

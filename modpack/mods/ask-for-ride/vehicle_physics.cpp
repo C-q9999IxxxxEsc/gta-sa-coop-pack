@@ -6,59 +6,11 @@
 
 namespace askride::planning {
 
-VehiclePhysics AdmiralPhysics() {
-    // Model 445, LS airport. Approximate response, not handling.dat units.
-    // Top measured speed 31.3 m/s; above it we extrapolate the last band.
-    return {3.47896, -1.74265, .523599,
-            {8.55, 18.3, 26.35}, {10.12, 7.64, 5.23, 3.78}, {5.4, 3.86, 2.58, 1.86},
-            3.95, 2.25, .109, .001, 34, 26.33, 23, .055, 4.3, 20};
-}
-
-VehicleState SimulateVehicle(VehicleState s, ControlInput u, const VehiclePhysics& p, double dt) {
-    if (!(dt > 0 && dt <= 1 && p.wheelbaseM > 0 && p.yawResponseS > 0 && p.launchDecayMps > 0)) return s;
-    const double steer = std::clamp(u.steerRad, -p.steeringLockRad, p.steeringLockRad);
-    const double brake = u.handbrake ? 1 : std::clamp(u.brake, 0., 1.);
-    const double gas = std::clamp(u.gas, -1., 1.);
-    const double gravity = GradeResistance(u.grade, p.gravityMps2);
-    const int steps = int(std::ceil(dt / .05));
-    const double h = dt / steps;
-    for (int step=0; step<steps; ++step) {
-        double v = s.speedMps;
-        auto gear = std::upper_bound(p.upshiftMps.begin(), p.upshiftMps.end(), std::abs(v)) - p.upshiftMps.begin();
-        // Interpolate the measured 45% and full-throttle sweeps.
-        const double pedal = std::abs(gas);
-        const double thrust = pedal <= .45 ? p.partialGasMps2[gear]*pedal/.45 :
-            std::lerp(p.partialGasMps2[gear], p.fullGasMps2[gear], (pedal-.45)/.55);
-        const double launch = p.launchBoostMps2*gas*gas*std::exp(-std::abs(v)/p.launchDecayMps);
-        const double drive = std::copysign(thrust + launch, gas);
-        const double resistance = p.dragPerM*v*v + std::min(brake*p.brakeGainMps2, p.brakeLimitMps2);
-        // In the coast sweep the residual speed loss was equal on 33 and 47 ms ticks.
-        const double coast = gas == 0 && brake == 0 ? p.coastLossMpsPerTick*std::min(1., 30*h) : 0.;
-        // Dissipative forces can bring the car to rest but never reverse it.
-        const double free = v + (drive-gravity)*h;
-        v = std::copysign(std::max(0., std::abs(free) - resistance*h - coast), free);
-
-        const double desired = v*std::tan(steer)/p.wheelbaseM;
-        const double limit = p.lateralMps2/std::max(.01, std::abs(v));
-        const double target = std::clamp(desired, -limit, limit);
-        const double change = (target-s.yawRateRadS)*(1-std::exp(-h/p.yawResponseS));
-        s.yawRateRadS += std::clamp(change, -p.yawAccelRadS2*h, p.yawAccelRadS2*h);
-        if (v == 0) s.yawRateRadS = 0;
-        const double angle = h*s.yawRateRadS;
-        const double mid = s.headingRad + .5*angle;
-        // Translate the rear axle, then rotate the origin around it.
-        const double lateral = 2*p.rearAxleYM*std::sin(.5*angle);
-        s.x += -v*h*std::sin(mid) + lateral*std::cos(mid);
-        s.y +=  v*h*std::cos(mid) + lateral*std::sin(mid);
-        s.headingRad = std::remainder(s.headingRad+angle, 2*std::acos(-1.));
-        s.speedMps = v;
-    }
-    return s;
-}
-
 AxlePhysics AdmiralAxlePhysics() {
-    auto car = AdmiralPhysics();
-    car.upshiftMps = {8.5, 18.18, 26.35};
+    // Approximate response, not handling.dat units.
+    const VehiclePhysics car{3.47896, -1.74265, .523599,
+                             {8.5, 18.18, 26.35}, {10.12, 7.64, 5.23, 3.78}, {5.4, 3.86, 2.58, 1.86},
+                             3.95, 2.25, .109, .001, 34, 26.33, 20};
     // First downshift extrapolates the measured spacing of the higher gears.
     // Reverse thrust measured at 100% and 60%, before the speed cutoff.
     return {car, {6.4, 16.15, 24.3}, 11.8, 7.86, 11.354,

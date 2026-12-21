@@ -1,4 +1,4 @@
-"""Compare grade and speed assumptions over identical moving-start Downtown windows.
+"""Compare grade assumptions over identical moving-start Downtown windows.
 
 Only the measured-* diagnostics consume motion after the start of the rollout.
 """
@@ -38,7 +38,7 @@ def braking(samples):
             for name, values in groups.items()}
 
 
-def windows(directory, run, samples=None, *, compare=False):
+def windows(directory, run, samples=None):
     roads = physics.grade_routes(directory, run)
     exe = physics.simulator()
     offset = 0
@@ -49,13 +49,8 @@ def windows(directory, run, samples=None, *, compare=False):
         if not physics.every_tick(segment):
             raise ValueError("use an every-tick capture to separate grade from missing controls")
         times = [t.ms for t in segment]
-        modes = (None, "flat", "route-grade", "route-surface",
-                 "measured-grade", "measured-surface", "measured-speed")
+        modes = (None, "flat", "route-grade", "route-surface", "measured-grade", "measured-surface")
         streams = {m or "held": physics.replay(segment, exe, grade_mode=m, roads=roads) for m in modes}
-        if compare:
-            for mode in (None, "route-grade", "route-surface"):
-                streams["axles-"+(mode or "held")] = physics.replay(
-                    segment, exe, grade_mode=mode, roads=roads, axles=True)
         for i, (start, *traces) in enumerate(zip(segment, *streams.values(), strict=True)):
             if abs(start.state[3]) < 1:
                 continue
@@ -78,10 +73,8 @@ def windows(directory, run, samples=None, *, compare=False):
 
 def summarize(rows):
     result = {}
+    base = [r["results"]["held"]["position_m"] for r in rows]
     for mode in rows[0]["results"]:
-        # Compare axle predictions against V1 with the same terrain input.
-        reference = mode.removeprefix("axles-") if mode.startswith("axles-") else "held"
-        base = [r["results"][reference]["position_m"] for r in rows]
         residuals = [r["results"][mode] for r in rows]
         errors = [r["position_m"] for r in residuals]
         result[mode] = dict(position_m=physics.distribution(errors),
@@ -93,10 +86,10 @@ def summarize(rows):
     return dict(count=len(rows), modes=result)
 
 
-def investigate(directory, *, compare=False):
+def investigate(directory):
     run = json.loads((directory/"summary.json").read_text(encoding="utf-8"))["run_id"]
     samples = list(physics.ticks(directory, run))
-    cases = list(windows(directory, run, samples, compare=compare))
+    cases = list(windows(directory, run, samples))
     stats = {}
     for ms in (500, 1000, 2000, 3000):
         rows = [r for r in cases if r["ms"] == ms]
@@ -117,9 +110,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", type=Path, nargs="+")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--compare", action="store_true", help="pair V2 with V1 for each predictive grade mode")
     args = parser.parse_args()
-    reports = [investigate(directory, compare=args.compare) for directory in args.runs]
+    reports = [investigate(directory) for directory in args.runs]
     if args.output:
         args.output.write_text(json.dumps(reports, allow_nan=False, separators=(",", ":")), encoding="utf-8")
 

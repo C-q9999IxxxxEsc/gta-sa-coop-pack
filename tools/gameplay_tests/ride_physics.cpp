@@ -40,17 +40,12 @@ double RoadGrade(const std::vector<Point>& road, const askride::planning::Vehicl
 
 int main(int argc, char** argv) {
     using namespace askride::planning;
-    const bool axles = argc > 1 && std::string_view(argv[argc-1]) == "--axles";
-    if (axles) --argc;
     if (argc > 2) return 2;
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool surface = mode == "--measured-surface" || mode == "--route-surface";
     const bool route = mode == "--route-grade" || mode == "--route-surface";
     const bool measured = mode == "--measured-grade" || mode == "--measured-surface";
-    const bool measuredSpeed = mode == "--measured-speed";
-    if (axles && measuredSpeed) return 2;
-    if (mode != "" && mode != "--flat" && !measured && !route && !measuredSpeed)
-        return 2;
+    if (mode != "" && mode != "--flat" && !measured && !route) return 2;
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     uint8_t hasTransmission{};
@@ -109,16 +104,8 @@ int main(int argc, char** argv) {
             if (count && std::fread(points.data(), sizeof(Point), count, stdin) != count) return 1;
         }
     }
-    auto physics = AdmiralPhysics();
-    auto axlePhysics = WithVehicleProfile(AdmiralAxlePhysics(), profile);
-    physics.wheelbaseM = axlePhysics.vehicle.wheelbaseM;
-    physics.rearAxleYM = axlePhysics.vehicle.rearAxleYM;
-    physics.steeringLockRad = axlePhysics.vehicle.steeringLockRad;
-    physics.brakeGainMps2 = axlePhysics.vehicle.brakeGainMps2;
-    physics.brakeLimitMps2 = axlePhysics.vehicle.brakeLimitMps2;
-    physics.dragPerM = axlePhysics.vehicle.dragPerM;
-    auto freeRolling = physics;
-    freeRolling.coastLossMpsPerTick = freeRolling.dragPerM = 0;
+    const auto physics = WithVehicleProfile(AdmiralAxlePhysics(), profile);
+    const double wheelbase = physics.vehicle.wheelbaseM;
     std::vector<double> grades;
     for (size_t i = 0; i < ticks.size(); ++i) {
         const auto& start = ticks[i];
@@ -126,18 +113,18 @@ int main(int argc, char** argv) {
         // have less influence so suspension bounce at launch is not a hill.
         size_t past = i;
         double travel = 0;
-        while (past && travel < physics.wheelbaseM && start.ms-ticks[past].ms < 1000) {
+        while (past && travel < wheelbase && start.ms-ticks[past].ms < 1000) {
             const auto& a = ticks[past-1];
             const auto& b = ticks[past];
             travel += std::hypot(b.x-a.x, b.y-a.y);
             --past;
         }
-        grades.push_back((start.z-ticks[past].z) / std::max(travel,physics.wheelbaseM)
+        grades.push_back((start.z-ticks[past].z) / std::max(travel,wheelbase)
                          * (start.speed < 0 ? -1 : 1));
         // Fill only the missing part of the wheelbase with the oldest
         // available pitch. At launch this precedes acceleration-induced tilt.
-        if (axles && travel < physics.wheelbaseM)
-            grades.back() += (1-travel/physics.wheelbaseM)*ticks[past].pitchGrade;
+        if (travel < wheelbase)
+            grades.back() += (1-travel/wheelbase)*ticks[past].pitchGrade;
     }
     for (size_t i = 0; i < ticks.size(); ++i) {
         const auto& start = ticks[i];
@@ -145,14 +132,14 @@ int main(int argc, char** argv) {
             if (code >= 0) return Grip(int(code));
             // Legacy recordings have no wheel telemetry. Infer lock only
             // when the starting brake demand exceeds static traction.
-            return start.speed != 0 && start.brake*axlePhysics.vehicle.brakeGainMps2*brakeShare >
-                   axlePhysics.gripMps2*gripShare
+            return start.speed != 0 && start.brake*physics.vehicle.brakeGainMps2*brakeShare >
+                   physics.gripMps2*gripShare
                 ? Grip::Locked : Grip::Rolling;
         };
         AxleState state{{start.x, start.y, start.heading, start.speed, start.yaw},
                         start.right, int(start.gear),
-                        initialGrip(start.front, axlePhysics.frontBrakeShare, axlePhysics.frontGripShare),
-                        initialGrip(start.rear, 1-axlePhysics.frontBrakeShare, 1-axlePhysics.frontGripShare)};
+                        initialGrip(start.front, physics.frontBrakeShare, physics.frontGripShare),
+                        initialGrip(start.rear, 1-physics.frontBrakeShare, 1-physics.frontGripShare)};
         state.inertiaRatio = start.inertiaRatio;
         state.inertiaSmooth = start.inertiaSmooth;
         double previousGrade = grades[i];
@@ -161,32 +148,19 @@ int main(int argc, char** argv) {
             double grade = grades[i];
             if (mode == "--flat") grade = 0;
             if (measured) grade = grades[j];
-            if (measuredSpeed) {
-                // Bypass longitudinal dynamics. The integrator translates at
-                // end-of-step speed; steering and yaw still run open loop.
-                state.speedMps = end.speed;
-                static_cast<VehicleState&>(state) = SimulateVehicle(state, {.steerRad=end.steer}, freeRolling, end.dt);
-            }
             for (const auto& cmd : inputs[j]) {
-                if (measuredSpeed) break;
                 if (route) grade = RoadGrade(roads[i], state, grades[i]);
                 ControlInput input{cmd.steer, cmd.gas, cmd.brake, cmd.handbrake != 0, grade};
                 // Diagnostic: apply longitudinal forces to speed along the
                 // slope. ds/dXY = sec(pitch). Project the resulting travel
-                // back to the map, leaving the yaw response model unchanged.
+                // back to the map.
                 const double sec = surface ? std::hypot(1., grade) : 1.;
                 auto next = state;
                 if (surface) next.speedMps *= std::hypot(1., previousGrade);
-                if (axles) {
-                    auto p = axlePhysics;
-                    p.vehicle.gravityMps2 *= sec;
-                    p.poweredGradeMps2 *= sec;
-                    next = SimulateAxles(next, input, p, cmd.dt);
-                } else {
-                    auto p = physics;
-                    p.gravityMps2 *= sec;
-                    static_cast<VehicleState&>(next) = SimulateVehicle(next, input, p, cmd.dt);
-                }
+                auto p = physics;
+                p.vehicle.gravityMps2 *= sec;
+                p.poweredGradeMps2 *= sec;
+                next = SimulateAxles(next, input, p, cmd.dt);
                 if (surface) {
                     next.x = state.x + (next.x-state.x)/sec;
                     next.y = state.y + (next.y-state.y)/sec;

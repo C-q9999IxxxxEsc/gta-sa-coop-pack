@@ -1021,6 +1021,7 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
 
             PredictedActor actor;
             actor.kind = ActorKind::Pedestrian;
+            actor.player = p.player;
             actor.handle = p.handle;
             actor.modelId = p.model.modelId;
             actor.bounds = p.model.bounds.value_or(DefaultPedBounds());

@@ -68,6 +68,18 @@ attempt. Replanning preserves the reverse distance, initial clearance budget and
 traffic clearance even with `HardPredictedCollisions=0`.
 In offline simulation, set `trajectory.reverseOnStaticStall` to `false` to compare against forward-only recovery.
 
+## Collisions
+
+Each actor hit is charged once, at its worst moment, whatever the length of the trajectory. The charge rises
+with closing speed and depth. When choosing among trajectories that pass the hard checks:
+
+1. A path that clears everyone comes first, including one that needs slowing or swerving.
+2. If a pedestrian blocks our own lane and no path keeps moving clear of them, the car drives on. The
+   charge favours a low impact speed. It never leaves its lane to go through someone.
+3. The car hits a vehicle or a co-op player on foot only if every option does, including stopping.
+
+Stopping behind a queue still competes on cost with driving round it. UNSTICK never backs into anyone.
+
 ## Speed and braking
 
 The planner works backwards from each bend, reducing available braking as cornering uses more
@@ -93,11 +105,3 @@ Steep slopes, unexpected traffic and collisions can still cause prediction error
 
 Paths come from the local lattice (`GenerateLocalPaths`). THREAD also uses the steering fan
 (`GeneratePaths`). Every candidate is rolled out with the [axle model](self-driving-physics.md).
-
-## Planned
-
-Not implemented yet:
-
-- **Pedestrians:** prefer any clear path, including one that needs slowing or swerving. If every way forward
-  goes through a pedestrian, drive on instead of stopping. Each person hit carries a large penalty.
-  Currently a brief contact is averaged over the whole trajectory, which dilutes its cost.

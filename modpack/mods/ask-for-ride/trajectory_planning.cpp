@@ -3,6 +3,7 @@
 #include "trajectory_geometry.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <limits>
 #include <tuple>
@@ -801,6 +802,8 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
                              isPed ? config.hardPedMarginM : config.hardVehicleMarginM, isPed});
     }
 
+    std::vector<int> ranks;
+    ranks.reserve(candidates.size());
     plan.candidates.reserve(candidates.size());
     for (auto& cand : candidates) {
         FeasibilityReport feas;
@@ -810,6 +813,7 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
         const auto& samples = cand.samples;
         if (samples.size() < 2) {
             feas.violations |= kInfeasibleEmpty;
+            ranks.push_back(3);
             plan.candidates.push_back({std::move(cand), feas, score});
             continue;
         }
@@ -838,6 +842,9 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
         // The gap each parked vehicle has to keep while the car backs off it.
         // Unset for actors that start outside the margin or already got clear.
         std::vector<std::optional<float>> closeGaps(dynActors.size());
+        // Each actor is charged once, for its worst moment, whatever the rollout length.
+        struct Hit { float cost{}, probability{}, startGap{}; };
+        std::vector<Hit> hits(dynActors.size());
 
         for (size_t k = 0; k < samples.size(); ++k) {
             const auto& sk = samples[k];
@@ -882,7 +889,7 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
 
             // 2. Dynamic spatiotemporal OBB SAT clearance at MATCHING timestamp sk.tSec
             float stepSoftRisk = 0.f;
-            float stepImpactRisk = 0.f;
+            const float timeDiscount = std::exp(-sk.tSec / std::max(0.2f, config.riskTimeDecaySec));
             for (size_t actorIndex = 0; actorIndex < dynActors.size(); ++actorIndex) {
                 const auto& da = dynActors[actorIndex];
                 for (const auto& mode : da.actor->modes) {
@@ -956,16 +963,18 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
                         float pen = std::min(3.f, -dSoft / scale);
                         stepSoftRisk = std::max(stepSoftRisk, mode.probability * pen * pen * actorRiskScale);
                     }
-                    if (k >= 1 && dNom < 0.f && config.dynamicContactPenalty > 0.f) {
-                        float impactPen = 1.f + std::min(3.f, -dNom / 0.5f);
-                        float speedFactor = std::clamp(std::abs(sk.speedMps) / 15.f, 0.3f, 2.0f);
-                        stepImpactRisk += mode.probability * config.dynamicContactPenalty *
-                                          impactPen * speedFactor * actorRiskScale;
+                    // An overlap already present at the start is only a hit if the car pushes deeper.
+                    if (k == 0) hits[actorIndex].startGap = std::min(0.f, dNom);
+                    if (k >= 1 && dNom < 0.f && dNom < hits[actorIndex].startGap - (hits[actorIndex].startGap < 0.f ? .02f : 0.f)) {
+                        const Vec2 closing = HeadingDir(sk.headingRad) * sk.speedMps - HeadingDir(p.headingRad) * p.speedMps;
+                        auto& hit = hits[actorIndex];
+                        hit.cost = std::max(hit.cost, mode.probability * timeDiscount * actorRiskScale *
+                            (1.f + std::min(1.f, -dNom)) * (.5f + Length(closing) / 15.f));
+                        hit.probability = std::max(hit.probability, mode.probability);
                     }
                 }
             }
-            float timeDiscount = std::exp(-sk.tSec / std::max(0.2f, config.riskTimeDecaySec));
-            dynRiskSum += timeDiscount * (stepSoftRisk + stepImpactRisk);
+            dynRiskSum += timeDiscount * stepSoftRisk;
 
             // 3. Comfort & speed metrics
             float spErr = std::max(0.f, vDes - sk.speedMps) / vDes;
@@ -1056,23 +1065,42 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
         score.comfortCost = config.wComfort * (rmsAccel * rmsAccel + 0.5f * rmsJerk * rmsJerk +
                                                rmsLat * rmsLat + 0.5f * rmsSteer * rmsSteer);
         score.staticBufferCost = config.wStaticBuffer * staticBufPenalty;
-        score.dynamicRiskCost = config.wDynamicRisk * (dynRiskSum * invN);
+        float hitCost = 0.f;
+        for (size_t i = 0; i < hits.size(); ++i) {
+            hitCost += hits[i].cost;
+            if (hits[i].probability < .5f) continue;
+            if (dynActors[i].isPed && !dynActors[i].actor->player) ++feas.pedestrianHits;
+            else feas.blockedByActor = true;
+        }
+        score.dynamicRiskCost = config.wDynamicRisk * (dynRiskSum * invN + config.dynamicContactPenalty * hitCost);
         if (cand.profile == SpeedProfileKind::PreviousTail)
             score.previousTailCost = config.previousTailPenalty;
         score.totalCost = score.progressCost + score.speedCost + score.laneCost +
                           score.comfortCost + score.staticBufferCost + score.dynamicRiskCost +
                           score.trackingCost + score.previousTailCost;
 
+        // A clear path comes first. If only people in our own lane are in the way, drive on;
+        // a path that ends stopped for them ranks below that. Hit a vehicle or player only
+        // if every option does, including stopping.
+        const bool inLane = maxRouteDevM <= std::max(2.7f, std::abs(routeStartLat) + .5f);
+        ranks.push_back(feas.blockedByActor ? 3 : feas.pedestrianHits ? (inLane ? 1 : 3) : samples.back().speedMps > .5f ? 0 : 2);
         plan.candidates.push_back({std::move(cand), feas, score});
     }
 
-    // Selection: lowest totalCost among hard-feasible candidates; else minimum-violation fallback.
+    // Stopping for anything else, such as a queue, still competes with driving round it on cost.
+    bool personInWay = false;
+    for (size_t i = 0; i < ranks.size(); ++i)
+        personInWay |= ranks[i] == 1 && plan.candidates[i].feasibility.Feasible();
+    if (!personInWay) std::replace(ranks.begin(), ranks.end(), 2, 0);
+
+    // Selection: best rank, then lowest cost, among hard-feasible candidates; else minimum-violation fallback.
     int bestFeasible = -1;
-    float bestCost = std::numeric_limits<float>::infinity();
+    std::pair<int, float> best{INT_MAX, 0.f};
     for (int i = 0; i < static_cast<int>(plan.candidates.size()); ++i) {
         const auto& c = plan.candidates[static_cast<size_t>(i)];
-        if (c.feasibility.Feasible() && c.score.totalCost < bestCost) {
-            bestCost = c.score.totalCost;
+        const std::pair key{ranks[static_cast<size_t>(i)], c.score.totalCost};
+        if (c.feasibility.Feasible() && key < best) {
+            best = key;
             bestFeasible = i;
         }
     }

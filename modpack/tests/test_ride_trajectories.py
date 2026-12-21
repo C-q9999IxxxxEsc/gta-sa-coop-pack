@@ -127,6 +127,7 @@ class TrajectoryPlanningTests(unittest.TestCase):
         self.assertEqual(fp0.candidates[fp0.selected].violations, 0)
         conflicting = [c for c in fp0.candidates if c.conflict_handle == 99]
         self.assertTrue(conflicting)
+        self.assertGreater(fp0.candidates[fp0.selected].min_dynamic_gap, 0)
 
         # Verify unified HTML viewer embeds trajectories cleanly
         with generator() as gen:

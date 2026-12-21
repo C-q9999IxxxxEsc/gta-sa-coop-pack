@@ -1497,36 +1497,103 @@ void TestWorldPrediction() {
     assert(std::abs(mid.sigmaLongM - 0.5f) < 1e-4f);
 }
 
+planning::RoadAhead StraightRoad() {
+    namespace p = askride::planning;
+    p::RoadAhead road;
+    road.routeVersion = 1;
+    road.revision = 1;
+    road.match = p::RoadMatch{0, {0, 0, 0}, 0.f, 0.f, 0.f, 0.f};
+    road.availableM = 120.f;
+    road.truncated = true;
+    for (int i = 0; i < 4; ++i) {
+        p::Waypoint wp;
+        wp.nodeId = static_cast<uint32_t>(i + 1);
+        wp.position = {0.f, static_cast<float>(i * 40), 0.f};
+        if (i < 3) {
+            p::RoadLink link;
+            link.destinationId = static_cast<uint32_t>(i + 2);
+            link.end = {0.f, static_cast<float>((i + 1) * 40), 0.f};
+            link.linkId = i + 1;
+            link.lengthM = 40.f;
+            link.direction = p::Vec2{0.f, 1.f};
+            link.lanes = std::vector<p::Lane>{
+                {0, 1, {0.f, static_cast<float>(i * 40 + 20)}, 0.f},
+            };
+            wp.exits.push_back(link);
+        }
+        road.waypoints.push_back(wp);
+    }
+    return road;
+}
+
+// What the car does about something in its way, on the shipped settings.
+void TestCollisionPriority() {
+    namespace p = askride::planning;
+    enum class Kind { Person, Player, Car };
+    struct Result { bool stops, hits; float endM, sideM; };
+    auto drive = [](Kind kind, bool walled, p::Vec3 at, p::Vec3 velocity, float speed) {
+        p::WorldSnapshot w;
+        w.frame = 1;
+        w.gameMs = w.elapsedMs = 1000;
+        w.ego.handle = 1;
+        w.ego.hasDriver = true;
+        w.ego.profile.bounds = p::Bounds{{-1.14f, -2.93f, -.99f}, {1.15f, 2.61f, .87f}};
+        w.ego.profile.wheelbaseM = 3.48f;
+        w.ego.profile.steeringLockRad = .5236f;
+        w.ego.profile.rearAxleYM = -1.74f;
+        w.ego.motion.velocityMps = {0.f, speed, 0.f};
+        w.road = StraightRoad();
+        if (kind == Kind::Car) {
+            p::Vehicle car;
+            car.handle = 7;
+            car.hasDriver = true;
+            car.profile.bounds = p::Bounds{{-1.f, -2.4f, -.8f}, {1.f, 2.4f, .9f}};
+            car.motion = {.pose = {.position = at}, .velocityMps = velocity};
+            w.vehicles.push_back(car);
+        } else {
+            p::Pedestrian person;
+            person.handle = 7;
+            person.player = kind == Kind::Player;
+            person.motion = {.pose = {.position = at}, .velocityMps = velocity};
+            w.pedestrians.push_back(person);
+        }
+        if (walled) {
+            p::WorldObject walls;
+            walls.collisionEnabled = true;
+            walls.solids = std::vector<p::SolidPart>{{{-2.f, 40.f, 0.f}, {.2f, 60.f, 2.f}, 0.f},
+                                                     {{2.f, 40.f, 0.f}, {.2f, 60.f, 2.f}, 0.f}};
+            w.objects.push_back(walls);
+        }
+        const auto plan = p::PlanDriving(w, p::PredictWorld(w, {}));
+        assert(plan.Output().valid);
+        const auto& c = *plan.Selected();
+        const auto& end = c.trajectory.samples.back();
+        return Result{end.speedMps < .5f, c.feasibility.conflictActorHandle == 7 && c.feasibility.minDynamicClearanceM < 0.f,
+                      end.position.y, end.position.x};
+    };
+    for (float speed : {6.f, 12.f, 18.f}) {
+        // With room, go round everyone and keep moving.
+        for (auto kind : {Kind::Person, Kind::Player, Kind::Car}) {
+            const auto round = drive(kind, false, {0.f, 24.f, 0.f}, {}, speed);
+            assert(!round.hits);
+        }
+        const auto open = drive(Kind::Person, false, {0.f, 24.f, 0.f}, {}, speed);
+        assert(!open.stops);
+        // Someone crossing leaves in time for a slower approach.
+        const auto crossing = drive(Kind::Person, true, {-.5f, 20.f, 0.f}, {2.5f, 0.f, 0.f}, speed);
+        assert(!crossing.hits && !crossing.stops);
+        // Nowhere else to go: do not stop for a pedestrian, but do for a car or a player.
+        const auto blocked = drive(Kind::Person, true, {0.f, 12.f, 0.f}, {}, speed);
+        if (speed <= 12.f) assert(blocked.hits && !blocked.stops);
+        for (auto kind : {Kind::Player, Kind::Car}) {
+            const auto wait = drive(kind, true, {0.f, 28.f, 0.f}, {}, speed);
+            assert(!wait.hits);
+        }
+    }
+}
+
 void TestTrajectoryPlanning() {
     namespace p = askride::planning;
-    auto makeStraightRoad = []() {
-        p::RoadAhead road;
-        road.routeVersion = 1;
-        road.revision = 1;
-        road.match = p::RoadMatch{0, {0, 0, 0}, 0.f, 0.f, 0.f, 0.f};
-        road.availableM = 120.f;
-        road.truncated = true;
-        for (int i = 0; i < 4; ++i) {
-            p::Waypoint wp;
-            wp.nodeId = static_cast<uint32_t>(i + 1);
-            wp.position = {0.f, static_cast<float>(i * 40), 0.f};
-            if (i < 3) {
-                p::RoadLink link;
-                link.destinationId = static_cast<uint32_t>(i + 2);
-                link.end = {0.f, static_cast<float>((i + 1) * 40), 0.f};
-                link.linkId = i + 1;
-                link.lengthM = 40.f;
-                link.direction = p::Vec2{0.f, 1.f};
-                link.lanes = std::vector<p::Lane>{
-                    {0, 1, {0.f, static_cast<float>(i * 40 + 20)}, 0.f},
-                };
-                wp.exits.push_back(link);
-            }
-            road.waypoints.push_back(wp);
-        }
-        return road;
-    };
-
     p::WorldSnapshot w;
     w.frame = 1;
     w.gameMs = 1000;
@@ -1542,7 +1609,7 @@ void TestTrajectoryPlanning() {
     w.ego.motion.velocityMps = {0.f, 12.f, 0.f};
     w.ego.hasDriver = true;
     w.ego.status = 3;
-    w.road = makeStraightRoad();
+    w.road = StraightRoad();
 
     // Crossing car starts at x=+20, y=+25 moving West at 10 m/s -> crosses x=0, y=25 at t=2.0 s!
     p::Vehicle crosser;
@@ -2654,6 +2721,7 @@ int main() {
                                 extendedBackward, 0.95f, 6000, false));
 
     TestWorldPrediction();
+    TestCollisionPriority();
     TestTrajectoryPlanning();
     TestCornerBraking();
     TestTrackingCosts();

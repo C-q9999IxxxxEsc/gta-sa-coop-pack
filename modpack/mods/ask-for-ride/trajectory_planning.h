@@ -100,7 +100,7 @@ struct TrajectoryConfig {
     float wDynamicRisk = 2.5f;
     float previousTailPenalty = 0.15f;
     float pedestrianRiskScale = 1.0f; // scales only the soft dynamic-risk cost for pedestrians
-    float dynamicContactPenalty = 8.0f; // extra soft cost per tick for physical overlap (dNom < 0)
+    float dynamicContactPenalty = 8.0f; // cost of each actor hit, rising with impact speed
 };
 
 struct TrajectorySample {
@@ -137,6 +137,8 @@ struct FeasibilityReport {
     int conflictActorHandle = -1;
     ActorKind conflictActorKind = ActorKind::Vehicle;
     float terminalBrakeMarginM = 1e6f;
+    int pedestrianHits{};              // people this rollout probably runs into
+    bool blockedByActor{};             // probably hits a vehicle or player
 
     bool Feasible() const { return violations == kFeasible; }
 };

@@ -43,10 +43,10 @@ struct FollowOutput {
     bool reversing{};
 };
 
-// Pure: maps ego state + active DrivingPlan at timestamp nowGameMs into calibrated ControlInput.
+// Pure: maps ego state + active plan at timestamp nowGameMs into calibrated ControlInput.
 [[nodiscard]] FollowOutput FollowPlan(
     const Vehicle& ego,
-    const DrivingPlan& plan,
+    PlanOutput plan,
     uint32_t nowGameMs,
     float roadGrade,
     const FollowState& prevState,

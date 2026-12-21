@@ -91,23 +91,54 @@ of axle substeps spent skidding or locked above 0.5 m/s. For example, 2 m of err
 and skidding for 20% of the rollout costs 0.60. In offline simulation, `trajectory.wTracking`
 and `trajectory.wSkid` set these weights.
 
-After 0.5 s at or below 0.5 m/s with no feasible plan, the driver can try a slow forward departure
-if a static part is already inside the normal margin. Each such part must have positive clearance
+### Driving modes
+
+The live driver and `ride_sim` share a synchronous `DrivingSupervisor`. It samples the current
+ego pose and throttle each tick and reuses the latest snapshot's collision boxes between replans.
+A mode change requests a fresh world and plan immediately. A car without a driver, or one that
+stays within 0.5 m of its anchor for over 1.5 s, counts as a fixed obstacle. Leaving the snapshot
+discards its track.
+
+- **FLOW** runs the forward lattice. Below 5 m/s a blocked plan or less than 12 m of clear
+  corridor switches to **THREAD**. A viable FLOW rollout must travel more than 12 m and
+  still be moving at the end.
+- **THREAD** caps speed at 5 m/s, uses a 0.12 m car margin and tries a forward steering fan
+  when the lattice cannot produce a departure. It checks FLOW again with more than 18 m
+  clear. Handback requires a fresh viable rollout and less than 25° of heading error.
+  After a failed check it waits for a metre of displacement or a new opening before probing again.
+- **UNSTICK** can enter from either forward mode below 0.8 m/s if no forward arc clears
+  2.5 m, an opposing or sideways stopped vehicle blocks a lateral bypass, or more than 0.8 m
+  of commanded creep goes unfulfilled. Only throttle above 25% contributes to that distance;
+  moving above 1.5 m/s clears it. There is no elapsed stall or cooldown requirement.
+
+THREAD and UNSTICK may drive away from a parked vehicle that is already inside the margin or
+touching the car: the gap may not shrink by more than a centimetre and must exceed the margin by
+the end. Parked vehicles get no drift allowance in these modes. When the car is standing and fixed
+obstacles reject every THREAD departure, that counts as a deadlock; waiting for moving traffic
+does not. `ask-for-ride/reverse-out` forces a live retreat.
+
+THREAD can immediately try a slow forward departure if a static part is already inside the normal
+margin. Each such part must have positive clearance
 and retain or increase that clearance throughout the manoeuvre, allowing for floating-point roundoff.
 The driver checks swept motion and requires every part to regain the normal margin within the configured
 distance. Replanning retains the distance already travelled. Other obstacles keep their normal margins.
 Forward recovery targets 3 m/s and rejects speeds above 4 m/s.
 
-Automatic reverse requires `HardStaticObstacles=1` and a standstill (at most 0.1 m/s). Inside
-the static margin, the planner tries reverse after 0.5 s if forward recovery cannot clear the
-obstacle. When holding is feasible, it waits 1.5 s and requires a solid blocking the next 2.5 m
-with no clear forward departure. Traffic alone cannot trigger a retreat. The planner checks five
-reverse arcs through braking, enforces traffic clearance even with `HardPredictedCollisions=0`,
-and keeps the same distance budget while restoring clearance. It drops the margin exception
-as soon as the car clears the obstacle. A full static-object buffer disables the attempt.
+Automatic reverse requires `HardStaticObstacles=1`, a positive clearance budget and a complete
+static-object query. UNSTICK checks seven reverse steering angles through braking and scores
+backing distance and open space in front of the resulting pose. The follower projects both
+the vehicle and trajectory onto the rear axle, brakes before changing direction and compensates
+for grade and drag in either gear. The initial reverse target is 3 m at up to 3.2 m/s.
+An opening or blocked rear can end it earlier. Failed departures increase the target to at most
+6 m and alternate steering preference; 1.5 m of forward progress resets escalation.
 
-Replanning preserves the original start time: reverse targets 3.2 m/s, starts braking after
-1.35 s and ends by 2.35 s. A blocked rear or a cleared departure can end the attempt earlier.
+If all seven arcs fail, the planner tries a one-second full-lock wiggle, reversing the steering
+halfway through. Both directions must pass the same checks to be selectable. An unsafe pulse
+leaves the brake applied. UNSTICK always hands back to THREAD. A boxed-in pose must gain
+space, move, register new wasted drive effort or have a reverse arc become safe before another
+attempt. Replanning preserves
+the reverse distance, initial clearance budget and wiggle start. Reverse enforces predicted
+traffic clearance even with `HardPredictedCollisions=0`.
 With `WhiskerGuard=1`, the rear rays guard reverse travel. Incident replays use the same gate;
 set `trajectory.reverseOnStaticStall` to `false` to compare against forward-only recovery.
 

@@ -594,7 +594,8 @@ float SelectedGrade(const p::Vehicle& ego, const p::DrivingPlan& plan) {
     const auto& a = selected->trajectory.samples[0];
     const auto& b = selected->trajectory.samples[1];
     const float horizontal = Length2D(b.position.x - a.position.x, b.position.y - a.position.y);
-    return horizontal > .1f ? std::clamp((b.position.z - a.position.z) / horizontal, -.35f, .35f) : 0.f;
+    const float signedRun = plan.gear == p::Gear::Reverse ? -horizontal : horizontal;
+    return horizontal > .001f ? std::clamp((b.position.z - a.position.z) / signedRun, -.35f, .35f) : 0.f;
 }
 
 void ApplyMetrics(PlannerRuntimeOutput& out, PlannerRuntimeState& state) {
@@ -635,7 +636,10 @@ PlannerRuntimeOutput StepLivePlanner(sa::CVehicle* vehicle, const std::vector<dr
     const bool modeChanged = state.haveMode && state.lastModeHurry != hurry;
     const bool intervalElapsed = nowMs < state.lastPlanMs ||
         (nowMs - state.lastPlanMs) >= settings.replanIntervalMs;
-    const bool replan = forceReplan || routeChanged || modeChanged || !state.hasPlan || intervalElapsed;
+    const auto trajectoryConfig = MakeTrajectoryConfig(settings, hurry);
+    const auto physics = PhysicsFor(currentEgo);
+    const bool replan = forceReplan || routeChanged || modeChanged || !state.hasPlan || intervalElapsed ||
+                        state.supervisor.NeedsReplan(currentEgo, nowMs, trajectoryConfig, physics);
     if (replan) {
         const bool changedContext = routeChanged || modeChanged || forceReplan || nowMs < state.lastPlanMs;
         const bool keepPreviousPlan = state.hasPlan && !changedContext;
@@ -643,16 +647,15 @@ PlannerRuntimeOutput StepLivePlanner(sa::CVehicle* vehicle, const std::vector<dr
         if (changedContext) state.follow = {};
         auto world = SampleWorld(vehicle, route, routeReach, routeVersion, targetX, targetY,
                                  ++state.frame, nowMs, settings.predictionRangeM);
+        state.supervisor.Observe(world);
         std::vector<const p::WorldSnapshot*> history;
         history.reserve(state.history.size());
         for (const auto& past : state.history) history.push_back(&past);
         const auto predictionConfig = MakePredictionConfig(settings);
         auto prediction = p::PredictWorld(world, history, predictionConfig);
         const auto pathConfig = MakePathConfig(settings);
-        const auto trajectoryConfig = MakeTrajectoryConfig(settings, hurry);
-        const auto physics = PhysicsFor(world.ego);
-        state.plan = p::PlanDriving(world, prediction, pathConfig, trajectoryConfig, physics,
-                                    keepPreviousPlan ? &state.plan : nullptr);
+        state.plan = state.supervisor.Plan(world, prediction, pathConfig, trajectoryConfig, physics,
+                                           keepPreviousPlan ? &state.plan : nullptr);
         state.planStatus = static_cast<uint8_t>(state.plan.status);
         state.candidateCount = static_cast<uint32_t>(state.plan.candidates.size());
         state.actorCount = static_cast<uint32_t>(prediction.actors.size());
@@ -688,11 +691,10 @@ PlannerRuntimeOutput StepLivePlanner(sa::CVehicle* vehicle, const std::vector<dr
         state.selectedPathFamily = 255;
         state.selectedTargetSpeedMps = 0.f;
     }
-    out.hasFeasiblePlan = state.plan.status == p::PlanStatus::FeasibleOptimal && selected &&
-                          selected->feasibility.Feasible();
+    const auto output = state.plan.Output();
+    out.hasFeasiblePlan = output.valid;
     if (out.hasFeasiblePlan) {
-        const auto physics = PhysicsFor(currentEgo);
-        const auto followed = p::FollowPlan(currentEgo, state.plan, nowMs, SelectedGrade(currentEgo, state.plan),
+        const auto followed = p::FollowPlan(currentEgo, output, nowMs, SelectedGrade(currentEgo, state.plan),
                                             state.follow, physics, MakeFollowConfig(settings));
         out.control = followed.control;
         out.planExpired = followed.planExpired;

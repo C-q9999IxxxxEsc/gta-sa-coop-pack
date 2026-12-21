@@ -1,7 +1,8 @@
 // Offline native 32-bit closed-loop driving simulator on recorded GTA SA runs.
-// Runs PredictWorld -> PlanDriving -> FollowPlan -> V2 SimulateAxles at 25 Hz against
+// Runs PredictWorld -> DrivingSupervisor -> FollowPlan -> V2 SimulateAxles at 25 Hz against
 // global deduplicated static solids and either raw or yielding log-replay traffic.
 #include "plan_follower.h"
+#include "driving_arbiter.h"
 #include "path_geometry.h"
 #include "trajectory_planning.h"
 
@@ -650,7 +651,7 @@ void RunSimulation(Reader in) {
     trajCfg.dtSec = planDtSec;
     trajCfg.desiredSpeedMps = desiredSpeedMps;
     trajCfg.checkTerminalStop = true;
-    trajCfg.reverseOnStaticStall = incident;
+    trajCfg.reverseOnStaticStall = true;
     FollowConfig followCfg;
     ApplyConfigOverrides(configOverrides, pathCfg, predCfg, trajCfg, followCfg);
 
@@ -680,9 +681,8 @@ void RunSimulation(Reader in) {
     historyPtrs.reserve(kMaxHistory);
 
     size_t routeCursor = 0;
-    Vec2 stuckAnchor{static_cast<float>(st.x), static_cast<float>(st.y)};
-    float stuckTimer = 0.f;
-    float reverseUntil = -1.f;
+    DrivingSupervisor supervisor;
+    float lastGas = 0.f;
     bool arrived = false;
     float arrivalSec = -1.f;
 
@@ -813,6 +813,7 @@ void RunSimulation(Reader in) {
         w.deltaMs = static_cast<uint32_t>(std::round(simDtSec * 1000.f));
         w.ego = egoTemplate;
         w.ego.gear = st.gear;
+        w.ego.gas = lastGas;
         w.ego.transmissionInertiaRatio = static_cast<float>(st.inertiaRatio);
         w.ego.transmissionAccelSmooth = static_cast<float>(st.inertiaSmooth);
         w.ego.motion.pose.position = {static_cast<float>(st.x), static_cast<float>(st.y), curZ};
@@ -897,20 +898,6 @@ void RunSimulation(Reader in) {
             if (g < -0.05f) colFlags |= 2u;
         }
 
-        // Stuck detection for reverse-escape recovery (only before arrival)
-        if (!arrived) {
-            if (std::hypot(static_cast<float>(st.x) - stuckAnchor.x, static_cast<float>(st.y) - stuckAnchor.y) > 1.2f) {
-                stuckAnchor = {static_cast<float>(st.x), static_cast<float>(st.y)};
-                stuckTimer = 0.f;
-            } else {
-                stuckTimer += simDtSec;
-            }
-            if (stuckTimer > 2.2f && reverseUntil < tSec) {
-                reverseUntil = tSec + 2.5f;
-                stuckTimer = 0.f;
-            }
-        }
-
         // Plan & Follow
         // Live timers can overshoot the configured interval by a game tick.
         // Match captured decisions to the nearest plant step, including early
@@ -928,26 +915,22 @@ void RunSimulation(Reader in) {
         if (arrived) {
             fol.control = {0.f, 0.f, 1.f, true, smoothGrade};
         } else {
-            if (replan || !activePlan) {
+            auto t0 = std::chrono::steady_clock::now();
+            if (replan || !activePlan || supervisor.NeedsReplan(w.ego,gameMs,trajCfg,nominalPhys)) {
+                replan = true;
+                supervisor.Observe(w);
                 historyPtrs.clear();
                 for (const auto& h : historyStorage) historyPtrs.push_back(&h);
-                TrajectoryConfig stepCfg = trajCfg;
-                if (!incident) stepCfg.allowReverseEscape = (tSec < reverseUntil);
                 const DrivingPlan* prevPtr = activePlan ? &*activePlan : nullptr;
-
-                auto t0 = std::chrono::steady_clock::now();
                 auto pred = PredictWorld(w, historyPtrs, predCfg);
-                activePlan = PlanDriving(w, pred, pathCfg, stepCfg, nominalPhys, prevPtr);
+                activePlan = supervisor.Plan(w, pred, pathCfg, trajCfg, nominalPhys, prevPtr);
                 auto t1 = std::chrono::steady_clock::now();
                 planUs = std::chrono::duration<float, std::micro>(t1 - t0).count();
             }
 
             auto tf0 = std::chrono::steady_clock::now();
-            if (incident && activePlan->status != PlanStatus::FeasibleOptimal) {
-                fol.control = {w.ego.steerRad, 0.f, 1.f, w.ego.motion.SpeedMps() < .25f, smoothGrade};
-            } else {
-                fol = FollowPlan(w.ego, *activePlan, gameMs, smoothGrade, followState, nominalPhys, followCfg);
-            }
+            fol = FollowPlan(w.ego, activePlan->Output(), gameMs, smoothGrade, followState, nominalPhys, followCfg);
+            lastGas = float(fol.control.gas);
             auto tf1 = std::chrono::steady_clock::now();
             followUs = std::chrono::duration<float, std::micro>(tf1 - tf0).count();
             followState = fol.nextState;

@@ -146,3 +146,6 @@ def verify(artifacts, result, rows):
         ))
         expect(final, "overtook-cleanly", 1, final["overtook_cleanly"])
         expect(final, "zero-gps-switches", 0, final["gps_route_switches"])
+    elif scenario == "ask-for-ride/reverse-out":
+        expect(final, "backed-up", True, final["backed_m"] >= 1.5)
+        expect(final, "reverse-throttle", True, any(r.get("gas", 0) < 0 and r.get("signed_mps", 0) < -.5 for r in rows))

@@ -323,8 +323,7 @@ PlannerStepResult TickLivePlannerDriver(sa::CVehicle* vehicle, int vehicleHandle
                 whiskers = SampleWorldWhiskers(vehicle, pose);
             StaticGuardAssessment guard{};
             if (config.planner.whiskerGuard) {
-                const bool reversing = planned.hasFeasiblePlan &&
-                    planned.selectedProfile == static_cast<uint8_t>(planning::SpeedProfileKind::ReverseEscape);
+                const bool reversing = planned.hasFeasiblePlan && state.planner.plan.gear == planning::Gear::Reverse;
                 guard = EvaluateStaticGuard(whiskers, reversing);
             }
             result.staticGuardActive = guard.hardStop ||

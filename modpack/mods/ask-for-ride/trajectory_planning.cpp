@@ -1,7 +1,6 @@
 #include "trajectory_planning.h"
 
-#include "longitudinal_control.h"
-#include "path_geometry.h"
+#include "trajectory_geometry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,83 +8,9 @@
 #include <tuple>
 
 namespace askride::planning {
-namespace {
+using namespace collision;
 
-constexpr float kTau = 6.28318530717958647692f;
-
-inline Vec2 operator+(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
-inline Vec2 operator-(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
-inline Vec2 operator*(Vec2 a, float s) { return {a.x * s, a.y * s}; }
-inline Vec2 XY(Vec3 p) { return {p.x, p.y}; }
-inline float Dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
-inline float Length(Vec2 v) { return std::hypot(v.x, v.y); }
-inline Vec2 HeadingDir(float h) { return {-std::sin(h), std::cos(h)}; }
-inline Vec2 RightOf(Vec2 fwd) { return {fwd.y, -fwd.x}; }
-inline float WrapAngle(float a) {
-    float r = std::remainder(a, kTau);
-    return std::isfinite(r) ? r : 0.f;
-}
-
-inline Bounds DefaultEgoBounds() {
-    return {{-1.15f, -2.93f, -0.99f}, {1.15f, 2.61f, 0.87f}};
-}
-
-inline SolidPart BoundsToPart(const Bounds& b) {
-    return {{0.5f * (b.min.x + b.max.x), 0.5f * (b.min.y + b.max.y), 0.5f * (b.min.z + b.max.z)},
-            {0.5f * (b.max.x - b.min.x), 0.5f * (b.max.y - b.min.y), 0.5f * (b.max.z - b.min.z)},
-            0.f};
-}
-
-// Oriented 2D box with vertical interval (matching local_paths.cpp SAT exactness).
-struct Box2D {
-    Vec2 center, right, forward, half;
-    float bottom{}, top{};
-
-    float Radius(Vec2 axis) const {
-        return std::abs(Dot(right, axis)) * half.x + std::abs(Dot(forward, axis)) * half.y;
-    }
-
-    float Gap(const Box2D& other) const {
-        Vec2 d = other.center - center;
-        float gap = -1e6f;
-        for (Vec2 axis : {right, forward, other.right, other.forward}) {
-            gap = std::max(gap, std::abs(Dot(d, axis)) - Radius(axis) - other.Radius(axis));
-        }
-        return gap;
-    }
-};
-
-Box2D MakeFootprint(const SolidPart& part, Vec2 posRel, float headingRad, float zRel,
-                    float padLat = 0.f, float padLong = 0.f) {
-    Vec2 fwd = HeadingDir(headingRad);
-    Vec2 right = RightOf(fwd);
-    Vec2 center = posRel + right * part.center.x + fwd * part.center.y;
-    return {center, right, fwd, {part.half.x + padLat, part.half.y + padLong},
-            zRel + part.center.z - part.half.z, zRel + part.center.z + part.half.z};
-}
-
-// Bound every footprint on the interpolated pose interval. In the midpoint
-// frame each corner moves by at most R * |delta heading| / 2 from rotation.
-// Only subdivide if the enclosing rectangle can touch the hard margin.
-bool SweptConflict(const SolidPart& part, const Box2D& obstacle, float margin,
-                   Vec2 a, float ha, float za, Vec2 b, float hb, float zb, int depth = 0) {
-    float turn = WrapAngle(hb - ha);
-    Vec2 mid = (a + b) * .5f;
-    float h = ha + turn * .5f, z = (za + zb) * .5f;
-    Box2D box = MakeFootprint(part, mid, h, z);
-    float dz = std::abs(za - zb) * .5f;
-    if (obstacle.bottom > box.top + dz || obstacle.top < box.bottom + .30f - dz) return false;
-    float rotation = .5f * std::abs(turn) * std::hypot(std::abs(part.center.x) + part.half.x,
-                                                       std::abs(part.center.y) + part.half.y);
-    box.half.x += .5f * std::abs(Dot(b - a, box.right)) + rotation;
-    box.half.y += .5f * std::abs(Dot(b - a, box.forward)) + rotation;
-    if (box.Gap(obstacle) >= margin) return false;
-    if (depth == 6) return true;
-    return SweptConflict(part, obstacle, margin, a, ha, za, mid, h, z, depth + 1) ||
-           SweptConflict(part, obstacle, margin, mid, h, z, b, hb, zb, depth + 1);
-}
-
-std::vector<Box2D> ExtractStaticBoxes(const WorldSnapshot& w, float maxDistM,
+std::vector<Box2D> collision::ExtractStaticBoxes(const WorldSnapshot& w, float maxDistM,
                                       const std::vector<CandidateTrajectory>& candidates,
                                       const SolidPart& ego, float buffer) {
     Vec3 origin = w.ego.motion.pose.position;
@@ -133,6 +58,7 @@ std::vector<Box2D> ExtractStaticBoxes(const WorldSnapshot& w, float maxDistM,
     return boxes;
 }
 
+namespace {
 // --- Path sampling & projection helpers ---
 
 struct PathSampleResult {
@@ -389,16 +315,9 @@ CandidateTrajectory RolloutKinematic(const CandidatePath& path, SpeedProfileKind
 
 // --- T2: Closed-Loop V2 SimulateAxles() Rollout ---
 
-int AxleSubsteps(float dt) {
-    return std::max(1, static_cast<int>(std::ceil(dt / .05f)));
-}
+} // namespace
 
-bool IsSkidding(const AxleState& a) {
-    // Locked wheels during a stopped hold are not a moving skid.
-    return std::abs(a.speedMps) > .5 && (a.front >= Grip::Skidding || a.rear >= Grip::Skidding);
-}
-
-CandidateTrajectory RolloutAxles(const CandidatePath& path, SpeedProfileKind kind,
+CandidateTrajectory collision::RolloutAxles(const CandidatePath& path, SpeedProfileKind kind,
                                  const WorldSnapshot& world, float targetSpeedMps,
                                  float brakeLimitMps2, float stopDistanceM,
                                  const TrajectoryConfig& cfg, const AxlePhysics& physics) {
@@ -552,6 +471,7 @@ CandidateTrajectory RolloutAxles(const CandidatePath& path, SpeedProfileKind kin
     return cand;
 }
 
+namespace {
 // Find earliest leader along path for a prediction-coupled Follow profile.
 struct LeaderInfo {
     bool found{};
@@ -617,12 +537,9 @@ std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
                                                      const DrivingPlan* prev,
                                                      const TrajectoryConfig& cfg,
                                                      const AxlePhysics& physics) {
-    if (!prev || prev->status != PlanStatus::FeasibleOptimal || prev->recovery) return std::nullopt;
+    if (!prev || prev->status != PlanStatus::FeasibleOptimal || prev->gear != Gear::Forward) return std::nullopt;
     const auto* sel = prev->Selected();
     if (!sel || sel->trajectory.samples.size() < 2) return std::nullopt;
-    // A PreviousTail would run the forward controller. Reverse candidates carry
-    // their own start time and are simulated again from the measured pose.
-    if (sel->trajectory.profile == SpeedProfileKind::ReverseEscape) return std::nullopt;
     if (world.gameMs < prev->gameMs) return std::nullopt;
 
     float shiftSec = static_cast<float>(world.gameMs - prev->gameMs) * 1e-3f;
@@ -757,9 +674,6 @@ float PseudoHuber(float x, float delta) {
     return delta * (std::sqrt(1.f + r * r) - 1.f);
 }
 
-constexpr uint32_t kReverseBrakeMs = 1350;
-constexpr uint32_t kReverseStopMs = 2350;
-
 } // namespace
 
 std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world,
@@ -874,163 +788,13 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
         out.push_back(std::move(*tail));
     }
 
-    // Reverse-escape recovery trajectories simulated directly through V2 SimulateAxles (gas < 0)
-    // when explicitly requested at low speed (e.g., wedged nose-to-corner behind a stopped blocker).
-    if (config.allowReverseEscape && vCur < 1.2f) {
-        constexpr float kReverseSpeed = -3.2f;
-        constexpr float kBrakeSec = kReverseBrakeMs / 1000.f;
-        constexpr float kStopSec = kReverseStopMs / 1000.f;
-        uint32_t startMs = world.gameMs;
-        if (previousPlan && previousPlan->status == PlanStatus::FeasibleOptimal &&
-            previousPlan->gameMs <= world.gameMs) {
-            const auto* selected = previousPlan->Selected();
-            if (selected && selected->trajectory.profile == SpeedProfileKind::ReverseEscape) {
-                startMs = selected->trajectory.reverseStartMs.value_or(previousPlan->gameMs);
-            }
-        }
-        const float elapsed = float(world.gameMs - startMs) * .001f;
-        const auto& ego = world.ego;
-        Vec2 fwd0 = HeadingDir(ego.motion.pose.headingRad);
-        Vec2 right0 = RightOf(fwd0);
-        Vec2 vel0 = XY(ego.motion.velocityMps);
-        float lock = static_cast<float>(physics.vehicle.steeringLockRad);
-        float dt = std::clamp(config.dtSec, 0.02f, 0.5f);
-        int numSteps = std::max(1, static_cast<int>(std::round(config.horizonSec / dt)));
-        const int subSteps = AxleSubsteps(dt);
-        float h = dt / static_cast<float>(subSteps);
-        float grade0 = 0.f;
-        if (std::abs(ego.motion.pose.forward.z) < 0.9f) {
-            float fz = ego.motion.pose.forward.z;
-            grade0 = std::clamp(fz / std::sqrt(std::max(0.1f, 1.f - fz * fz)), -0.35f, 0.35f);
-        }
-
-        // Five reverse steering variants: straight, moderate L/R, full lock L/R
-        const std::array<std::pair<int, float>, 5> revSteers{{
-            {0, 0.f}, {1, 0.55f * lock}, {-1, -0.55f * lock}, {2, lock}, {-2, -lock},
-        }};
-        for (auto [variant, targetSteer] : revSteers) {
-            CandidateTrajectory rev;
-            rev.pathId = {.family = PathFamily::Avoid, .maneuver = variant};
-            rev.profile = SpeedProfileKind::ReverseEscape;
-            rev.reverseStartMs = startMs;
-            rev.lateralOffsetM = static_cast<float>(variant) * 0.6f;
-            rev.targetSpeedMps = elapsed < kBrakeSec ? kReverseSpeed : 0.f;
-            rev.remainingPathClearM = 1e6f;
-            rev.samples.reserve(static_cast<size_t>(numSteps + 1));
-
-            AxleState a;
-            a.x = ego.motion.pose.position.x;
-            a.y = ego.motion.pose.position.y;
-            a.headingRad = WrapAngle(ego.motion.pose.headingRad);
-            a.speedMps = Dot(vel0, fwd0);
-            a.rightMps = Dot(vel0, right0);
-            a.yawRateRadS = ego.motion.angularVelocityRadS.z;
-            a.gear = ego.gear;
-            a.inertiaRatio = ego.transmissionInertiaRatio;
-            a.inertiaSmooth = ego.transmissionAccelSmooth;
-            a.front = Grip::Rolling;
-            a.rear = Grip::Rolling;
-
-            float steer = std::clamp(ego.steerRad, -lock, lock);
-            float distAcc = 0.f;
-            float z0 = ego.motion.pose.position.z;
-            rev.samples.push_back({0.f, {static_cast<float>(a.x), static_cast<float>(a.y), z0},
-                                   static_cast<float>(a.headingRad), static_cast<float>(a.speedMps),
-                                   0.f, 0.f, steer, 0.f, 0.f, 0.f});
-
-            for (int k = 1; k <= numSteps; ++k) {
-                float tStart = elapsed + (k - 1) * dt;
-                float vPrev = static_cast<float>(a.speedMps);
-                // Keep the shift brake visible even when the car stops mid-sample.
-                const bool shifting = vPrev > kDirectionChangeSpeedMps;
-                float lastGas = 0.f, lastBrake = 0.f;
-                for (int sub = 0; sub < subSteps; ++sub) {
-                    const float tNow = tStart + sub * h;
-                    float maxD = config.steerRateRadS * h;
-                    steer += std::clamp(targetSteer - steer, -maxD, maxD);
-                    steer = std::clamp(steer, -lock, lock);
-
-                    // Decelerate from the measured speed over the remaining time.
-                    const float speed = static_cast<float>(a.speedMps);
-                    const bool stopping = shifting || tNow >= kBrakeSec;
-                    const float aNeed = stopping ? -speed / std::max(h, kStopSec - tNow)
-                        : std::clamp((kReverseSpeed - speed) * 2.2f, -3.f, 3.f);
-                    // Approximate the short arc by the local slope along the initial heading.
-                    const float grade = grade0 * Dot(HeadingDir(float(a.headingRad)), fwd0);
-                    const auto pedals = ComputePedals(a, physics, grade, h, {
-                        .reverse = true, .stopTarget = stopping, .accelMps2 = aNeed,
-                        .throttleScale = tNow >= kStopSec ? 0.f : 1.f,
-                    });
-                    double px = a.x, py = a.y;
-                    a = SimulateAxles(a, {steer, pedals.gas, pedals.brake, pedals.handbrake, grade}, physics, h);
-                    distAcc += static_cast<float>(std::hypot(a.x - px, a.y - py));
-                    if (IsSkidding(a)) ++rev.skiddingSteps;
-                    lastGas = pedals.gas;
-                    lastBrake = pedals.brake;
-                }
-                float accel = (static_cast<float>(a.speedMps) - vPrev) / dt;
-                float curv = (std::abs(a.speedMps) > 0.4) ? static_cast<float>(a.yawRateRadS / a.speedMps) : 0.f;
-                const Vec2 pos{float(a.x), float(a.y)};
-                const float z = z0 + grade0 * Dot(pos - XY(ego.motion.pose.position), fwd0);
-                rev.samples.push_back({k * dt, {pos.x, pos.y, z},
-                                       static_cast<float>(a.headingRad), static_cast<float>(a.speedMps),
-                                       accel, curv, steer, lastGas, lastBrake, distAcc});
-            }
-            out.push_back(std::move(rev));
-        }
-    }
-
     return out;
 }
 
-namespace {
-
-// World XY samples are floats (up to 0.24 mm between representable positions
-// in San Andreas). Bound roundoff against the best gap, never cumulatively.
-constexpr float kPositionRoundoff = .00025f;
-
-struct ClosePart {
-    Box2D box;
-    float gap;
-};
-
-// Audit these parts separately so the normal static test, including all
-// newly encountered objects, keeps its full hard margin throughout.
-bool ClearsPart(const CandidateTrajectory& cand, const SolidPart& ego, Vec3 origin,
-                const ClosePart& part, float distanceLimit, float margin, float& minGap) {
-    float required = part.gap;
-    minGap = std::min(minGap, required);
-    bool clear = false;
-    const auto& samples = cand.samples;
-    for (size_t i = 1; i < samples.size(); ++i) {
-        const auto& a = samples[i-1];
-        const auto& b = samples[i];
-        Vec2 from = XY(a.position)-XY(origin), to = XY(b.position)-XY(origin);
-        float za = a.position.z-origin.z, zb = b.position.z-origin.z;
-        const auto car = MakeFootprint(ego, to, b.headingRad, zb);
-        const bool overlapZ = part.box.bottom <= car.top && part.box.top >= car.bottom+.30f;
-        const float gap = overlapZ ? car.Gap(part.box) : 1e6f;
-        minGap = std::min(minGap, gap);
-        const float limit = clear ? margin : std::max(std::numeric_limits<float>::min(),
-                                                       required-kPositionRoundoff);
-        if (gap < limit || SweptConflict(ego, part.box, limit, from, a.headingRad, za,
-                                         to, b.headingRad, zb)) return false;
-        if (!clear && b.distanceM >= distanceLimit) {
-            // The distance deadline can fall between two rollout samples.
-            float t = std::clamp((distanceLimit-a.distanceM) / std::max(.00001f,b.distanceM-a.distanceM),0.f,1.f);
-            if (SweptConflict(ego, part.box, margin, from+(to-from)*t,
-                              a.headingRad + t*WrapAngle(b.headingRad-a.headingRad), za+t*(zb-za),
-                              to, b.headingRad, zb)) return false;
-        }
-        required = std::max(required, gap);
-        clear = gap >= margin;
-    }
-    return clear;
-}
-
-DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& prediction,
-                          std::vector<CandidateTrajectory> candidates, const TrajectoryConfig& config,
-                          ClearanceRecovery* recovery) {
+DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const WorldPrediction& prediction,
+                                          std::vector<CandidateTrajectory> candidates,
+                                          const TrajectoryConfig& config, const std::vector<Box2D>& staticBoxes,
+                                          const std::vector<FeasibilityReport>& checks) {
     DrivingPlan plan;
     plan.frame = world.frame;
     plan.gameMs = world.gameMs;
@@ -1039,33 +803,6 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
     Vec3 origin = world.ego.motion.pose.position;
     SolidPart egoPart = BoundsToPart(world.ego.profile.bounds.value_or(DefaultEgoBounds()));
     float maxSearch = std::max(55.f, config.desiredSpeedMps * config.horizonSec + 20.f);
-    auto staticBoxes = ExtractStaticBoxes(world, maxSearch, candidates, egoPart,
-                                         std::max(config.softStaticBufferM, config.hardStaticMarginM));
-    std::vector<ClosePart> close;
-    if (recovery) {
-        const auto car = MakeFootprint(egoPart, {}, world.ego.motion.pose.headingRad, 0.f);
-        std::vector<ClearanceRecovery::Part> current;
-        std::erase_if(staticBoxes, [&](const Box2D& b) {
-            if (b.bottom > car.top || b.top < car.bottom+.30f) return false;
-            float gap = car.Gap(b);
-            if (!(gap > 0.f && gap < config.hardStaticMarginM)) return false;
-            Vec3 center{origin.x+b.center.x, origin.y+b.center.y, origin.z+(b.bottom+b.top)*.5f};
-            if (!recovery->closeParts.empty()) {
-                const auto& old = recovery->closeParts;
-                auto it = std::find_if(old.begin(),old.end(),[&](const auto& p) {
-                    return Length(XY(p.center)-XY(center)) <= kPositionRoundoff &&
-                           std::abs(p.center.z-center.z) <= kPositionRoundoff;
-                });
-                if (it == old.end() || gap < it->gap-kPositionRoundoff) return false;
-                gap = std::max(gap,it->gap);
-            }
-            current.push_back({center,gap});
-            close.push_back({b,gap});
-            return true;
-        });
-        if (close.empty()) return plan;
-        recovery->closeParts = std::move(current);
-    }
 
     // Build preferred-lane guide polyline for true route progress & lateral-deviation scoring
     // (consistent with GenerateLocalPaths corner rounding, while penalizing/rejecting off-corridor drift).
@@ -1076,7 +813,11 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
     std::vector<GuidePt> guideLine;
     std::vector<geometry::Segment> routeSegs;
     float leftForwardLimitM = -2.7f;
-    if (world.road.match && !world.road.waypoints.empty()) {
+    const bool scoreRoute = config.wProgress || config.wLane || config.wOpposingLane ||
+        std::any_of(candidates.begin(), candidates.end(), [](const auto& c) {
+            return c.profile == SpeedProfileKind::PreviousTail;
+        });
+    if (scoreRoute && world.road.match && !world.road.waypoints.empty()) {
         routeSegs = geometry::Corridor(world.road, origin, maxSearch + 30.f);
         if (!routeSegs.empty()) {
             geometry::Guide guide{routeSegs, geometry::HomeLane(routeSegs), 0.f};
@@ -1153,6 +894,7 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
     plan.candidates.reserve(candidates.size());
     for (auto& cand : candidates) {
         FeasibilityReport feas;
+        if (!checks.empty()) feas = checks[plan.candidates.size()];
         DesirabilityScore score;
 
         const auto& samples = cand.samples;
@@ -1160,16 +902,6 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
             feas.violations |= kInfeasibleEmpty;
             plan.candidates.push_back({std::move(cand), feas, score});
             continue;
-        }
-        if (recovery) {
-            const float remaining = config.clearanceRecoveryM - recovery->travelledM;
-            for (const auto& part : close) {
-                if (!ClearsPart(cand, egoPart, origin, part, remaining, config.hardStaticMarginM,
-                                feas.minStaticClearanceM)) {
-                    feas.violations |= kInfeasibleStatic;
-                    break;
-                }
-            }
         }
 
         // Rank feasible rollouts by tracking quality even with hard rejection enabled.
@@ -1195,6 +927,9 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
         float staticBufPenalty = 0.f;
         float dynRiskSum = 0.f;
         const float vDes = std::max(1.f, config.desiredSpeedMps);
+        // The gap each parked vehicle has to keep while the car backs off it.
+        // Unset for actors that start outside the margin or already got clear.
+        std::vector<std::optional<float>> closeGaps(dynActors.size());
 
         for (size_t k = 0; k < samples.size(); ++k) {
             const auto& sk = samples[k];
@@ -1240,7 +975,8 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
             // 2. Dynamic spatiotemporal OBB SAT clearance at MATCHING timestamp sk.tSec
             float stepSoftRisk = 0.f;
             float stepImpactRisk = 0.f;
-            for (const auto& da : dynActors) {
+            for (size_t actorIndex = 0; actorIndex < dynActors.size(); ++actorIndex) {
+                const auto& da = dynActors[actorIndex];
                 for (const auto& mode : da.actor->modes) {
                     auto p = InterpolateMode(mode, sk.tSec);
                     float dz = (p.position.z - origin.z) - zRel;
@@ -1256,6 +992,11 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
 
                     Box2D nomBox = MakeFootprint(da.part, actRel, p.headingRad, p.position.z - origin.z);
                     float dNom = egoBox.Gap(nomBox);
+                    auto& closeGap = closeGaps[actorIndex];
+                    const bool leaveParked = config.clearCloseParked && (mode.flags & kPredParked);
+                    constexpr float kCornerSwingM = .01f;
+                    if (k == 0 && leaveParked && dNom < da.hardMargin + 2.f*kCornerSwingM)
+                        closeGap = dNom;
 
                     float hardUncertaintyScale = config.hardUncSigmaScale *
                         (da.isPed ? config.hardPedUncertaintyScale : 1.f);
@@ -1274,11 +1015,20 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
                         // A negative pedestrian margin is an explicit opt-in to
                         // tolerate nominal box overlap. Do not let the usual
                         // positive uncertainty margin silently cancel it.
-                        bool uncertaintyViolation = da.hardMargin >= 0.f &&
+                        bool uncertaintyViolation = !leaveParked && da.hardMargin >= 0.f &&
                             eitherMoving && dUnc < da.hardMargin * 0.5f;
-                        if (dNom < da.hardMargin || uncertaintyViolation) {
+                        bool tooClose = dNom < da.hardMargin || uncertaintyViolation;
+                        if (closeGap) {
+                            tooClose = dNom < *closeGap - kCornerSwingM ||
+                                       (k + 1 == samples.size() && dNom < da.hardMargin);
+                            if (dNom >= da.hardMargin + 2.f*kCornerSwingM) closeGap.reset();
+                            else closeGap = std::max(*closeGap, dNom);
+                        }
+                        if (tooClose) {
                             // Keep conflict telemetry and the dynamic risk cost in both modes.
-                            if (config.hardPredictedCollisions) feas.violations |= kInfeasibleDynamic;
+                            if (config.hardPredictedCollisions ||
+                                (config.hardParkedVehicles && (mode.flags & kPredParked)))
+                                feas.violations |= kInfeasibleDynamic;
                             if (feas.firstDynamicCollisionS < 0.f || sk.tSec < feas.firstDynamicCollisionS) {
                                 feas.firstDynamicCollisionS = sk.tSec;
                                 feas.conflictActorHandle = da.actor->handle;
@@ -1378,27 +1128,16 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
             }
         }
 
-        if (cand.profile == SpeedProfileKind::ReverseEscape) {
-            // Reverse escape is only generated when explicitly requested at low speed (stuck/wedged).
-            // Score it to beat HoldStopped (~+0.70) while remaining more expensive than any clear
-            // forward bypass or cruise trajectory (typically < -0.80).
-            float backM = std::min(6.0f, travelM);
-            score.progressCost = -0.95f * (backM / 6.0f);
-            score.speedCost = 0.45f;
-            score.laneCost = 0.15f * std::abs(cand.lateralOffsetM);
+        score.progressCost = -config.wProgress * (routeProgressM / normHorizonDist);
+        score.speedCost = config.wSpeed * static_cast<float>(speedErrSum * invN);
+        if (lanePenCount > 0) {
+            score.laneCost = lanePenSum / static_cast<float>(lanePenCount);
         } else {
-            score.progressCost = -config.wProgress * (routeProgressM / normHorizonDist);
-            score.speedCost = config.wSpeed * static_cast<float>(speedErrSum * invN);
-
-            if (lanePenCount > 0) {
-                score.laneCost = lanePenSum / static_cast<float>(lanePenCount);
-            } else {
-                float lanePen = PseudoHuber(std::abs(effLatOffset), config.huberLaneDeltaM) /
-                                std::max(0.1f, config.huberLaneDeltaM);
-                score.laneCost = config.wLane * lanePen;
-                if (effLatOffset < leftForwardLimitM) {
-                    score.laneCost += config.wOpposingLane * ((leftForwardLimitM - effLatOffset) / 2.7f);
-                }
+            float lanePen = PseudoHuber(std::abs(effLatOffset), config.huberLaneDeltaM) /
+                            std::max(0.1f, config.huberLaneDeltaM);
+            score.laneCost = config.wLane * lanePen;
+            if (effLatOffset < leftForwardLimitM) {
+                score.laneCost += config.wOpposingLane * ((leftForwardLimitM - effLatOffset) / 2.7f);
             }
         }
 
@@ -1466,182 +1205,24 @@ DrivingPlan EvaluateBatch(const WorldSnapshot& world, const WorldPrediction& pre
     return plan;
 }
 
-} // namespace
-
 DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPrediction& prediction,
                                  std::vector<CandidateTrajectory> candidates, const TrajectoryConfig& config) {
-    return EvaluateBatch(world, prediction, std::move(candidates), config, nullptr);
+    const auto part = BoundsToPart(world.ego.profile.bounds.value_or(DefaultEgoBounds()));
+    auto boxes = ExtractStaticBoxes(world, std::max(55.f, config.desiredSpeedMps * config.horizonSec + 20.f),
+                                    candidates, part, std::max(config.softStaticBufferM, config.hardStaticMarginM));
+    return EvaluateWithBoxes(world, prediction, std::move(candidates), config, boxes);
 }
 
-namespace {
-
-bool HasStaticClearDeparture(const DrivingPlan& plan) {
-    return std::any_of(plan.candidates.begin(), plan.candidates.end(), [](const auto& c) {
-        return !(c.feasibility.violations & kInfeasibleStatic) && !c.trajectory.samples.empty() &&
-               c.trajectory.samples.back().distanceM > .1f;
-    });
-}
-
-DrivingPlan PlanForward(const WorldSnapshot& world, const WorldPrediction& prediction,
-                        const GenerationConfig& pathConfig, TrajectoryConfig trajConfig,
-                        const AxlePhysics& physics, const DrivingPlan* previousPlan,
-                        bool& clearanceBlockedByTraffic) {
-    if (trajConfig.reverseOnStaticStall) trajConfig.allowReverseEscape = false;
+DrivingPlan PlanDriving(const WorldSnapshot& world, const WorldPrediction& prediction,
+                        const GenerationConfig& pathConfig, const TrajectoryConfig& trajConfig,
+                        const AxlePhysics& physics, const DrivingPlan* previousPlan) {
     GenerationConfig pCfg = pathConfig;
     pCfg.allowOccupiedBypass = true;
     pCfg.localPreviewM = std::max(pCfg.localPreviewM, 56.f);
     pCfg.minPreviewM = std::max(pCfg.minPreviewM, 42.f);
     auto paths = GenerateLocalPaths(world, pCfg);
-    if (paths.empty()) {
-        auto fan = GeneratePaths(world, pCfg);
-        for (auto& fp : fan) {
-            if (fp.id.family == PathFamily::Straighten ||
-                (fp.id.family == PathFamily::Turn && std::abs(fp.id.maneuver) <= 4)) {
-                paths.push_back(std::move(fp));
-            }
-        }
-    }
     auto trajs = GenerateTrajectories(world, prediction, paths, trajConfig, physics, previousPlan);
-    auto plan = EvaluateTrajectories(world, prediction, std::move(trajs), trajConfig);
-    if (plan.status == PlanStatus::FeasibleOptimal || !trajConfig.hardStaticObstacles ||
-        !(trajConfig.clearanceRecoveryM > 0.f)) return plan;
-
-    // Retry only after a sustained stall. Continue the same distance budget
-    // across replans until the ordinary planner can take over.
-    const auto& ego = world.ego;
-    const Vec3 origin = ego.motion.pose.position;
-    ClearanceRecovery state{world.gameMs, origin};
-    if (previousPlan && previousPlan->recovery && previousPlan->gameMs <= world.gameMs &&
-        world.gameMs - previousPlan->gameMs <= 1000)
-        state = *previousPlan->recovery;
-    const bool active = !state.closeParts.empty();
-    if (ego.motion.SpeedMps() > (active ? 4.f : .5f)) return plan;
-    if (active) state.travelledM += Length(XY(origin)-XY(state.lastPosition));
-    state.lastPosition = origin;
-    if (state.travelledM >= trajConfig.clearanceRecoveryM) return plan;
-    if (world.gameMs - state.stalledSinceMs < 500) {
-        plan.recovery = state;
-        return plan;
-    }
-
-    // The lattice rejects the start itself inside the margin. Use a short
-    // steering fan with a true straight option; the rollout still starts at
-    // the measured wheel angle and enforces the steering rate.
-    WorldSnapshot start;
-    start.ego = ego;
-    start.ego.steerRad = 0.f;
-    pCfg.minPreviewM = 10.f;
-    pCfg.maxPreviewM = 10.f;
-    TrajectoryConfig slow = trajConfig;
-    slow.desiredSpeedMps = 3.f;
-    // Audit rear-corner swing at game-tick resolution while alongside a part.
-    slow.dtSec = std::min(slow.dtSec, 1.f/30.f);
-    slow.hardPredictedCollisions = true;
-    slow.hardTrackingCutoff = true;
-    std::vector<CandidateTrajectory> retry;
-    for (const auto& path : GeneratePaths(start,pCfg)) {
-        if (path.id.family != PathFamily::Straighten && path.id.family != PathFamily::Turn) continue;
-        auto c = RolloutAxles(path, SpeedProfileKind::Slow, world, slow.desiredSpeedMps,
-                              slow.comfortBrakeMps2, -1.f, slow, physics);
-        if (c.samples.back().distanceM > .1f && std::all_of(c.samples.begin(),c.samples.end(),
-                [](const auto& s){ return s.speedMps >= -.01f && s.speedMps <= 4.f; }))
-            retry.push_back(std::move(c));
-    }
-    auto escape = EvaluateBatch(world, prediction, std::move(retry), slow, &state);
-    if (escape.status == PlanStatus::FeasibleOptimal) {
-        escape.recovery = std::move(state);
-        return escape;
-    }
-    clearanceBlockedByTraffic = HasStaticClearDeparture(escape);
-    if (!active) state.closeParts.clear();
-    plan.recovery = std::move(state);
-    return plan;
-}
-
-// A stationary lead car, a red light or a missing route is not a static block.
-// Check the actual collision parts along a short straight departure, including
-// the current footprint when we are already inside the normal static margin.
-bool StaticDepartureBlocked(const WorldSnapshot& world, float margin, bool clearance) {
-    const auto& ego = world.ego;
-    const auto part = BoundsToPart(ego.profile.bounds.value_or(DefaultEgoBounds()));
-    const float h = ego.motion.pose.headingRad;
-    constexpr float reach = 2.5f;
-    const auto car = MakeFootprint(part, {}, h, 0.f);
-    const auto departure = MakeFootprint(part, car.forward*(reach*.5f), h, 0.f, 0.f, reach*.5f);
-    bool blocked = false;
-    for (const auto& box : ExtractStaticBoxes(world, 55.f, {}, part, reach+margin)) {
-        if (box.bottom > car.top || box.top < car.bottom+.30f) continue;
-        const float gap = car.Gap(box);
-        if (gap <= 0.f) return false;
-        if (clearance ? gap < margin : departure.Gap(box) < margin) blocked = true;
-    }
-    return blocked;
-}
-
-} // namespace
-
-DrivingPlan PlanDriving(const WorldSnapshot& world, const WorldPrediction& prediction,
-                        const GenerationConfig& pathConfig, const TrajectoryConfig& trajConfig,
-                        const AxlePhysics& physics, const DrivingPlan* previousPlan) {
-    bool clearanceBlockedByTraffic = false;
-    auto plan = PlanForward(world, prediction, pathConfig, trajConfig, physics, previousPlan,
-                            clearanceBlockedByTraffic);
-    const bool clearance = plan.recovery.has_value();
-    if (!(trajConfig.reverseOnStaticStall || (clearance && trajConfig.allowReverseEscape)) ||
-        !trajConfig.hardStaticObstacles || !(trajConfig.clearanceRecoveryM > 0.f) ||
-        world.coverage.objectsAtCapacity || clearanceBlockedByTraffic) return plan;
-
-    // A previous reverse can continue moving, but only a stationary car can
-    // start one. Keep the timer and one-attempt latch across fresh replans.
-    const bool recent = previousPlan && previousPlan->gameMs <= world.gameMs &&
-                        world.gameMs - previousPlan->gameMs <= 1000;
-    StaticStall stall{world.gameMs};
-    if (recent && previousPlan->staticStall) stall = *previousPlan->staticStall;
-    const auto* prior = recent ? previousPlan->Selected() : nullptr;
-    const bool reversing = stall.attemptedReverse && prior &&
-        previousPlan->status == PlanStatus::FeasibleOptimal &&
-        prior->trajectory.profile == SpeedProfileKind::ReverseEscape && prior->trajectory.reverseStartMs;
-    const float speed = world.ego.motion.SpeedMps();
-    if (speed > (reversing ? 4.f : kDirectionChangeSpeedMps)) return plan;
-    if (clearance && plan.status == PlanStatus::FeasibleOptimal) return plan; // forward escape wins
-    if (!clearance && !reversing &&
-        (plan.status != PlanStatus::FeasibleOptimal || HasStaticClearDeparture(plan))) return plan;
-    if (!StaticDepartureBlocked(world, trajConfig.hardStaticMarginM, clearance)) return plan;
-    plan.staticStall = stall;
-    if (reversing) {
-        const uint32_t elapsed = world.gameMs - *prior->trajectory.reverseStartMs;
-        if (elapsed >= kReverseStopMs || (elapsed >= kReverseBrakeMs && speed <= kDirectionChangeSpeedMps))
-            return plan;
-        // Never grant a new clearance exemption midway through a retreat.
-        if (clearance && !previousPlan->recovery) return plan;
-    } else if (stall.attemptedReverse || world.gameMs - stall.sinceMs < (clearance ? 500u : 1500u) ||
-               (clearance && world.gameMs - plan.recovery->stalledSinceMs < 500)) {
-        return plan;
-    }
-
-    // Keep the entire braking phase in view, even with a short live horizon.
-    // Evaluate only the reverse arcs with hard traffic and swept static checks.
-    auto slow = trajConfig;
-    slow.allowReverseEscape = true;
-    slow.dtSec = std::min(slow.dtSec, 1.f/30.f);
-    slow.horizonSec = std::max(slow.horizonSec, 2.5f);
-    slow.hardPredictedCollisions = true;
-    slow.hardPedMarginM = std::max(0.f, slow.hardPedMarginM);
-    slow.hardVehicleMarginM = std::max(0.f, slow.hardVehicleMarginM);
-    auto arcs = GenerateTrajectories(world, prediction, {}, slow, physics, reversing ? previousPlan : nullptr);
-    std::erase_if(arcs, [](const auto& c) {
-        return c.profile != SpeedProfileKind::ReverseEscape || c.samples.back().distanceM < .1f ||
-               std::abs(c.samples.back().speedMps) > .1f ||
-               std::any_of(c.samples.begin(),c.samples.end(),[](const auto& s) {
-                   return s.speedMps < -4.f || s.speedMps > kDirectionChangeSpeedMps;
-               });
-    });
-    auto state = plan.recovery;
-    auto escape = EvaluateBatch(world, prediction, std::move(arcs), slow, state ? &*state : nullptr);
-    if (escape.status != PlanStatus::FeasibleOptimal) return plan;
-    escape.recovery = std::move(state);
-    escape.staticStall = StaticStall{stall.sinceMs,true};
-    return escape;
+    return EvaluateTrajectories(world, prediction, std::move(trajs), trajConfig);
 }
 
 } // namespace askride::planning

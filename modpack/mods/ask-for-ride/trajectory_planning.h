@@ -12,6 +12,9 @@
 
 namespace askride::planning {
 
+enum class DrivingMode { Flow, Thread, Unstick };
+enum class Gear { Forward, Reverse };
+
 enum class TrajectoryModel : uint8_t {
     KinematicEnvelope = 0, // T1: grade/curvature/thrust forward-backward profile along path
     AxlesRollout,          // T2: closed-loop rollout through calibrated V2 SimulateAxles()
@@ -73,9 +76,15 @@ struct TrajectoryConfig {
     bool hardTrackingCutoff = true;
     bool checkTerminalStop = true;
     bool hardPredictedCollisions = true;
+    bool hardParkedVehicles = false;
+    // Let a rollout that starts too close to a parked vehicle, or touching it,
+    // leave: never closer than it has been, and past the margin by its end.
+    // Nor does a parked vehicle get the margin for where traffic may drift.
+    bool clearCloseParked = false;
     bool hardStaticObstacles = true;
-    bool allowReverseEscape = false; // explicit low-speed rollout request (offline scenarios)
-    bool reverseOnStaticStall = false; // PlanDriving gates reverse separately from ordinary driving
+    // Historical config names retained for recorded incidents and simulator overrides.
+    bool allowReverseEscape = false;
+    bool reverseOnStaticStall = false;
 
     // Soft desirability buffers & normalized weights
     float softStaticBufferM = 0.85f;
@@ -122,7 +131,6 @@ struct CandidateTrajectory {
     int skiddingSteps{};        // count of V2 steps with skidding/locked axle (T2)
     float remainingPathClearM = 1e6f; // static-clear path distance remaining beyond end of trajectory
     std::vector<TrajectorySample> samples;
-    std::optional<uint32_t> reverseStartMs; // original start of a continuously selected reverse escape
 };
 
 struct FeasibilityReport {
@@ -157,17 +165,14 @@ struct EvaluatedTrajectory {
     DesirabilityScore score;
 };
 
-struct ClearanceRecovery {
-    uint32_t stalledSinceMs{};
-    Vec3 lastPosition{};
-    float travelledM{};
-    struct Part { Vec3 center; float gap; };
-    std::vector<Part> closeParts; // empty while waiting for the stall timer
-};
-
-struct StaticStall {
-    uint32_t sinceMs{};
-    bool attemptedReverse{}; // at most one timed retreat per continuous blockage
+// Borrow the selected trajectory for one control tick. DrivingPlan owns the samples.
+struct PlanOutput {
+    const CandidateTrajectory* path{};
+    uint32_t gameMs{};
+    Gear gear = Gear::Forward;
+    float speedCapMps{}; // zero leaves the trajectory's own envelope in charge
+    bool useRearAxleTracking{};
+    bool valid{};
 };
 
 struct DrivingPlan {
@@ -175,13 +180,20 @@ struct DrivingPlan {
     PlanStatus status = PlanStatus::NoCandidates;
     int selectedIndex = -1;
     std::vector<EvaluatedTrajectory> candidates;
-    std::optional<ClearanceRecovery> recovery;
-    std::optional<StaticStall> staticStall;
+    Gear gear = Gear::Forward;
+    float speedCapMps{};
 
     const EvaluatedTrajectory* Selected() const {
         return (selectedIndex >= 0 && selectedIndex < static_cast<int>(candidates.size()))
             ? &candidates[static_cast<size_t>(selectedIndex)] : nullptr;
     }
+
+    PlanOutput Output() const & {
+        const auto* sel = Selected();
+        return {sel ? &sel->trajectory : nullptr, gameMs, gear, speedCapMps, gear == Gear::Reverse,
+                status == PlanStatus::FeasibleOptimal && sel && sel->feasibility.Feasible()};
+    }
+    PlanOutput Output() const && = delete;
 };
 
 // Stage 1: Combine spatial paths with achievable velocity profiles (plus optional revalidated previous tail).
@@ -200,7 +212,7 @@ struct DrivingPlan {
     std::vector<CandidateTrajectory> candidates,
     const TrajectoryConfig& config = {});
 
-// Convenience composition: GeneratePaths (with static-clear bypasses) -> GenerateTrajectories -> EvaluateTrajectories.
+// FLOW: forward lattice, speed profiles and evaluation only.
 [[nodiscard]] DrivingPlan PlanDriving(
     const WorldSnapshot& world,
     const WorldPrediction& prediction,

@@ -48,8 +48,15 @@ TrajectorySample InterpolateSample(const std::vector<TrajectorySample>& samples,
     };
 }
 
-// Project ego position onto trajectory segment window near elapsed tau to separate spatial from temporal lag.
-TrajectorySample NearestOnTrajectory(const std::vector<TrajectorySample>& samples, Vec2 egoPos, float tau) {
+Vec2 TrackingPoint(Vec3 pos, float heading, float axleY) {
+    if (axleY == 0.f) return XY(pos);
+    auto axis = HeadingDir(heading);
+    return {pos.x + axleY * axis.x, pos.y + axleY * axis.y};
+}
+
+// Project in the same axle frame on both ends of every segment.
+TrajectorySample NearestOnTrajectory(const std::vector<TrajectorySample>& samples, Vec2 egoPos, float tau,
+                                     float axleY) {
     if (samples.size() < 2) return InterpolateSample(samples, tau);
     float tLo = std::max(samples.front().tSec, tau - 0.5f);
     float tHi = std::min(samples.back().tSec, tau + 0.8f);
@@ -60,7 +67,8 @@ TrajectorySample NearestOnTrajectory(const std::vector<TrajectorySample>& sample
         const auto& a = samples[i];
         const auto& b = samples[i + 1];
         if (b.tSec < tLo || a.tSec > tHi) continue;
-        Vec2 pa = XY(a.position), pb = XY(b.position);
+        Vec2 pa = TrackingPoint(a.position, a.headingRad, axleY);
+        Vec2 pb = TrackingPoint(b.position, b.headingRad, axleY);
         Vec2 ab = pb - pa;
         float len2 = Dot(ab, ab);
         float frac = (len2 > 1e-6f) ? std::clamp(Dot(egoPos - pa, ab) / len2, 0.f, 1.f) : 0.f;
@@ -77,7 +85,7 @@ TrajectorySample NearestOnTrajectory(const std::vector<TrajectorySample>& sample
 } // namespace
 
 FollowOutput FollowPlan(const Vehicle& ego,
-                        const DrivingPlan& plan,
+                        PlanOutput plan,
                         uint32_t nowGameMs,
                         float roadGrade,
                         const FollowState& prevState,
@@ -89,7 +97,9 @@ FollowOutput FollowPlan(const Vehicle& ego,
 
     const float lock = ego.profile.steeringLockRad.value_or(static_cast<float>(physics.vehicle.steeringLockRad));
     const float egoHdg = WrapAngle(ego.motion.pose.headingRad);
-    const Vec2 egoPos = XY(ego.motion.pose.position);
+    const float axleY = plan.useRearAxleTracking
+        ? ego.profile.rearAxleYM.value_or(float(physics.vehicle.rearAxleYM)) : 0.f;
+    const Vec2 egoPos = TrackingPoint(ego.motion.pose.position, egoHdg, axleY);
     const Vec2 egoFwd = HeadingDir(egoHdg);
     const float vCur = Dot(XY(ego.motion.velocityMps), egoFwd);
 
@@ -99,8 +109,7 @@ FollowOutput FollowPlan(const Vehicle& ego,
         dt = std::clamp(static_cast<float>(nowGameMs - prevState.lastGameMs) * 1e-3f, 0.005f, 0.25f);
     }
 
-    const auto* sel = plan.Selected();
-    if (!sel || sel->trajectory.samples.size() < 2) {
+    if (!plan.valid || !plan.path || plan.path->samples.size() < 2) {
         out.planExpired = true;
         out.control.steerRad = std::clamp(ego.steerRad, -lock, lock);
         out.control.gas = 0.0;
@@ -110,13 +119,13 @@ FollowOutput FollowPlan(const Vehicle& ego,
         return out;
     }
 
-    const auto& samples = sel->trajectory.samples;
+    const auto& samples = plan.path->samples;
     const float endT = samples.back().tSec;
     const float elapsedSec = (nowGameMs >= plan.gameMs)
         ? static_cast<float>(nowGameMs - plan.gameMs) * 1e-3f : 0.f;
     out.planExpired = (elapsedSec > endT + config.expiredGraceSec);
 
-    const bool isReverse = (sel->trajectory.profile == SpeedProfileKind::ReverseEscape);
+    const bool isReverse = plan.gear == Gear::Reverse;
     const float dir = isReverse ? -1.f : 1.f;
     out.reversing = isReverse;
 
@@ -146,31 +155,25 @@ FollowOutput FollowPlan(const Vehicle& ego,
     // Time-indexed reference for speed/accel + spatially nearest reference for cross-track/heading
     const float tau = std::clamp(elapsedSec, 0.f, endT);
     const auto timeRef = InterpolateSample(samples, std::min(endT, tau + 0.08f));
-    const auto geomRef = NearestOnTrajectory(samples, egoPos, tau);
+    const auto geomRef = NearestOnTrajectory(samples, egoPos, tau, axleY);
 
     const Vec2 refFwd = HeadingDir(geomRef.headingRad);
     const Vec2 refRight = RightOf(refFwd);
-    const float latErr = Dot(egoPos - XY(geomRef.position), refRight); // + ego is right of path
+    const float latErr = Dot(egoPos - TrackingPoint(geomRef.position, geomRef.headingRad, axleY), refRight);
     const float hdgErr = WrapAngle(geomRef.headingRad - egoHdg);       // + ref points left of ego
 
     out.lateralErrorM = latErr;
     out.headingErrorRad = hdgErr;
-    out.targetSpeedMps = timeRef.speedMps;
-    out.speedErrorMps = timeRef.speedMps - vCur;
+    const bool capped = plan.speedCapMps > 0.f && dir * timeRef.speedMps >= plan.speedCapMps;
+    out.targetSpeedMps = capped ? dir * plan.speedCapMps : timeRef.speedMps;
+    out.speedErrorMps = out.targetSpeedMps - vCur;
 
     // --- Lateral control (feedforward + Stanley feedback, forward & reverse sign-consistent) ---
     // Forward (v >= 0): +latErr (too right) -> +steer (left); +hdgErr (ref left) -> +steer (left).
     // Reverse (v < 0):  +latErr (too right) -> +steer (swings rear left); +hdgErr (ref left) -> -steer (rotates nose left).
     float vDen = std::max(2.0f, std::abs(vCur) + 0.5f);
     float ctTerm = std::atan(config.crossTrackGain * latErr / vDen);
-    float steerDes = isReverse
-        ? (timeRef.steerRad - config.headingGain * hdgErr + ctTerm)
-        : (timeRef.steerRad + config.headingGain * hdgErr + ctTerm);
-    // At rest the first sample still carries the old wheel angle. For a
-    // straight pull-away, centre the wheels before creeping past the pole.
-    if (plan.recovery && sel->trajectory.pathId.family == PathFamily::Straighten &&
-        std::abs(vCur) < config.stopSpeedEpsMps)
-        steerDes = 0.f;
+    float steerDes = timeRef.steerRad + dir * config.headingGain * hdgErr + ctTerm;
     steerDes = std::clamp(steerDes, -lock, lock);
 
     float prevSteer = prevState.initialized ? prevState.prevSteerRad : std::clamp(ego.steerRad, -lock, lock);
@@ -178,9 +181,8 @@ FollowOutput FollowPlan(const Vehicle& ego,
     float steerCmd = std::clamp(prevSteer + std::clamp(steerDes - prevSteer, -maxDelta, maxDelta), -lock, lock);
 
     // --- Longitudinal control (feedforward + speed feedback + grade/drag/disturbance compensation) ---
-    const bool stopTarget = isReverse
-        ? std::abs(timeRef.speedMps) < 0.15f && timeRef.accelMps2 >= -0.10f
-        : timeRef.speedMps < 0.12f;
+    const float feedforward = capped ? dir * std::min(0.f, dir * timeRef.accelMps2) : timeRef.accelMps2;
+    const bool stopTarget = dir * out.targetSpeedMps < .12f && dir * feedforward <= .10f;
     AxleState drivetrain;
     drivetrain.speedMps = vCur;
     drivetrain.gear = ego.gear;
@@ -190,7 +192,7 @@ FollowOutput FollowPlan(const Vehicle& ego,
     const auto pedals = ComputePedals(drivetrain, physics, float(out.control.grade), dt, {
         .reverse = isReverse,
         .stopTarget = stopTarget,
-        .accelMps2 = timeRef.accelMps2 + config.speedKp * out.speedErrorMps,
+        .accelMps2 = feedforward + config.speedKp * out.speedErrorMps,
         .maxBrakeMps2 = config.maxBrakeMps2,
         .stopSpeedEpsMps = config.stopSpeedEpsMps,
         .disturbanceMps2 = dEst,

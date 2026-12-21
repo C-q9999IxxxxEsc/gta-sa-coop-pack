@@ -161,6 +161,15 @@ struct TrafficRide : Scenario {
     void Metrics(std::ostream& out) const override {
         out << ",\"min_speed_during_pass\":" << minSpeedDuringPass
             << ",\"gps_route_switches\":" << gpsRouteSwitches;
+        // Why boarding or the first metres failed: the offer, the seat, the route or the driving.
+        auto* me = game::FindPlayerPed(0);
+        auto* v = game::GetVehicle(carHandle);
+        out << ",\"ride_phase\":" << int(rideState.phase) << ",\"ride_hurry\":" << int(rideState.hurry)
+            << ",\"ride_gps\":" << int(rideState.usingGpsRoute) << ",\"offer_target\":" << prState.currentTargetHandle
+            << ",\"offer_hud\":" << int(prState.hudVisible) << ",\"driver\":" << driverHandle
+            << ",\"seated\":" << int(me && me->InVehicle()) << ",\"car_mps\":" << (v ? v->MoveSpeed().Length() * 50.f : -1.f)
+            << ",\"car_driven\":" << int(v && v->Driver()) << ",\"car_m\":"
+            << (me && v ? (v->GetPosition() - me->GetPosition()).Length() : -1.f);
     }
 };
 

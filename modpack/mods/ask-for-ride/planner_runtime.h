@@ -1,6 +1,7 @@
 #pragma once
 
 #include "plan_follower.h"
+#include "driving_arbiter.h"
 #include "planner_settings.h"
 #include "../../../src/client/shared/api/RoadGeometry.h"
 
@@ -14,6 +15,7 @@ struct CVehicle;
 namespace askride {
 
 struct PlannerRuntimeState {
+    planning::DrivingSupervisor supervisor;
     planning::DrivingPlan plan;
     planning::FollowState follow;
     std::vector<planning::WorldSnapshot> history;

@@ -2,14 +2,14 @@
 
 Record rides, replay them offline and inspect the planner. See the [planner](self-driving-planner.md) for how decisions are made.
 
-## Capture and replay one ride
+## Capture and replay rides
 
 Leave `DebugLogging=0` and press **F6** before asking for a ride.
-The game confirms `RIDE LOG ON - ONE TRIP`. `RIDE [REC]` appears when the planner starts
-driving. Press **F6** again to stop early or cancel before boarding. Recording switches off
-at arrival, exit or takeover. Press F6 during a ride to start a new file at the next replan.
+The game confirms `RIDE LOG ON`. `RIDE [REC]` appears when the planner starts
+driving. Recording stays armed until you press **F6** again. Each trip gets its own file, ending
+at arrival, exit or takeover. Press F6 during a ride to start recording at the next replan.
 Change `[Keys] DebugLoggingKey=F6` to rebind the shortcut, or use `OFF` to disable it.
-The shortcut leaves the INI unchanged. `DebugLogging=1` arms the first trip at each startup;
+The shortcut leaves the INI unchanged. `DebugLogging=1` arms recording at startup;
 the old `RecordSlowdowns` setting is ignored.
 
 Each file in `%TEMP%\AskForRide` contains every planner replan and the intervening control

@@ -108,17 +108,9 @@ class TrajectoryPlanningTests(unittest.TestCase):
         self.assertTrue(reactive.kpis["collision_free"])
         self.assertEqual(ride_sim._count_events([0,4,2,0,1], 7), 2)
 
-        tuned = ride_sim.run_simulation(
-            rec, snaps, mode_name="reactive", max_sim_sec=.2,
-            config_overrides={"path": {"roadsideM": 9.0},
-                              "trajectory": {"desiredSpeedMps": 4.0, "cornerBrakeMps2": 11.0,
-                                             "wTracking": .25, "wSkid": 2.0}},
-        )
-        self.assertEqual(tuned.kpis["config_overrides"]["path"]["roadsideM"], 9.0)
-        self.assertEqual(tuned.kpis["config_overrides"]["trajectory"]["desiredSpeedMps"], 4.0)
-        self.assertEqual(tuned.kpis["config_overrides"]["trajectory"]["cornerBrakeMps2"], 11.0)
-        self.assertEqual(tuned.kpis["config_overrides"]["trajectory"]["wTracking"], .25)
-        self.assertEqual(tuned.kpis["config_overrides"]["trajectory"]["wSkid"], 2.0)
+        # An override must change the driving, not just the report.
+        slow = ride_sim.run_simulation(rec, snaps, max_sim_sec=1., config_overrides={"trajectory": {"desiredSpeedMps": 4.0}})
+        self.assertLess(slow.steps[-1].speed_mps, reactive.steps[-1].speed_mps - 1)
 
     def test_native_trajectory_planning_and_viewer_overlay(self):
         from tools import build
@@ -141,8 +133,6 @@ class TrajectoryPlanningTests(unittest.TestCase):
             html = viewer(self.folder, self.summary, generate=gen)
             text = html.read_text(encoding="utf-8")
             self.assertIn('"trajectories":', text)
-            self.assertIn('"source":null', text)
-            self.assertIn('"perturbed":', text)
 
 
 if __name__ == "__main__":

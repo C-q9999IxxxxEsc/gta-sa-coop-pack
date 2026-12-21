@@ -63,7 +63,7 @@ If the game rejects a command mid-trip, the trip ends.
 | `AllowCops` | `0` | Let police officers accept rides. |
 | `AllowRivalGangs` | `0` | Let rival gang drivers accept rides. |
 | **Planner** | | |
-| `DebugLogging` | `0` | Arm one recording when the plugin loads. |
+| `DebugLogging` | `0` | Arm recording when the plugin loads. |
 | `MaxLogMiB` | `256` | Maximum size of each `.ride` file, in MiB (1–1024). |
 | `HardPredictedCollisions` | `0` | With `1`, reject paths that conflict with predicted traffic. With `0`, only charge a cost. |
 | `HardStaticObstacles` | `1` | Reject paths whose swept volume hits sampled static collision geometry. |

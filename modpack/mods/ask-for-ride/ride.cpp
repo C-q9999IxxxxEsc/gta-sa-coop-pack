@@ -132,7 +132,7 @@ const char* DriverSpeakerName(int32_t pedType) {
 }
 
 void ReleaseActiveRide() {
-    if (g_ride.phase != RidePhase::None) g_recorder.Stop();
+    if (g_ride.phase != RidePhase::None) g_recorder.EndTrip();
     EnsureDriveApi();
     if (g_ride.playerDriving) {
         if (g_playerDriveApi) g_playerDriveApi->clearControlOverride(g_ride.vehHandle);
@@ -178,7 +178,7 @@ void PushHudAction(pedrob::api::HudOverride& ov, int vk, const char* explicitKey
 }
 
 void TriggerArrival(CPed* driver, CVehicle* veh, uint32_t now) {
-    g_recorder.Stop();
+    g_recorder.EndTrip();
     g_ride.phase = RidePhase::Arrived;
     g_ride.lastStep = TickRidePlanner(veh, g_ride.vehHandle, RideDriveMode::HoldStopped, now, true);
     if (g_ride.playerDriving) return;
@@ -355,7 +355,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     if (g_cfg.enabled && loggingPressed && input->controlsOk) {
         if (g_recorder.Enabled()) g_recorder.Stop();
         else ArmRecording();
-        g_host->showFeedback(g_recorder.Enabled() ? "RIDE LOG ON - ONE TRIP" : "RIDE LOG OFF",
+        g_host->showFeedback(g_recorder.Enabled() ? "RIDE LOG ON" : "RIDE LOG OFF",
                              0x8ED498, input->nowMs, 2200);
     }
     if (const char* error = g_recorder.TakeError())
@@ -655,7 +655,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
                 g_host->showFeedback("RESUMING RIDE", 0x8ED498, now, 2000);
             }
         } else if (exitPressed) {
-            g_recorder.Stop();
+            g_recorder.EndTrip();
             g_ride.lastActionMs = now;
             g_ride.flashSlot = kFlashExit;
             g_ride.flashUntilMs = now + 200;
@@ -676,7 +676,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
 }
 
 void __cdecl ExtOnReset() {
-    if (g_ride.phase != RidePhase::None) g_recorder.Stop();
+    if (g_ride.phase != RidePhase::None) g_recorder.EndTrip();
     EnsureDriveApi();
     const auto* api = g_ride.playerDriving ? g_playerDriveApi : g_driveApi;
     if (api && api->clearControlOverride && g_ride.vehHandle >= 0) {

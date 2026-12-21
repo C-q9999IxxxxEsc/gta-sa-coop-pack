@@ -167,7 +167,7 @@ bool Save(std::wstring& file, const std::vector<char>& record) {
 } // namespace
 
 void RideRecorder::Arm(size_t maxBytes) {
-    if (!Enabled()) remainingBytes = maxBytes;
+    if (!Enabled()) maxFileBytes = remainingBytes = maxBytes;
 }
 
 const char* RideRecorder::TakeError() {
@@ -200,6 +200,12 @@ void RideRecorder::Pause() {
     ticks.clear();
     Append(tail);
     lastTick.reset();
+}
+
+void RideRecorder::EndTrip() {
+    Pause();
+    file.clear();
+    if (Enabled()) remainingBytes = maxFileBytes;
 }
 
 void RideRecorder::Stop() {

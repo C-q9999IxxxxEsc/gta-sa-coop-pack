@@ -91,8 +91,16 @@ int main() {
     for (unsigned ms = 20000; ms < 21000; ms += 100) observe(ms, 8);
     log.Stop();
     assert(!log.TakeError());
+    // A takeover ends one file. The next trip records without re-arming.
+    log.Arm(64 * 1024);
+    for (unsigned ms = 30000; ms < 31000; ms += 100) observe(ms, 7);
+    log.EndTrip();
+    assert(log.Enabled() && !log.Recording());
+    for (unsigned ms = 32000; ms < 33000; ms += 100) observe(ms, 6);
+    log.Stop();
+    assert(!log.TakeError());
     log.Arm(8192);
-    for (unsigned ms = 21000; ms < 30000; ms += 100) observe(ms, 9);
+    for (unsigned ms = 34000; ms < 43000; ms += 100) observe(ms, 9);
     assert(!log.Enabled() && !log.Recording() && log.TakeError());
     assert(!log.TakeError());
 }

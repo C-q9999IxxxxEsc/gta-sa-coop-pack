@@ -26,6 +26,7 @@ struct Config {
     bool debugLogging = false;
     int maxLogMiB = 256;
     int debugLoggingKey = 0x75;  // F6, zero disables the shortcut
+    int autoDriveKey = 'I';      // zero disables driver-seat AI
 
     // Win32 VK codes, or kUseHostKey (0) to inherit PedRobbery's configured keys.
     int askRideKey = kUseHostKey;   // HOST -> PedRobbery DefuseKey (default X)

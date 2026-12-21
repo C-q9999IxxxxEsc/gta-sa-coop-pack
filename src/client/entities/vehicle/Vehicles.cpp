@@ -15,6 +15,7 @@
 #include "shared/api/net-session/Session.h"
 #include "shared/game/Script.h"
 #include "shared/lib/memory/Memory.h"
+#include "shared/ui/input/Input.h"
 
 namespace coop {
 
@@ -167,16 +168,32 @@ __attribute__((naked)) CVehicle* __cdecl TrafficPlayerStub(int, bool) {
         "ret\n\t");
 }
 
-// Short-TTL physics drive override for locally owned AI vehicles (CoopGetVehicleDriveApiV1).
+// Short-TTL physics drive override. The driver type must match at submission and use.
 // Auto-expires after 250 ms so hot-reload or mod unload never leaves a vehicle stuck under stale inputs.
 constexpr uint64_t kDriveOverrideTtlMs = 250;
 struct DriveOverrideSlot {
     bool active = false;
+    bool playerDriver = false;
     int32_t handle = -1;
     uint64_t updatedMs = 0;
     drive::ControlOverride ctrl{};
 };
 DriveOverrideSlot g_driveOverride;
+using CarInputFn = void(__fastcall*)(CVehicle*, void*, uint8_t);
+CarInputFn g_origCarInput = nullptr;
+bool g_carInputInstalled = false;
+
+bool PlayerCanDelegate(CVehicle* v) {
+    if (!g_carInputInstalled || ui::In().KeyboardCaptured() || v->Status() != 0 /* STATUS_PLAYER */ ||
+        (v->VehicleSubClass() != VEHICLE_TYPE_AUTOMOBILE && v->VehicleSubClass() != VEHICLE_TYPE_MTRUCK) ||
+        !v->Driver() || v->Driver() != FindPlayerPed(0) || v != FindPlayerVehicle(0) ||
+        !v->EngineOn() || (Field<uint8_t>(v, 0x42D) & 2)) return false; // engine broken, 0x6ADEB3
+    const auto* pad = GetPad(0);
+    const auto& input = pad->NewState;
+    return !pad->DisablePlayerControls && !pad->bApplyBrakes && !input.ButtonTriangle &&
+           !input.ButtonCross && !input.ButtonSquare && !input.RightShoulder1 &&
+           std::abs(input.LeftStickX) <= 24;
+}
 
 float VehicleSteeringLockRad(CVehicle* v) {
     void* handling = v ? Field<void*>(v, 0x384) : nullptr;  // CVehicle::m_pHandlingData
@@ -186,15 +203,15 @@ float VehicleSteeringLockRad(CVehicle* v) {
     return deg * 0.0174532925f;
 }
 
-bool ApplyDriveControlOverride(CVehicle* v) {
-    if (!g_driveOverride.active || !v) return false;
+bool ApplyDriveControlOverride(CVehicle* v, bool playerDriver) {
+    if (!g_driveOverride.active || g_driveOverride.playerDriver != playerDriver || !v) return false;
     uint64_t now = NowMs();
     if (now < g_driveOverride.updatedMs || (now - g_driveOverride.updatedMs) > kDriveOverrideTtlMs) {
         g_driveOverride.active = false;
         return false;
     }
     if (GetVehicleRef(v) != g_driveOverride.handle) return false;
-    if (!v->Driver() || v->Driver()->IsPlayer()) {
+    if (playerDriver ? !PlayerCanDelegate(v) : (!v->Driver() || v->Driver()->IsPlayer())) {
         g_driveOverride.active = false;
         return false;
     }
@@ -208,15 +225,20 @@ bool ApplyDriveControlOverride(CVehicle* v) {
     return true;
 }
 
-int SetDriveControlOverride(int32_t vehHandle, const drive::ControlOverride* ctrl) {
+int SetDriveControlOverride(int32_t vehHandle, const drive::ControlOverride* ctrl, bool playerDriver) {
     if (!ctrl || vehHandle < 0) return 0;
     CVehicle* v = GetVehicle(vehHandle);
     if (!v || !IsVehicleValid(v)) return 0;
     if (Net().Online()) {
         if (NetVehicle* nv = Vehicles::Instance().Find(v); nv && Vehicles::Instance().IsMirror(*nv)) return 0;
     }
-    if (v->Status() == 4 /* STATUS_SIMPLE */) v->SetStatus(STATUS_PHYSICS);
+    if (playerDriver) {
+        // A takeover between two planner ticks must survive a short input tap.
+        if (g_driveOverride.playerDriver && !g_driveOverride.active && g_driveOverride.handle == vehHandle) return 0;
+        if (!PlayerCanDelegate(v)) return 0;
+    } else if (v->Status() == 4) v->SetStatus(STATUS_PHYSICS);
     g_driveOverride.active = true;
+    g_driveOverride.playerDriver = playerDriver;
     g_driveOverride.handle = vehHandle;
     g_driveOverride.updatedMs = NowMs();
     g_driveOverride.ctrl = *ctrl;
@@ -238,8 +260,22 @@ SteerFn g_origSteerAI = nullptr;
 void __cdecl HookSteerAICarWithPhysics(CVehicle* v) {
     if (Net().Online() && v)
         if (NetVehicle* nv = Vehicles::Instance().Find(v); nv && Vehicles::Instance().IsMirror(*nv)) return;
-    if (v && ApplyDriveControlOverride(v)) return;
+    if (v && ApplyDriveControlOverride(v, false)) return;
     g_origSteerAI(v);
+}
+
+// 1.0 US: ProcessAI calls this virtual at 0x6B4CD4. Keep GTA's input processing
+// (including exit/arrest braking) and replace only a consenting local driver's controls.
+void __fastcall HookCarInput(CVehicle* v, void* edx, uint8_t player) {
+    g_origCarInput(v, edx, player);
+    if (player != 0 || !g_driveOverride.active || !g_driveOverride.playerDriver ||
+        GetVehicleRef(v) != g_driveOverride.handle) return;
+    const auto* nv = Net().Online() ? Vehicles::Instance().Find(v) : nullptr;
+    if ((nv && Vehicles::Instance().IsMirror(*nv)) || (v->VehicleFlagsLo() & 0x20u)) {
+        g_driveOverride.active = false;
+        return;
+    }
+    ApplyDriveControlOverride(v, true);
 }
 
 // CHeli::HeliSearchLights (0xC1C990) has 4 places and CHeli::AddHeliSearchLight does not check: with the other game's
@@ -266,6 +302,7 @@ void __fastcall HookGetHornState(void* audio, void* edx, bool* on, void* params)
 void Vehicles::OnInstallHooks() {
     mem::RedirectCallFn(0x42D477, &TrafficPlayerStub, &g_origTrafficPlayer);
     mem::HookFn(0x437C20, &HookSteerAICarWithPhysics, &g_origSteerAI, "CCarCtrl::SteerAICarWithPhysics");
+    g_carInputInstalled = mem::HookFn(0x6AD690, &HookCarInput, &g_origCarInput, "CAutomobile::ProcessControlInputs");
     mem::HookFn(0x4F61E0, &HookGetHornState, &g_origHornState, "CAEVehicleAudioEntity::GetHornState");
     mem::HookFn(0x6C45B0, &HookAddSearchLight, &g_origAddSearchLight, "CHeli::AddHeliSearchLight");
     Net().SetHandler(proto::G_VEH_CREATE, [](uint8_t from, Reader& r) { Instance().HandleCreate(from, r); });

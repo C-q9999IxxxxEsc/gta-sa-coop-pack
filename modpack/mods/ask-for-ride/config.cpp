@@ -207,6 +207,8 @@ Config ParseConfigText(const std::string& text) {
             else if (key == "HURRYKEY") cfg.hurryKey = ParseKeyOrHost(val, cfg.hurryKey);
             else if (key == "PULLOVERKEY") cfg.pullOverKey = ParseKeyOrHost(val, cfg.pullOverKey);
             else if (key == "EXITKEY") cfg.exitKey = ParseKeyOrHost(val, cfg.exitKey);
+            else if (key == "AUTODRIVEKEY")
+                cfg.autoDriveKey = Upper(val) == "OFF" ? 0 : ParseKeyOrHost(val, cfg.autoDriveKey);
             else if (key == "DEBUGLOGGINGKEY")
                 cfg.debugLoggingKey = Upper(val) == "OFF" ? 0 : ParseKeyOrHost(val, cfg.debugLoggingKey);
         }

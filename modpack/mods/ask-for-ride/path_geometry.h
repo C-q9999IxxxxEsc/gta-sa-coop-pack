@@ -2,6 +2,7 @@
 #include "path_generation.h"
 
 #include <algorithm>
+#include <numeric>
 
 namespace askride::planning::geometry {
 
@@ -15,6 +16,12 @@ inline float Length(Vec2 v) { return std::sqrt(Dot(v, v)); }
 inline Vec2 Unit(Vec2 v, Vec2 fallback) {
     float length = Length(v);
     return length > .001f ? v * (1.f / length) : fallback;
+}
+
+// On a 10 cm opening, the two rounded 5 cm insets can cross by one ULP.
+constexpr float GapEntryOffset(float start, float a, float b) {
+    const float lo=a+.05f, hi=b-.05f;
+    return lo<=hi ? std::clamp(start,lo,hi) : std::midpoint(a,b);
 }
 
 // Match ride_assets.solid_parts. Measure the face across its longest XY

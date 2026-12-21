@@ -68,6 +68,10 @@ struct Vehicle {
     int gear{-1};
     float transmissionInertiaRatio{}, transmissionAccelSmooth{1.f};
     std::vector<NavigationHint> autopilotHints; // possibly stale
+
+    bool IsParked() const {
+        return (!hasDriver || status == 4 /* STATUS_ABANDONED */) && motion.SpeedMps() < .25f;
+    }
 };
 
 struct Pedestrian {

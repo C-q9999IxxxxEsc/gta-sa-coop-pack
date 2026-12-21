@@ -191,7 +191,7 @@ VehicleEstimate EstimateVehicle(const Vehicle& v, const std::vector<TrackPoint>&
     e.heading = WrapAngle(v.motion.pose.headingRad);
     Vec2 fwd = HeadingDir(e.heading);
     Vec2 rawVel = XY(v.motion.velocityMps);
-    e.parked = ((!v.hasDriver || v.status == 4) && Length(rawVel) < 0.25f);
+    e.parked = v.IsParked();
 
     std::vector<float> tau, xs, ys, headings, speeds;
     tau.reserve(track.size());

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -16,11 +17,37 @@
 #include "trajectory_planning.h"
 #include "vehicle_physics.h"
 #include "world_prediction.h"
+#include "../../src/client/shared/api/VehicleDriveApi.h"
 
 namespace {
 
 using namespace askride;
 using drive::RoadPoint;
+
+void TestPlayerDriveHandoff() {
+    // SampleVehiclePose reads the placement and velocity via the 1.0 US vehicle view.
+    struct CarFixture : sa::CVehicle { unsigned char fields[0xA18]; } car{};
+    sa::CPed player{};
+    PlannerDriverState state;
+    drive::Api api{};
+    api.setControlOverride = [](int32_t handle, const drive::ControlOverride* cmd) {
+        assert(handle == 42 && cmd->brakePedal == 1.f && cmd->gasPedal == 0.f && cmd->handbrake);
+        return 1;
+    };
+    auto hold = [&] {
+        return TickLivePlannerDriver(&car, 42, &player, &player, RideDriveMode::HoldStopped,
+                                     {}, {}, nullptr, state, &api, 5000, true);
+    };
+    assert(hold().usingDirectPhysics);
+    api.setControlOverride = [](int32_t, const drive::ControlOverride*) { return 0; };
+    assert(!hold().usingDirectPhysics);
+    // A missing bridge must never issue a scripted NPC cruise or goto command.
+    api.setControlOverride = nullptr;
+    assert(!hold().usingDirectPhysics);
+    const auto result = TickLivePlannerDriver(&car, 42, &player, &player, RideDriveMode::DrivingNormal,
+                                              {0, 100, 0, true}, {}, nullptr, state, nullptr, 5000, true);
+    assert(!result.usingDirectPhysics && state.lastFallbackCmdMs == 0);
+}
 
 PlannerVehiclePose MakeNorthPose(float x, float y, float speedMps) {
     PlannerVehiclePose p{};
@@ -530,6 +557,11 @@ void TestLocalLattice() {
 
 void TestLatticeClearance() {
     namespace p = askride::planning;
+    constexpr float a=.021f, b=.121f;
+    static_assert(b-a>=.1f && a+.05f>b-.05f);
+    static_assert(p::geometry::GapEntryOffset(0.f,a,b)==std::midpoint(a,b));
+    static_assert(p::geometry::GapEntryOffset(1.f,a,b)==std::midpoint(a,b));
+    static_assert(p::geometry::GapEntryOffset(.3f,.2f,.4f)==.3f);
     p::WorldSnapshot w;
     w.ego.profile.bounds=p::Bounds{{-1,-2,-1},{1,2,1}};
     w.ego.profile.wheelbaseM=3;
@@ -538,6 +570,7 @@ void TestLatticeClearance() {
     p::GenerationConfig cfg;
     cfg.minPreviewM=cfg.maxPreviewM=42;
     w.vehicles={w.ego,w.ego};
+    for (auto& car : w.vehicles) car.hasDriver=true; // queued traffic
     auto placeGap = [&](float left,float right) {
         w.vehicles[0].motion.pose.position={left-2.35f,12.8f,0};
         w.vehicles[1].motion.pose.position={right+2.35f,12.8f,0};
@@ -560,6 +593,93 @@ void TestLatticeClearance() {
         assert(std::any_of(gap.paths.begin(),gap.paths.end(),[](const auto& path) {
             return path.id.family==p::PathFamily::Bypass && std::abs(path.lateralOffsetM+3.8f)<.01f;
         }));
+    }
+
+    // Eleven lane guides compete for ten slots. The only reachable opening
+    // admits centers from x=.5 to 2; retain both its center and nearest entry.
+    w.vehicles.clear();
+    auto& lanes=*w.road.waypoints.front().exits.front().lanes;
+    lanes.clear();
+    for (int i=0;i<7;++i) lanes.push_back({i,1,{2.5f*i,30},2.5f*i});
+    for (int i=1;i<=4;++i) lanes.push_back({i,-1,{-2.5f*i,30},-2.5f*i});
+    cfg.roadsideM=10.5f;
+    for (auto bounds : {p::Bounds{{-7.8f,11.9f,-1},{-.85f,12.1f,1}},
+                        p::Bounds{{3.35f,11.9f,-1},{12.5f,12.1f,1}}}) {
+        auto& wall=w.objects.emplace_back();
+        wall.collisionEnabled=true;
+        wall.model.bounds=bounds;
+    }
+    const auto full=p::BuildLattice(w,cfg);
+    assert(full.nodes.size()==11 && full.nodes[1].point.x==0 && full.nodes[1].status==2);
+    for (float x : {15.f,-10.f,1.25f,.55f}) {
+        assert(std::any_of(full.nodes.begin()+1,full.nodes.end(),[&](const auto& n) {
+            return n.status==0 && std::abs(n.point.x-x)<.01f;
+        }));
+    }
+    assert(std::any_of(full.edges.begin(),full.edges.end(),[&](const auto& edge) {
+        return edge.from==0 && edge.status==0 && std::abs(full.nodes[edge.to].point.x-1.25f)<.01f;
+    }));
+    // The two entries are close enough for path selection to merge them.
+    assert(std::any_of(full.paths.begin(),full.paths.end(),[](const auto& path) {
+        return path.id.family==p::PathFamily::Bypass && path.lateralOffsetM>=.5f && path.lateralOffsetM<=2.f;
+    }));
+
+    // With traffic across the entire right side, discard solid non-home knots first.
+    w.objects.back().model.bounds->max.x=26.f;
+    w.objects.back().velocityMps=p::Vec3{0,1,0};
+    const auto mixed=p::BuildLattice(w,cfg);
+    assert(mixed.nodes.size()==11 && mixed.nodes[1].status==2);
+    assert(std::none_of(mixed.nodes.begin()+2,mixed.nodes.end(),[](auto n){ return n.status==2; }));
+    assert(std::any_of(mixed.nodes.begin()+2,mixed.nodes.end(),[](auto n){ return n.status==1; }));
+}
+
+void TestLatticeNonfiniteInputs() {
+    namespace p = askride::planning;
+    p::WorldSnapshot w;
+    w.ego.profile.bounds=p::Bounds{{-1,-2,-1},{1,2,1}};
+    w.ego.profile.wheelbaseM=3.f;
+    w.ego.profile.steeringLockRad=.52f;
+    BuildLiveRoadAhead(w,{{0,0,0,0,1,0},{0,60,0}},1,1,0,60);
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    const float inf=std::numeric_limits<float>::infinity();
+    p::GenerationConfig cfg;
+    auto reject = [&](float& field, float value) {
+        const float saved=field;
+        field=value;
+        const auto lattice=p::BuildLattice(w,cfg);
+        assert(lattice.nodes.empty() && lattice.paths.empty());
+        field=saved;
+    };
+    reject(w.ego.motion.velocityMps.x,nan);
+    reject(w.ego.motion.pose.position.y,inf);
+    reject(w.ego.motion.pose.headingRad,nan);
+    reject(w.ego.steerRad,nan);
+    reject(w.ego.profile.bounds->max.x,nan);
+    reject(w.road.match->fraction,nan);
+    reject(w.road.waypoints.front().exits.front().lanes->front().anchor.x,nan);
+    reject(cfg.clearanceM,nan);
+    reject(cfg.roadsideM,inf);
+    reject(cfg.previewSeconds,inf);
+
+    // Ignore only the malformed parts, keeping the real blocker in the search.
+    auto& object=w.objects.emplace_back();
+    object.collisionEnabled=true;
+    auto& parts=object.solids.emplace();
+    parts.push_back({{0,14,0},{1,2,1},0});
+    const auto clean=p::BuildLattice(w,cfg);
+    assert(clean.obstacles.size()==1 && !clean.paths.empty());
+    parts.push_back({{nan,14,0},{1,2,1},0});
+    parts.push_back({{3,14,0},{1,inf,1},0});
+    parts.push_back({{-3,14,0},{1,2,1},nan});
+    auto& traffic=w.vehicles.emplace_back(w.ego);
+    traffic.motion.pose.position.x=nan;
+    const auto filtered=p::BuildLattice(w,cfg);
+    assert(filtered.obstacles.size()==1 && filtered.nodes.size()==clean.nodes.size());
+    assert(filtered.paths.size()==clean.paths.size());
+    for (size_t i=0;i<clean.paths.size();++i) {
+        assert(filtered.paths[i].id==clean.paths[i].id);
+        assert(filtered.paths[i].lateralOffsetM==clean.paths[i].lateralOffsetM);
+        assert(filtered.paths[i].staticGapM==clean.paths[i].staticGapM);
     }
 }
 
@@ -595,6 +715,39 @@ void TestStaticClearanceGracefulDegradation() {
     });
     assert(squeezePath!=squeezed.paths.end() && squeezePath->points.size()>=2);
     assert(std::abs(squeezePath->staticGapM-.15f)<.025f);
+
+    // The only way around a parked car is a 2.5 m opening on its right.
+    // Follow straight through the car must not suppress the hard-margin retry.
+    auto parked=makeRoad();
+    addStaticBox(parked,{-1.6f,20,0},{.1f,25,3});
+    addStaticBox(parked,{3.6f,20,0},{.1f,25,3});
+    auto& car=parked.vehicles.emplace_back(parked.ego);
+    car.motion.pose.position.y=18.f;
+    car.motion.velocityMps.y=.1f;
+    auto parkingCfg=cfg;
+    parkingCfg.allowOccupiedBypass=true;
+    parkingCfg.roadsideCandidateOffsetM=2.25f;
+    const auto pass=p::GenerateLocalPaths(parked,parkingCfg);
+    assert(std::none_of(pass.begin(),pass.end(),[](const auto& path) {
+        return path.id.family==p::PathFamily::Follow || path.trafficOverlap;
+    }));
+    assert(std::any_of(pass.begin(),pass.end(),[&](const auto& path) {
+        return path.id.family==p::PathFamily::Bypass && path.lateralOffsetM>2.f &&
+               path.staticGapM>=.05f && path.staticGapM<parkingCfg.clearanceM;
+    }));
+    assert(std::any_of(pass.begin(),pass.end(),[](const auto& path) {
+        return path.id.family==p::PathFamily::Stop && path.points.back().position.y<14.f;
+    }));
+
+    // A waiting driver or a rolling driverless car can vacate the lane.
+    for (bool queued : {true,false}) {
+        car.hasDriver=queued;
+        car.motion.velocityMps.y=queued ? 0.f : .25f;
+        const auto traffic=p::GenerateLocalPaths(parked,parkingCfg);
+        assert(std::any_of(traffic.begin(),traffic.end(),[](const auto& path) {
+            return path.id.family==p::PathFamily::Follow && path.trafficOverlap;
+        }));
+    }
 
     // Starting inside the comfort buffer is recoverable only when the first
     // edge moves clear of the wall; parallel and closing edges remain blocked.
@@ -969,6 +1122,7 @@ void TestUphillLampPass() {
     lamp.pose.position={1.64f,12.7f,5.1f};
     lamp.solids=std::vector<p::SolidPart>{{{1.125f,0,-.8f},{.28f,.28f,3.8f},0}};
     auto& lead=w.vehicles.emplace_back(w.ego);
+    lead.hasDriver=true; // the lamp is the only fixed obstacle
     lead.motion.pose.position={.56f,10,1.2f};
     p::GenerationConfig cfg;
     cfg.minPreviewM=42;
@@ -989,6 +1143,54 @@ void TestUphillLampPass() {
         wide |= first->position.x>6.3f;
     }
     assert(near && wide);
+}
+
+void TestSkipEdgeReturnToHome() {
+    namespace p = askride::planning;
+    p::WorldSnapshot w;
+    w.ego.profile.bounds = p::Bounds{{-1,-2,-1},{1,2,1}};
+    w.ego.profile.wheelbaseM = 3.f;
+    w.ego.profile.steeringLockRad = .52f;
+    BuildLiveRoadAhead(w, {{0,0,0,0,1,0},{0,80,0}}, 1,1,0,80);
+    p::GenerationConfig cfg;
+    cfg.minPreviewM = cfg.maxPreviewM = cfg.localPreviewM = 56.f;
+    // Every layer has only a home knot. A long quintic can still leave the
+    // lane at a skipped section and return to it from either side.
+    for (float sign : {-1.f,1.f}) {
+        w.ego.motion.pose.headingRad = sign*.22f;
+        const auto lattice = p::BuildLattice(w,cfg);
+        assert(lattice.nodes.size()==5);
+        bool returned = false;
+        for (const auto& path : lattice.paths) {
+            if (path.id.family != p::PathFamily::Bypass) continue;
+            assert(std::abs(path.points.back().position.x)<.001f);
+            assert(sign*path.id.maneuver > 0);
+            float peak = 0.f;
+            for (size_t i=1;i+1<lattice.nodes.size();++i) {
+                const float y = lattice.nodes[i].point.y;
+                const auto b = std::find_if(path.points.begin(),path.points.end(),
+                    [y](const auto& point){ return point.position.y>=y; });
+                assert(b!=path.points.begin() && b!=path.points.end());
+                const auto a = b-1;
+                const float x = std::lerp(a->position.x,b->position.x,
+                    (y-a->position.y)/(b->position.y-a->position.y));
+                if (std::abs(x)>std::abs(peak)) peak=x;
+            }
+            assert(std::abs(path.lateralOffsetM-peak)<.001f);
+            returned |= sign*peak < -1.f;
+        }
+        assert(returned);
+    }
+
+    // Starting off-center, a chord to a roadside knot can also peak earlier.
+    w.ego.motion.pose.position.x = .5f;
+    w.ego.motion.pose.headingRad = -.22f;
+    cfg.roadsideCandidateOffsetM = 1.f;
+    const auto paths = p::GenerateLocalPaths(w,cfg);
+    assert(std::any_of(paths.begin(),paths.end(),[](const auto& path) {
+        return path.id.family==p::PathFamily::Bypass && path.id.maneuver<0 &&
+               std::abs(path.points.back().position.x-1.f)<.001f && path.lateralOffsetM>2.f;
+    }));
 }
 
 void TestLiveOvertake() {
@@ -2231,7 +2433,10 @@ int main() {
     TestAxlePhysics();
     TestRuntimeHandlingPhysics();
     TestLocalLattice();
+    TestSkipEdgeReturnToHome();
     TestLatticeClearance();
+    TestPlayerDriveHandoff();
+    TestLatticeNonfiniteInputs();
     TestStaticClearanceGracefulDegradation();
     TestTrafficOnGrades();
     TestInitialClearanceRecovery();
@@ -2286,6 +2491,7 @@ int main() {
         "FollowSpeedKp=3.1\n"
         "[Keys]\n"
         "AskRideKey=G\n"
+        "AutoDriveKey=P\n"
         "DebugLoggingKey=F8\n"
         "HurryKey=HOST\n"
         "PullOverKey=P\n"
@@ -2320,6 +2526,9 @@ int main() {
     assert(std::fabs(cfg.planner.followHeadingGain - 0.9f) < 0.01f);
     assert(std::fabs(cfg.planner.followSpeedKp - 3.1f) < 0.01f);
     assert(cfg.askRideKey == 'G');
+    assert(cfg.autoDriveKey == 'P');
+    assert(ParseConfigText("[Keys]\nAskRideKey=HOST\n").autoDriveKey == 'I');
+    assert(ParseConfigText("[Keys]\nAutoDriveKey=OFF\n").autoDriveKey == 0);
     assert(cfg.hurryKey == kUseHostKey);
     assert(cfg.pullOverKey == 'P');
     assert(cfg.exitKey == 0x20);

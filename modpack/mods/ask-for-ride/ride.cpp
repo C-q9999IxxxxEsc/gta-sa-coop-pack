@@ -67,6 +67,7 @@ struct ActiveRide {
     int seatIdx = 0;
     int32_t driverPedType = PED_TYPE_CIVMALE;
     bool hurry = false;
+    bool playerDriving = false;
     DriveTarget dest{};
     PlannerDriverState plannerDriver{};
     PlannerStepResult lastStep{};
@@ -86,12 +87,14 @@ uint32_t g_extToken = 0;
 DWORD g_lastBindAttemptTick = 0;
 
 const drive::Api* g_driveApi = nullptr;
+const drive::Api* g_playerDriveApi = nullptr;
 bool g_driveApiResolved = false;
 
 bool g_prevCustomHurryDown = false;
 bool g_prevCustomPullOverDown = false;
 bool g_prevCustomExitDown = false;
 bool g_prevLoggingDown = false;
+bool g_prevAutoDriveDown = false;
 
 void ArmRecording() {
     g_recorder.Arm(size_t(g_cfg.maxLogMiB) * 1024 * 1024);
@@ -104,6 +107,7 @@ void EnsureDriveApi() {
     if (!coop) return;
     auto fn = reinterpret_cast<drive::GetApi>(GetProcAddress(coop, "CoopGetVehicleDriveApiV1"));
     g_driveApi = drive::Bind(fn);
+    g_playerDriveApi = drive::Bind(reinterpret_cast<drive::GetApi>(GetProcAddress(coop, "CoopGetPlayerDriveApiV1")));
     g_driveApiResolved = true;
 }
 
@@ -112,7 +116,7 @@ PlannerStepResult TickRidePlanner(CVehicle* vehicle, int vehicleHandle, CPed* dr
     EnsureDriveApi();
     return TickLivePlannerDriver(vehicle, vehicleHandle, driver, playerPed, mode, g_ride.dest, g_cfg,
                                  g_recorder.Enabled() ? &g_recorder : nullptr, g_ride.plannerDriver,
-                                 g_driveApi, nowMs, forceRouteRefresh);
+                                 g_ride.playerDriving ? g_playerDriveApi : g_driveApi, nowMs, forceRouteRefresh);
 }
 
 pedrob::api::SpeechIds GetSpeechIds() {
@@ -130,7 +134,9 @@ const char* DriverSpeakerName(int32_t pedType) {
 void ReleaseActiveRide() {
     if (g_ride.phase != RidePhase::None) g_recorder.Stop();
     EnsureDriveApi();
-    if (g_ride.vehHandle >= 0) {
+    if (g_ride.playerDriving) {
+        if (g_playerDriveApi) g_playerDriveApi->clearControlOverride(g_ride.vehHandle);
+    } else if (g_ride.vehHandle >= 0) {
         CVehicle* veh = GetVehicle(g_ride.vehHandle);
         CPed* me = FindPlayerPed(0);
         ReleaseDriverToTraffic(veh, g_ride.vehHandle, me, g_driveApi);
@@ -174,7 +180,8 @@ void PushHudAction(pedrob::api::HudOverride& ov, int vk, const char* explicitKey
 void TriggerArrival(CPed* me, CPed* driver, CVehicle* veh, uint32_t now) {
     g_recorder.Stop();
     g_ride.phase = RidePhase::Arrived;
-    TickRidePlanner(veh, g_ride.vehHandle, driver, me, RideDriveMode::HoldStopped, now, true);
+    g_ride.lastStep = TickRidePlanner(veh, g_ride.vehHandle, driver, me, RideDriveMode::HoldStopped, now, true);
+    if (g_ride.playerDriving) return;
 
     pedrob::api::SpeechIds sp = GetSpeechIds();
     if (g_host) {
@@ -302,6 +309,33 @@ void __cdecl ExtOnAction(const pedrob::api::TargetContext* ctx, uint32_t actionI
     g_host->showFeedback(hasWp ? "HOP IN! HEADING TO WAYPOINT" : "HOP IN! (SET WAYPOINT ON MAP)", 0x8ED498, now, 2800);
 }
 
+bool StartPlayerDrive(CPed* me, uint32_t now) {
+    auto* veh = me && me->InVehicle() ? me->Vehicle() : nullptr;
+    if (!veh || !IsVehicleValid(veh) || veh->Driver() != me) return false;
+    EnsureDriveApi();
+    float x{}, y{};
+    const auto pos = veh->GetPosition();
+    const char* error = nullptr;
+    if (!g_playerDriveApi) error = "AI DRIVE REQUIRES UPDATED COOP.ASI";
+    else if (veh->VehicleSubClass() != VEHICLE_TYPE_AUTOMOBILE && veh->VehicleSubClass() != VEHICLE_TYPE_MTRUCK)
+        error = "AI DRIVE REQUIRES A CAR";
+    else if (!GetMapWaypoint(x, y)) error = "SET A MAP WAYPOINT FIRST";
+    else if (HasArrivedAtWaypoint(RideDistance2D(pos.x, pos.y, x, y), g_cfg.arrivalRadius))
+        error = "ALREADY AT WAYPOINT";
+    if (error) {
+        g_host->showFeedback(error, 0xE8C266, now, 2200);
+        return false;
+    }
+    g_ride = ActiveRide{};
+    g_ride.playerDriving = true;
+    g_ride.driverHandle = GetPedRef(me);
+    g_ride.vehHandle = GetVehicleRef(veh);
+    g_ride.phase = RidePhase::Driving;
+    g_ride.startedMs = g_ride.lastActionMs = now;
+    // Let the common waypoint handler adopt the destination and request a fresh GPS route.
+    return true;
+}
+
 uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::HudOverride* outHud) {
     if (!input || !outHud || !g_host) return 0;
 
@@ -310,6 +344,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     bool customPullOverPressed = SampleCustomPress(g_cfg.pullOverKey, focused, g_prevCustomPullOverDown);
     bool customExitPressed = SampleCustomPress(g_cfg.exitKey, focused, g_prevCustomExitDown);
     bool loggingPressed = SampleCustomPress(g_cfg.debugLoggingKey, focused, g_prevLoggingDown);
+    bool autoPressed = SampleCustomPress(g_cfg.autoDriveKey, focused, g_prevAutoDriveDown);
 
     // Handle the shortcut on foot too, so the first driving frame can be recorded.
     if (g_cfg.enabled && loggingPressed && input->controlsOk) {
@@ -321,12 +356,17 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     if (const char* error = g_recorder.TakeError())
         g_host->showFeedback(error, 0xE8A848, input->nowMs, 3200);
 
-    if (!g_cfg.enabled || g_ride.phase == RidePhase::None) return 0;
-
-    EnsureDriveApi();
+    if (!g_cfg.enabled) return 0;
     CPed* me = static_cast<CPed*>(input->playerPed);
     uint32_t now = input->nowMs;
     bool controlsOk = input->controlsOk != 0;
+    if (g_ride.playerDriving && (autoPressed || !controlsOk)) {
+        ReleaseActiveRide();
+        g_host->showFeedback("AI DRIVE OFF", 0xE8C266, now, 1800);
+        return 0;
+    }
+    if (g_ride.phase == RidePhase::None && !(autoPressed && controlsOk && StartPlayerDrive(me, now))) return 0;
+    EnsureDriveApi();
 
     bool hurryPressed = (g_cfg.hurryKey == kUseHostKey) ? (input->greetPressed != 0) : customHurryPressed;
     bool pullOverPressed = (g_cfg.pullOverKey == kUseHostKey) ? (input->antagonizePressed != 0) : customPullOverPressed;
@@ -339,7 +379,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     CPed* driver = GetPed(g_ride.driverHandle);
     CVehicle* veh = GetVehicle(g_ride.vehHandle);
     if (!me || !driver || !IsPedValid(driver) || !driver->IsAlive() || !veh || !IsVehicleValid(veh) ||
-        veh->Health() <= 250.0f || veh->Driver() != driver) {
+        veh->Health() <= 250.0f || veh->Driver() != driver || (g_ride.playerDriving && driver != me)) {
         bool wasSeated = (g_ride.phase != RidePhase::Boarding && g_ride.phase != RidePhase::Exiting);
         ReleaseActiveRide();
         if (wasSeated) {
@@ -349,7 +389,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     }
 
     // Keep SA:COOP's ambient ped system from stealing our driver while the ride is active.
-    if (g_host->excludeAmbientPed) g_host->excludeAmbientPed(g_ride.driverHandle);
+    if (!g_ride.playerDriving && g_host->excludeAmbientPed) g_host->excludeAmbientPed(g_ride.driverHandle);
 
     CVector mePos = me->GetPosition();
     CVector carPos = veh->GetPosition();
@@ -448,14 +488,16 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
             if (!HasArrivedAtWaypoint(dist2D, g_cfg.arrivalRadius)) {
                 bool wasDriving = (g_ride.phase == RidePhase::Driving || g_ride.phase == RidePhase::PulledOver);
                 g_ride.phase = RidePhase::Driving;
-                g_host->saySafe(me, sp.greet, sp.defuse);
-                g_host->showSubtitle("CJ",
-                                     wasDriving ? "Change of plans - head to the new spot on the map."
-                                                : "Take me to the spot I marked on the map.",
-                                     0x8ED498, now, 2200);
-                g_host->queueNpcReply(g_ride.driverHandle, g_ride.driverPedType, sp.greet,
-                                      "You got it! Heading there now.", now, 1100, 1);
-                g_host->showFeedback(wasDriving ? "DESTINATION UPDATED" : "DRIVING TO WAYPOINT", 0x8ED498, now, 2400);
+                if (!g_ride.playerDriving) {
+                    g_host->saySafe(me, sp.greet, sp.defuse);
+                    g_host->showSubtitle("CJ",
+                                         wasDriving ? "Change of plans - head to the new spot on the map."
+                                                    : "Take me to the spot I marked on the map.",
+                                         0x8ED498, now, 2200);
+                    g_host->queueNpcReply(g_ride.driverHandle, g_ride.driverPedType, sp.greet,
+                                          "You got it! Heading there now.", now, 1100, 1);
+                    g_host->showFeedback(wasDriving ? "DESTINATION UPDATED" : "DRIVING TO WAYPOINT", 0x8ED498, now, 2400);
+                }
             }
         }
     } else if (g_ride.phase == RidePhase::Driving || g_ride.phase == RidePhase::PulledOver) {
@@ -463,6 +505,10 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
             // Issue #20 compatibility: map waypoint auto-cleared right as we reached the destination.
             g_ride.dest.valid = false;
             TriggerArrival(me, driver, veh, now);
+        } else if (g_ride.playerDriving) {
+            ReleaseActiveRide();
+            g_host->showFeedback("WAYPOINT CLEARED - AI DRIVE OFF", 0xE8C266, now, 2200);
+            return 0;
         } else {
             g_ride.phase = RidePhase::WaitingForWaypoint;
             g_ride.dest = DriveTarget{};
@@ -495,12 +541,40 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     // Build Ride HUD panel (keeps PedRobbery's RobKey 'R' untouched so the car radio still works).
     outHud->active = 1;
     outHud->armedMode = 0;
-    CopyStr(outHud->targetTitle, sizeof(outHud->targetTitle), g_recorder.Recording() ? "RIDE [REC]" : "RIDE");
+    const char* title = g_ride.playerDriving ? (g_recorder.Recording() ? "AI DRIVE [REC]" : "AI DRIVE")
+                                             : (g_recorder.Recording() ? "RIDE [REC]" : "RIDE");
+    CopyStr(outHud->targetTitle, sizeof(outHud->targetTitle), title);
     outHud->actionCount = 0;
 
     bool flashHurry = (now < g_ride.flashUntilMs && g_ride.flashSlot == kFlashHurry);
     bool flashPullOver = (now < g_ride.flashUntilMs && g_ride.flashSlot == kFlashPullOver);
     bool flashExit = (now < g_ride.flashUntilMs && g_ride.flashSlot == kFlashExit);
+
+    if (g_ride.playerDriving) {
+        const bool arrived = g_ride.phase == RidePhase::Arrived;
+        if (!g_ride.lastStep.usingDirectPhysics || (arrived && veh->MoveSpeed().Length() * 50.f < .25f)) {
+            const bool stopped = arrived && g_ride.lastStep.usingDirectPhysics;
+            ReleaseActiveRide();
+            outHud->active = 0;
+            g_host->showFeedback(stopped ? "ARRIVED - AI DRIVE OFF" : "AI DRIVE OFF - MANUAL CONTROL",
+                                 0xE8C266, now, 2200);
+            return 0;
+        }
+        if (hurryPressed && !arrived && now - g_ride.lastActionMs >= 300) {
+            g_ride.hurry = !g_ride.hurry;
+            g_ride.lastActionMs = now;
+        }
+        outHud->statusColor = g_ride.hurry ? 0xE8C266 : 0x8ED498;
+        if (arrived) {
+            CopyStr(outHud->statusBadge, sizeof(outHud->statusBadge), "STOPPING");
+        } else {
+            std::snprintf(outHud->statusBadge, sizeof(outHud->statusBadge), "%s %dm",
+                          g_ride.hurry ? "HURRY" : "EN ROUTE", static_cast<int>(distToDest + .5f));
+            PushHudAction(*outHud, hurryVk, nullptr, g_ride.hurry ? "Slow Down" : "Hurry Up!", true, hurryPressed);
+        }
+        PushHudAction(*outHud, g_cfg.autoDriveKey, nullptr, "Take Control", true, false);
+        return 1;
+    }
 
     if (g_ride.phase == RidePhase::Driving) {
         char badge[36];
@@ -592,8 +666,9 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
 void __cdecl ExtOnReset() {
     if (g_ride.phase != RidePhase::None) g_recorder.Stop();
     EnsureDriveApi();
-    if (g_driveApi && g_driveApi->clearControlOverride && g_ride.vehHandle >= 0) {
-        g_driveApi->clearControlOverride(g_ride.vehHandle);
+    const auto* api = g_ride.playerDriving ? g_playerDriveApi : g_driveApi;
+    if (api && api->clearControlOverride && g_ride.vehHandle >= 0) {
+        api->clearControlOverride(g_ride.vehHandle);
     }
     g_ride = ActiveRide{};
     g_prevCustomHurryDown = false;
@@ -669,12 +744,14 @@ void InitRide(const Config& cfg) {
     g_recorder.Stop();
     if (cfg.enabled && cfg.debugLogging) ArmRecording();
     g_prevLoggingDown = false;
+    g_prevAutoDriveDown = false;
     g_ride = ActiveRide{};
     g_prevCustomHurryDown = false;
     g_prevCustomPullOverDown = false;
     g_prevCustomExitDown = false;
     g_lastBindAttemptTick = 0;
     g_driveApi = nullptr;
+    g_playerDriveApi = nullptr;
     g_driveApiResolved = false;
 }
 
@@ -685,7 +762,7 @@ void ReloadRideConfig(const Config& cfg) {
         g_recorder.Stop();
     else if (!wasArmedByConfig && cfg.debugLogging)
         ArmRecording();
-    if (!g_cfg.enabled && g_ride.phase != RidePhase::None) {
+    if ((!g_cfg.enabled || (g_ride.playerDriving && !g_cfg.autoDriveKey)) && g_ride.phase != RidePhase::None) {
         ReleaseActiveRide();
     }
 }
@@ -706,13 +783,14 @@ void TickHostBinding() {
     if (g_ride.phase != RidePhase::None && g_ride.vehHandle >= 0 && MenuActive()) {
         g_recorder.Pause();
         EnsureDriveApi();
-        if (g_driveApi && g_driveApi->setControlOverride) {
+        const auto* api = g_ride.playerDriving ? g_playerDriveApi : g_driveApi;
+        if (api && api->setControlOverride) {
             drive::ControlOverride hold{};
             hold.steerAngle = 0.0f;
             hold.gasPedal = 0.0f;
             hold.brakePedal = 1.0f;
             hold.handbrake = 1u;
-            g_driveApi->setControlOverride(g_ride.vehHandle, &hold);
+            api->setControlOverride(g_ride.vehHandle, &hold);
         }
     }
 

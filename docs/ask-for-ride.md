@@ -3,6 +3,17 @@
 `ask-for-ride` is a sub-mod for **Pedestrian Robbery & Talk** (`ped-robbery`, `PedRobbery.asi`).
 `PedRobbery.asi` provides the driver targeting interface, bottom-right RDR2-style HUD, speech/subtitles, and SA:COOP ped ownership handoff; `AskForRide.asi` owns the passenger ride state machine and an autonomous direct-physics driving controller powered by the verified GPS road route.
 
+## Driver-seat AI
+
+Set a pause-map waypoint while driving a car or monster truck. Release the driving controls
+and press **I** to start. Press **Y** to change pace, or **I** again to take over.
+Steering, pedals, handbrake, exit, losing control of the car or clearing a distant waypoint
+also ends the trip. At arrival the planner brakes to a stop before disengaging.
+The existing passenger controls stay available during NPC rides.
+
+`[Keys] AutoDriveKey=I` in `scripts/AskForRide.ini` changes the toggle. Use `OFF` to
+disable it. Existing INIs without the key use **I**. Driving always starts in manual mode.
+
 ## Mod dependency & decoupling
 
 - Declared in [modpack/mods/ask-for-ride/mod.json](../modpack/mods/ask-for-ride/mod.json) with `"dependsOn": ["ped-robbery"]` and `"defaultEnabled": true`.
@@ -27,7 +38,11 @@ Defined in [src/client/shared/api/VehicleDriveApi.h](../src/client/shared/api/Ve
 - **Road search marks**: the nearest-node search clears and sets `0x200` in `CPathNode` flags (1.0 US `0x44F926`, `0x44F9C9`, `0x44FA96`, `0x44FB3B`). This temporary marker can persist around the player. Rejecting marked nodes put the junction pickup on the opposite carriageway about 18 m away. GPS ignores the marker while still filtering water, parking and roadblocks.
 - **`setControlOverride` / `clearControlOverride`**: installs a short-TTL (250 ms) override inside `Vehicles.cpp`'s existing hook on `CCarCtrl::SteerAICarWithPhysics` (`0x437C20`), writing `CVehicle::m_fSteerAngle` (`+0x494`), `m_fGasPedal` (`+0x49C`), `m_fBrakePedal` (`+0x4A0`), and `bIsHandbrakeOn` (`+0x428` bit 5) directly inside GTA's physics loop without fighting GTA's stock AI. The 250 ms TTL ensures hot-reloads or crashes never leave a vehicle stuck under stale controls.
 
-If the co-op physics bridge is unavailable, the ride falls back to GTA's stock waypoint-driving commands.
+The separate `CoopGetPlayerDriveApiV1` export uses the same API layout. GTA 1.0 US calls
+`CAutomobile::ProcessControlInputs` (`0x6AD690`) through the virtual call at `0x6B4CD4`.
+The hook lets GTA process inputs first, then applies the command only while the local player
+remains the driver of the same owned car. Manual input and forced braking take priority.
+Only NPC rides fall back to GTA's stock waypoint-driving commands when the bridge is unavailable.
 
 ## Live trajectory planner
 
@@ -556,7 +571,9 @@ The default **Local lattice** shows alternatives through the nearby scene. Click
 
 `GenerateLocalPaths` and `BuildLattice` in `local_paths.cpp` use the same search. `BuildLattice` also returns the graph for diagnostics. They project nearby objects, vehicles and pedestrians onto up to four cross-sections along the GPS lane guide, typically 13 m apart. The search adds samples in gaps between expanded obstacles, in adjacent lanes and on the inside and outside of bends. Quintic splines connect the layers. A branch must satisfy the sampled curvature limit from the steering lock and wheelbase, and clear the fixed collision proxies. Sampling is at most 0.5 m apart. The reported gap is the minimum sampled separating-axis distance between upright boxes, capped for display at 4 m. These are geometric approximations; missing scenery, overhanging meshes, narrow gaps, vehicle tilt and contact between samples can affect results.
 
-The center path stays available through current traffic occupancy as a conditional follow option. The yellow stop marker is a possible endpoint before the first obstruction. A stop does not establish that braking can reach it. Lateral options avoid the current traffic footprints. The generator keeps up to three distinct paths on each side, favoring a return toward the lane with limited lateral movement. It can return an empty set if the sampled forward connections fail or the GPS clears. There is no final driving decision, velocity prediction or reverse recovery here. Paths can encroach on the opposing lane or leave the road; the recording does not identify safe pavement or sidewalks.
+The lattice treats driverless or abandoned vehicles moving below 0.25 m/s as fixed obstacles, using the same parked-car rule as prediction. If the normal clearance leaves no forward path, the lattice retries with a 5 cm margin and preserves the original stop option. Moving vehicles and queued drivers can still leave the center path available as a conditional follow option.
+
+The yellow stop marker is a possible endpoint before the first obstruction. A stop does not establish that braking can reach it. Lateral options avoid the current traffic footprints. The generator keeps up to three distinct paths on each side, favoring a return toward the lane with limited lateral movement. It can return an empty set if the sampled forward connections fail or the GPS clears. There is no final driving decision, velocity prediction or reverse recovery here. Paths can encroach on the opposing lane or leave the road; the recording does not identify safe pavement or sidewalks.
 
 Local JSON settings are `clearance_m` (default 0.35), `roadside_m` (default 5.4 per side beyond the outer guide; zero disables this extra search), and `local_preview_m` (default 48, capped at 60 m to match object coverage). With no `solids.json`, the replay uses the coarser object bounds. `--refresh` needs the managed instance referenced by the run summary.
 

@@ -369,6 +369,9 @@ PlannerStepResult TickLivePlannerDriver(sa::CVehicle* vehicle, int vehicleHandle
         }
     }
 
+    // A refused player command is a handoff. Never assign a traffic mission to CJ's car.
+    if (driver && driver == playerPed) return result;
+
     // Keep the stock GTA fallback for installations where the co-op physics bridge is unavailable.
     if (!driving || !target.valid) {
         if (forceRouteRefresh || nowMs < state.lastFallbackCmdMs ||

@@ -1,5 +1,6 @@
 #pragma once
-// CoopGetVehicleDriveApiV1: game thread only. No borrowed game objects or C++ containers across modules.
+// CoopGetVehicleDriveApiV1 (NPC) and CoopGetPlayerDriveApiV1 (local driver): game thread only.
+// No borrowed game objects or C++ containers across modules.
 //
 // Bridges verified GPS road routing (Gps.cpp / GpsLogic.cpp) and a TTL-expiring physics steering/pedal
 // override inside CCarCtrl::SteerAICarWithPhysics (Vehicles.cpp) to optional driving sub-mods such as
@@ -47,9 +48,8 @@ struct Api {
     int(__cdecl* nearestRoadPoint)(float x, float y, float z, float* outX, float* outY, float* outZ,
                                    float* outHeadingRad);
 
-    // Installs or refreshes a short-TTL (250 ms) physics control override inside
-    // CCarCtrl::SteerAICarWithPhysics for a locally owned vehicle handle.
-    // Returns 1 on success, 0 if the handle is invalid or owned by a remote peer.
+    // Refresh a 250 ms override for the selected driver type. The player API yields
+    // to manual input. On a zero return, clear the override and end the trip.
     int(__cdecl* setControlOverride)(int32_t vehHandle, const ControlOverride* ctrl);
 
     // Immediately clears any active physics control override for vehHandle.

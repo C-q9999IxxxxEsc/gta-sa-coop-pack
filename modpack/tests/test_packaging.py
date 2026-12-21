@@ -76,6 +76,7 @@ class PackagingTests(unittest.TestCase):
         self.assertFalse(cfg.has_option("Planner", "Enabled"))
         self.assertAlmostEqual(cfg.getfloat("Planner", "NormalSpeedMps"), 18.0)
         self.assertEqual(cfg.get("Keys", "AskRideKey"), "HOST")
+        self.assertEqual(cfg.get("Keys", "AutoDriveKey"), "I")
         self.assertEqual(cfg.get("Keys", "HurryKey"), "HOST")
         self.assertEqual(cfg.get("Keys", "PullOverKey"), "HOST")
         self.assertEqual(cfg.get("Keys", "ExitKey"), "HOST")

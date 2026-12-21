@@ -490,6 +490,10 @@ int __cdecl DriveApiSetControlOverride(int32_t vehHandle, const drive::ControlOv
     return SetDriveControlOverride(vehHandle, ctrl);
 }
 
+int __cdecl DriveApiSetPlayerControl(int32_t vehHandle, const drive::ControlOverride* ctrl) {
+    return SetDriveControlOverride(vehHandle, ctrl, true);
+}
+
 void __cdecl DriveApiClearControlOverride(int32_t vehHandle) { ClearDriveControlOverride(vehHandle); }
 
 const drive::Api g_driveApi = {
@@ -503,6 +507,12 @@ const drive::Api g_driveApi = {
     &DriveApiClearControlOverride,
 };
 
+const drive::Api g_playerDriveApi = [] {
+    auto api = g_driveApi;
+    api.setControlOverride = &DriveApiSetPlayerControl;
+    return api;
+}();
+
 }  // namespace
 
 }  // namespace coop
@@ -510,4 +520,9 @@ const drive::Api g_driveApi = {
 extern "C" __declspec(dllexport) const drive::Api* __cdecl CoopGetVehicleDriveApiV1(uint32_t size, uint32_t version) {
     if (size != sizeof(drive::Api) || version != drive::Version) return nullptr;
     return &coop::g_driveApi;
+}
+
+extern "C" __declspec(dllexport) const drive::Api* __cdecl CoopGetPlayerDriveApiV1(uint32_t size, uint32_t version) {
+    if (size != sizeof(drive::Api) || version != drive::Version) return nullptr;
+    return &coop::g_playerDriveApi;
 }

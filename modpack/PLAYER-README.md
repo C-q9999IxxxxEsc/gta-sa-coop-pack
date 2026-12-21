@@ -81,6 +81,12 @@ live planner is always enabled. Debug recording is off by default. Press **F6**
 before boarding to record one trip, or again to stop early. Recordings in
 `%TEMP%\AskForRide` can be large.
 
+**AI driving from the driver's seat:** In a car or monster truck, set a map
+waypoint, release the driving controls and press **I**. **Y** toggles Hurry.
+Press **I** again, steer, brake or accelerate to take over. The AI stops at
+the destination and hands control back. Set `[Keys] AutoDriveKey=OFF` in
+`instance/scripts/AskForRide.ini` to disable the shortcut, or choose another letter.
+
 Animated 3D city pigeons roam outdoors across San Andreas (`Pigeons.asi`): press
 **J** to toss bread crumbs and bond pigeons into loyal allies (they automatically
 dive-bomb attackers, obey target commands when you aim and press **K**, cycle

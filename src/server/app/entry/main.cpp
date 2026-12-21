@@ -153,6 +153,7 @@ int wmain(int argc, wchar_t** argv) {
     cfg.sharedLife = ini.GetBool("server", "shared_life", false);
     cfg.partnerCheats = ini.GetBool("server", "partner_cheats", true);
     cfg.internet = ini.GetBool("server", "internet", true);
+    cfg.localOnly = ini.GetBool("server", "local_only", false);
     cfg.turn = Trim(ini.Get("server", "turn", ""));
     cfg.dataDir = dataDir;
 

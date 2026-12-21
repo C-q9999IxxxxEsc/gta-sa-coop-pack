@@ -31,6 +31,7 @@ struct Config {
     std::string hostName;    // nickname that gets the host role (empty = first player)
     std::string hostToken;   // the game that started this server shows it in its hello and is the host
     bool internet = true;    // UPnP + STUN + invite code + hole punching
+    bool localOnly = false;  // tests: listens on 127.0.0.1 alone, which Windows Firewall does not ask about
     std::string turn;        // optional TURN relay for friends behind any NAT (see TurnRelay)
 };
 

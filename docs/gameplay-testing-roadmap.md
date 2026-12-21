@@ -6,7 +6,11 @@ See the [Mermaid diagrams for the framework, NPC ownership and driver response](
 
 ## Run the live regression (milestone 1)
 
-From the repo root on Windows, use Python 3.11+ with `pywin32`, the repo's llvm-mingw toolchain, a managed classic 1.0 US instance and a local free-roam save. The defaults look for exactly one `dist/*/instance/instance.json` and slot 1 in Documents. Override with `--instance "...\instance" --save "...\GTASAsf2.b"`. The selected save is copied to slot 1 in a private profile.
+From the repo root on Windows, use Python 3.11+ with `pywin32`, the repo's llvm-mingw toolchain, and a managed classic 1.0 US instance. The default looks for exactly one `dist/*/instance/instance.json`; override with `--instance "...\instance"`.
+
+Cases start from a generated clean save, not your own. The first run makes it: a new game with the prologue ended, the story's threads off, all cities open and CJ on Grove Street at noon ([CleanSave.cpp](../tools/gameplay_tests/probe/CleanSave.cpp)). It is kept in `build/test-saves/` and made again when `main.scm` or the generator changes. A personal save can start a mission as it loads, which ends every case with `lost free-roam session`. Use `--save "...\GTASAsf2.b"` only to reproduce a bug that needs that save. Either one is copied to slot 1 in a private profile.
+
+The test server listens on 127.0.0.1 only (`local_only=1` in its `server.ini`), so Windows Firewall has nothing to ask about. Test builds also leave the desktop cursor alone ([Desktop.cpp](../tools/gameplay_tests/probe/Desktop.cpp)).
 
 ```powershell
 # Discover cases without compiling or launching GTA

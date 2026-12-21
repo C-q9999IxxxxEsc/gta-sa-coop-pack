@@ -61,7 +61,7 @@ def main():
     parser.add_argument("--record-ride", action="store_true",
                         help="capture a continuous .ride log with --planner")
     parser.add_argument("--instance", type=Path)
-    parser.add_argument("--save", type=Path)
+    parser.add_argument("--save", type=Path, help="load this save instead of the generated clean one")
     binary = parser.add_mutually_exclusive_group()
     binary.add_argument("--asi", type=Path, help="compare an isolated plugin binary instead of building it")
     binary.add_argument("--fair-police-asi", type=Path, help="legacy Fair Police alias for --asi")
@@ -261,7 +261,8 @@ def paired_case(args, suite):
         report["network"] = dict(profile=args.network, direction=direction, seed=seed)
     try:
         instance, save = host.inputs(args.instance, args.save)
-        last = dict(scenario=args.scenario, coop=True, keep_open=False, instance=str(instance), save=str(save),
+        last = dict(scenario=args.scenario, coop=True, keep_open=False, instance=str(instance),
+                    save=str(save) if args.save else None,
                     observer=observer, network=args.network, direction=direction, seed=seed, timeout=args.timeout,
                     asi=str(args.asi.resolve()) if args.asi else None)
         atomic(warm.LAST, json.dumps(last))
@@ -383,7 +384,8 @@ def run_case(args, suite, build, index):
     try:
         instance, save = host.inputs(args.instance, args.save)
         if not index:
-            last = dict(scenario=args.scenario, keep_open=args.keep_open, instance=str(instance), save=str(save),
+            last = dict(scenario=args.scenario, keep_open=args.keep_open, instance=str(instance),
+                        save=str(save) if args.save else None,
                         record_world=args.record_world,
                         planner=args.planner,
                         asi=str(args.asi.resolve()) if args.asi else None)

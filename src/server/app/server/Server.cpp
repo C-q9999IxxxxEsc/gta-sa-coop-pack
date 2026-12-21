@@ -35,7 +35,7 @@ bool Server::Start(const Config& cfg) {
         return false;
     }
     ENetAddress addr{};
-    addr.host = ENET_HOST_ANY;
+    addr.host = m_cfg.localOnly ? ENET_HOST_TO_NET_32(0x7F000001u) : ENET_HOST_ANY;
     addr.port = m_cfg.port;
     // a couple of spare peers so that "server full" can be reported politely
     m_host = enet_host_create(&addr, (size_t)m_cfg.maxPlayers + 2, CH_COUNT, 0, 0);

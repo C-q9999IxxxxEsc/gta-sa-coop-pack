@@ -1,6 +1,7 @@
 import hashlib
 import json
 from argparse import Namespace
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import unittest
@@ -106,6 +107,40 @@ class GameplayReloadTests(unittest.TestCase):
                 (self.root / name).write_bytes(b"updated")
                 self.assertNotEqual(initial, key(), name)
                 (self.root / name).write_bytes(b"original")
+
+    @mock.patch("builtins.print")
+    def test_default_save_is_generated_once_per_main_scm(self, _print):
+        scm = self.root / "data/script/main.scm"
+        scm.parent.mkdir(parents=True)
+        scm.write_bytes(b"story")
+        body = b"BLOCK" + b"clean"
+        data = body + sum(body).to_bytes(4, "little")
+        games = []
+
+        @contextmanager
+        def sandbox(_instance, save, **_):
+            self.assertIsNone(save)  # a new game, never a personal save
+            game = self.root / f"game{len(games)}"
+            game.mkdir()
+            games.append(game)
+            yield game
+
+        def wait(game, *_, **__):
+            self.assertTrue((game / "clean-save.txt").exists())
+            (game / "clean.b").write_bytes(data)
+
+        with mock.patch.object(host, "CLEAN", self.root / "saves"), mock.patch.object(host, "build"), \
+                mock.patch.object(host, "sandbox", sandbox), mock.patch.object(host, "process"), \
+                mock.patch.object(host, "wait", wait):
+            first = host.clean_save(self.root)
+            self.assertEqual(first.read_bytes(), data)
+            self.assertEqual(host.clean_save(self.root), first)
+            self.assertEqual(len(games), 1)
+            first.write_bytes(b"truncated")
+            self.assertEqual(host.clean_save(self.root).read_bytes(), data)
+            scm.write_bytes(b"another story")
+            self.assertNotEqual(host.clean_save(self.root), first)
+            self.assertEqual(len(games), 3)
 
     @mock.patch("builtins.print")
     def test_benchmark_tolerates_one_clean_failure_but_requires_five_completed_runs(self, _print):

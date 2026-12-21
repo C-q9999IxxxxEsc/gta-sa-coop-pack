@@ -15,11 +15,6 @@ namespace askride::planning {
 enum class DrivingMode { Flow, Thread, Unstick };
 enum class Gear { Forward, Reverse };
 
-enum class TrajectoryModel : uint8_t {
-    KinematicEnvelope = 0, // T1: grade/curvature/thrust forward-backward profile along path
-    AxlesRollout,          // T2: closed-loop rollout through calibrated V2 SimulateAxles()
-};
-
 enum class SpeedProfileKind : uint8_t {
     Cruise = 0,
     Moderate,
@@ -47,7 +42,6 @@ enum class PlanStatus : uint8_t {
 };
 
 struct TrajectoryConfig {
-    TrajectoryModel model = TrajectoryModel::AxlesRollout;
     float horizonSec = 3.5f;
     float dtSec = 0.10f;
     float desiredSpeedMps = 18.0f; // Normal ~18 m/s; Hurry ~26 m/s
@@ -72,7 +66,7 @@ struct TrajectoryConfig {
     float hardPedUncertaintyScale = 1.0f; // multiplier on hard uncertainty inflation for pedestrians
     float hardUncMaxLongM = 1.40f;
     float hardUncMaxLatM = 0.55f;
-    float maxTrackingErrorM = 2.00f; // T2 peak error threshold; collisions use the actual rollout poses
+    float maxTrackingErrorM = 2.00f; // peak error threshold; collisions use the actual rollout poses
     bool hardTrackingCutoff = true;
     bool checkTerminalStop = true;
     bool hardPredictedCollisions = true;
@@ -127,8 +121,8 @@ struct CandidateTrajectory {
     SpeedProfileKind profile = SpeedProfileKind::Cruise;
     float lateralOffsetM{};     // signed excursion (+ right, - left)
     float targetSpeedMps{};
-    float maxTrackingErrorM{};  // peak lateral tracking deviation (T2)
-    int skiddingSteps{};        // count of V2 steps with skidding/locked axle (T2)
+    float maxTrackingErrorM{};  // peak lateral tracking deviation
+    int skiddingSteps{};        // count of axle steps with a skidding or locked axle
     float remainingPathClearM = 1e6f; // static-clear path distance remaining beyond end of trajectory
     std::vector<TrajectorySample> samples;
 };

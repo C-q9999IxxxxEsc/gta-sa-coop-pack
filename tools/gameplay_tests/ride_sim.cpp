@@ -646,7 +646,6 @@ void RunSimulation(Reader in) {
     pathCfg.minPreviewM = 42.f;
 
     TrajectoryConfig trajCfg;
-    trajCfg.model = TrajectoryModel::AxlesRollout;
     trajCfg.horizonSec = horizonSec;
     trajCfg.dtSec = planDtSec;
     trajCfg.desiredSpeedMps = desiredSpeedMps;

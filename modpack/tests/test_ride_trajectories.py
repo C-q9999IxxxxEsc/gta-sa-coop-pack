@@ -126,13 +126,11 @@ class TrajectoryPlanningTests(unittest.TestCase):
         if not build.CXX.exists():
             self.skipTest("requires repository llvm-mingw")
         snaps = list(Recording(self.folder).snapshots())
-        plans_t1 = rt.run_batch(snaps, traj_model="envelope", pred_model="cv_raw", desired_speed_mps=12.5)
-        plans_t2 = rt.run_batch(snaps, traj_model="axles", pred_model="cv_raw", desired_speed_mps=12.5)
-        self.assertEqual(len(plans_t1), 15)
-        self.assertEqual(len(plans_t2), 15)
+        plans = rt.run_batch(snaps, pred_model="cv_raw", desired_speed_mps=12.5)
+        self.assertEqual(len(plans), 15)
 
         # Frame 0: crossing car #99 blocks center cruise around t=2.0s, but feasible yield/bypass exists
-        fp0 = plans_t2[0]
+        fp0 = plans[0]
         self.assertEqual(fp0.status, 0)  # FeasibleOptimal
         self.assertGreaterEqual(fp0.selected, 0)
         self.assertEqual(fp0.candidates[fp0.selected].violations, 0)

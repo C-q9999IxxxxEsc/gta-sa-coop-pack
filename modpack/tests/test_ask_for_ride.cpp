@@ -1372,7 +1372,6 @@ void TestLiveOvertake() {
     lead.motion.velocityMps={};
     w.vehicles.push_back(lead);
     p::TrajectoryConfig tc;
-    tc.model=p::TrajectoryModel::KinematicEnvelope;
     tc.desiredSpeedMps=45;
     tc.comfortLatAccelMps2=10.5f;
     const auto plan=p::PlanDriving(w,p::PredictWorld(w,{}),cfg,tc);
@@ -1573,7 +1572,6 @@ void TestTrajectoryPlanning() {
     auto pred = p::PredictWorld(w, {}, predCfg);
 
     p::TrajectoryConfig tCfg;
-    tCfg.model = p::TrajectoryModel::AxlesRollout;
     tCfg.horizonSec = 3.5f;
     tCfg.dtSec = 0.10f;
     tCfg.desiredSpeedMps = 12.5f; // reaches y=25 right at t=2.0 s!
@@ -1908,56 +1906,52 @@ void TestCornerBraking() {
     cfg.emergencyBrakeMps2 = 9.f; // live settings
     p::WorldSnapshot w;
     w.road.truncated = true;
-    for (auto model : {p::TrajectoryModel::KinematicEnvelope, p::TrajectoryModel::AxlesRollout}) {
-        cfg.model = model;
-        cfg.maxLatAccelMps2 = 11.f;
-        w.ego.motion.velocityMps.y = 25.f;
-        const auto corner = p::GenerateTrajectories(w, {}, {bend(0.f, .08f)}, cfg);
-        const auto straight = p::GenerateTrajectories(w, {}, {bend(0.f, 0.f)}, cfg);
-        assert(corner.size() == straight.size() && corner.size() >= 5);
-        for (size_t i = 0; i < corner.size(); ++i) {
-            const auto& c = corner[i];
-            const float decel = -c.samples[1].accelMps2;
-            if (c.profile == p::SpeedProfileKind::ComfortStop || c.profile == p::SpeedProfileKind::EmergencyStop) {
-                const float limit = c.profile == p::SpeedProfileKind::EmergencyStop
-                    ? cfg.emergencyBrakeMps2 : cfg.comfortBrakeMps2;
-                assert(decel <= limit + .1f);
-                continue;
-            }
-            assert(decel > cfg.comfortBrakeMps2 + 1.f && decel <= cfg.cornerBrakeMps2 + .1f);
-            assert(-straight[i].samples[1].accelMps2 <= cfg.comfortBrakeMps2 + .1f);
-            if (model == p::TrajectoryModel::AxlesRollout) assert(c.samples[1].brake > .30f);
+    cfg.maxLatAccelMps2 = 11.f;
+    w.ego.motion.velocityMps.y = 25.f;
+    const auto corner = p::GenerateTrajectories(w, {}, {bend(0.f, .08f)}, cfg);
+    const auto straight = p::GenerateTrajectories(w, {}, {bend(0.f, 0.f)}, cfg);
+    assert(corner.size() == straight.size() && corner.size() >= 5);
+    for (size_t i = 0; i < corner.size(); ++i) {
+        const auto& c = corner[i];
+        const float decel = -c.samples[1].accelMps2;
+        if (c.profile == p::SpeedProfileKind::ComfortStop || c.profile == p::SpeedProfileKind::EmergencyStop) {
+            const float limit = c.profile == p::SpeedProfileKind::EmergencyStop
+                ? cfg.emergencyBrakeMps2 : cfg.comfortBrakeMps2;
+            assert(decel <= limit + .1f);
+            continue;
         }
-
-        // Compare speed at the same point on the approach, where the bend starts.
-        auto turnInSpeed = [](const p::CandidateTrajectory& c) {
-            for (size_t i = 1; i < c.samples.size(); ++i) {
-                const auto& a = c.samples[i - 1];
-                const auto& b = c.samples[i];
-                if (b.distanceM >= 18.f)
-                    return std::lerp(a.speedMps, b.speedMps, (18.f - a.distanceM) / (b.distanceM - a.distanceM));
-            }
-            assert(false);
-            return 0.f;
-        };
-        auto limited = cfg;
-        limited.cornerBrakeMps2 = cfg.comfortBrakeMps2;
-        const auto comfort = p::GenerateTrajectories(w, {}, {bend(0.f, .08f)}, limited);
-        assert(turnInSpeed(corner.front()) + 2.f < turnInSpeed(comfort.front()));
-
-        // Same local cornering speed cap, different remaining braking grip on the approach.
-        w.ego.motion.velocityMps.y = 20.f;
-        const auto tightening = bend(.019f, .08f);
-        auto entrySpeed = [&]() {
-            return p::GenerateTrajectories(w, {}, {tightening}, cfg).front().samples[1].speedMps;
-        };
-        const float loaded = entrySpeed();
-        cfg.maxLatAccelMps2 = 25.f;
-        assert(loaded + .1f < entrySpeed());
+        assert(decel > cfg.comfortBrakeMps2 + 1.f && decel <= cfg.cornerBrakeMps2 + .1f);
+        assert(-straight[i].samples[1].accelMps2 <= cfg.comfortBrakeMps2 + .1f);
+        assert(c.samples[1].brake > .30f);
     }
 
+    // Compare speed at the same point on the approach, where the bend starts.
+    auto turnInSpeed = [](const p::CandidateTrajectory& c) {
+        for (size_t i = 1; i < c.samples.size(); ++i) {
+            const auto& a = c.samples[i - 1];
+            const auto& b = c.samples[i];
+            if (b.distanceM >= 18.f)
+                return std::lerp(a.speedMps, b.speedMps, (18.f - a.distanceM) / (b.distanceM - a.distanceM));
+        }
+        assert(false);
+        return 0.f;
+    };
+    auto limited = cfg;
+    limited.cornerBrakeMps2 = cfg.comfortBrakeMps2;
+    const auto comfort = p::GenerateTrajectories(w, {}, {bend(0.f, .08f)}, limited);
+    assert(turnInSpeed(corner.front()) + 2.f < turnInSpeed(comfort.front()));
+
+    // Same local cornering speed cap, different remaining braking grip on the approach.
+    w.ego.motion.velocityMps.y = 20.f;
+    const auto tightening = bend(.019f, .08f);
+    auto entrySpeed = [&]() {
+        return p::GenerateTrajectories(w, {}, {tightening}, cfg).front().samples[1].speedMps;
+    };
+    const float loaded = entrySpeed();
+    cfg.maxLatAccelMps2 = 25.f;
+    assert(loaded + .1f < entrySpeed());
+
     // At high yaw, the axle contacts can saturate. Keep requesting emergency braking.
-    cfg.model = p::TrajectoryModel::AxlesRollout;
     cfg.dtSec = .05f;
     w.ego.motion.velocityMps.y = 25.f;
     const auto aligned = p::GenerateTrajectories(w, {}, {bend(0.f, 0.f)}, cfg);
@@ -2348,7 +2342,6 @@ void TestFollowPlanAndClosedLoop() {
         predCfg.horizonSec = 4.0f;
 
         p::TrajectoryConfig tCfg;
-        tCfg.model = p::TrajectoryModel::AxlesRollout;
         tCfg.horizonSec = 3.5f;
         tCfg.dtSec = 0.10f;
         tCfg.desiredSpeedMps = desiredSpeed;

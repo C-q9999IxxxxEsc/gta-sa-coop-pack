@@ -57,8 +57,7 @@
   <button id="simContact" class="simControl">Next contact</button>
   <button id="simReverse" class="simControl">Next reverse</button>
   <select id="trajModel" aria-label="Trajectory model" hidden>
-    <option value="axles">T2 · V2 Axles rollout</option>
-    <option value="envelope">T1 · Kinematic envelope</option>
+    <option value="offline">Offline planner</option>
   </select>
   <select id="trajInspect" aria-label="Inspect trajectory" hidden></select>
   <label id="trajShowPredLabel" hidden><input id="trajShowPred" type="checkbox" checked> Traffic pred</label>
@@ -191,7 +190,6 @@ const horizon=$("horizon"), trial=$("trial");
 const predModel=$("predModel"), predHorizon=$("predHorizon");
 const trajModel=$("trajModel"), trajInspect=$("trajInspect");
 let selectedActor="", selectedTraj=-1;
-if(["axles","envelope"].includes(initial.get("tmodel"))) trajModel.value=initial.get("tmodel");
 trajModel.onchange=$("trajShowPred").onchange=$("trajShowRej").onchange=()=>{selectedTraj=-1;draw()};
 trajInspect.onchange=()=>{selectedTraj=trajInspect.value===""?-1:+trajInspect.value;draw()};
 $("trajFallback").onclick=()=>{

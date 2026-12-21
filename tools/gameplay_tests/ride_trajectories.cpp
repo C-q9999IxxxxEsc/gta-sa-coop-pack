@@ -137,8 +137,7 @@ template<class T> void Write(const T& v) {
 }
 
 void RunBatch(Reader in) {
-    if (in.Get<uint32_t>() != 1) throw std::runtime_error("unsupported trajectory packet version");
-    uint8_t trajModelRaw = in.Get<uint8_t>();
+    if (in.Get<uint32_t>() != 2) throw std::runtime_error("unsupported trajectory packet version");
     uint8_t predModelRaw = in.Get<uint8_t>();
     float horizonSec = in.Get<float>();
     float dtSec = in.Get<float>();
@@ -161,7 +160,6 @@ void RunBatch(Reader in) {
     pathCfg.minPreviewM = 42.f;
 
     TrajectoryConfig trajCfg;
-    trajCfg.model = static_cast<TrajectoryModel>(trajModelRaw);
     trajCfg.horizonSec = horizonSec;
     trajCfg.dtSec = dtSec;
     trajCfg.desiredSpeedMps = desiredSpeedMps;

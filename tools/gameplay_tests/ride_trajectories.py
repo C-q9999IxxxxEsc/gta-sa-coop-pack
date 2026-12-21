@@ -13,11 +13,6 @@ import subprocess
 from .ride_predict import MODELS as PRED_MODELS, build_ground_truth_segments, interpolate_gt
 from .ride_snapshot import Recording
 
-TRAJ_MODELS = {
-    "envelope": (0, "T1 · Kinematic envelope"),
-    "axles": (1, "T2 · V2 Axles rollout"),
-}
-
 FAMILIES = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")
 PROFILES = ("cruise", "moderate", "slow", "follow", "comfort_stop", "emergency_stop", "prev_tail")
 STATUSES = ("feasible", "fallback", "none")
@@ -92,7 +87,7 @@ def planner_exe():
     )
 
 
-def encode_batch(snapshots, *, traj_model="axles", pred_model="road", horizon_sec=3.5, dt_sec=0.1,
+def encode_batch(snapshots, *, pred_model="road", horizon_sec=3.5, dt_sec=0.1,
                  desired_speed_mps=18.0, use_prev_plan=False, allow_occupied_bypass=True,
                  check_terminal_stop=True, stride=1):
     buf = bytearray()
@@ -147,7 +142,7 @@ def encode_batch(snapshots, *, traj_model="axles", pred_model="road", horizon_se
             opt(h.direction_xy, "2f")
             put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
 
-    put("IBB3f???II", 1, TRAJ_MODELS[traj_model][0], PRED_MODELS[pred_model][0],
+    put("IB3f???II", 2, PRED_MODELS[pred_model][0],
         horizon_sec, dt_sec, desired_speed_mps, use_prev_plan, allow_occupied_bypass,
         check_terminal_stop, max(1, int(stride)), len(snapshots))
 
@@ -313,18 +308,18 @@ def audit_against_ground_truth(snap, plan, gt_lookup, profiles, check_horizons=(
     return min_gap_by_h
 
 
-def inspect_frame(directory, frame_idx, *, traj_model="axles", pred_model="road", desired_speed=18.0, exe=None):
+def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=18.0, exe=None):
     rec = Recording(directory)
     snaps = list(rec.snapshots(waypoints=20))
     # Pass up to 20 frames of history before frame_idx
     start = max(0, frame_idx - 20)
     window = snaps[start:frame_idx + 1]
-    plans = run_batch(window, exe=exe, traj_model=traj_model, pred_model=pred_model,
+    plans = run_batch(window, exe=exe, pred_model=pred_model,
                       desired_speed_mps=desired_speed, stride=1)
     fp = plans[-1]
     snap = snaps[frame_idx]
     print(f"\n=== {rec.run_id[:8]} frame {frame_idx} (t={snap.elapsed_ms/1000:.2f}s, ego v={snap.ego.motion.speed_mps:.1f} m/s) "
-          f"[{traj_model}/{pred_model}] ===")
+          f"[{pred_model}] ===")
     print(f"Status={STATUSES[fp.status]}  selected={fp.selected}  cands={len(fp.candidates)}  "
           f"time: pred={fp.pred_us:.0f}us path={fp.path_us:.0f}us gen={fp.gen_us:.0f}us eval={fp.eval_us:.0f}us "
           f"(total={fp.pred_us+fp.path_us+fp.gen_us+fp.eval_us:.0f}us)")
@@ -346,7 +341,7 @@ def inspect_frame(directory, frame_idx, *, traj_model="axles", pred_model="road"
               f"cost={c.cost_total:+6.2f} (p={c.cost_progress:+.2f} l={c.cost_lane:.2f} r={c.cost_dyn_risk:.2f}) [{feas}]")
 
 
-def evaluate_corpus(directories, *, traj_model="axles", pred_model="road", desired_speed=18.0,
+def evaluate_corpus(directories, *, pred_model="road", desired_speed=18.0,
                     use_prev_plan=False, stride=5, exe=None):
     exe = exe or planner_exe()
     statuses = Counter()
@@ -365,7 +360,7 @@ def evaluate_corpus(directories, *, traj_model="axles", pred_model="road", desir
         rec = Recording(directory)
         snaps = list(rec.snapshots(waypoints=20))
         gt_lookup = build_ground_truth_segments(snaps)
-        plans = run_batch(snaps, exe=exe, traj_model=traj_model, pred_model=pred_model,
+        plans = run_batch(snaps, exe=exe, pred_model=pred_model,
                           desired_speed_mps=desired_speed, use_prev_plan=use_prev_plan, stride=stride)
         prev_choice = None
         for fp in plans:
@@ -407,7 +402,7 @@ def evaluate_corpus(directories, *, traj_model="axles", pred_model="road", desir
 
     n_frames = sum(statuses.values())
     return dict(
-        config=dict(traj_model=traj_model, pred_model=pred_model, desired_speed=desired_speed,
+        config=dict(pred_model=pred_model, desired_speed=desired_speed,
                     use_prev_plan=use_prev_plan, stride=stride),
         frames=n_frames,
         statuses=dict(statuses),
@@ -425,8 +420,7 @@ def evaluate_corpus(directories, *, traj_model="axles", pred_model="road", desir
     )
 
 
-def trajectory_overlay(directory, frames, *, models=("envelope", "axles"), pred_model="road",
-                       desired_speed=18.0, exe=None):
+def trajectory_overlay(directory, frames, *, pred_model="road", desired_speed=18.0, exe=None):
     """Build compact base64-packed per-frame trajectory plans for the unified viewer."""
     rec = Recording(directory)
     snaps = list(rec.snapshots(waypoints=20))
@@ -435,89 +429,88 @@ def trajectory_overlay(directory, frames, *, models=("envelope", "axles"), pred_
     # Keep up to 8 representative trajectories per frame (selected + top feasible + top rejected bypass/follow)
     # Packed binary per candidate: 12 knots at 0.25 s..3.5 s? Use 15 knots at 0.25 s steps (dt=0.25s, 3.5s -> 15 knots)
     # Each knot: <hhhB (dx_2cm, dy_2cm, h_mrad, speed_dm) = 7 bytes -> 15 knots = 105 bytes!
-    summary = {"models": {m: TRAJ_MODELS[m][1] for m in models}, "pred_model": pred_model,
+    summary = {"models": {"offline": "Offline planner"}, "pred_model": pred_model,
                "desired_speed": desired_speed, "stats": {}}
 
-    for m in models:
-        plans = run_batch(snaps, exe=exe, traj_model=m, pred_model=pred_model,
-                          horizon_sec=3.5, dt_sec=0.10, desired_speed_mps=desired_speed,
-                          use_prev_plan=True, allow_occupied_bypass=True, stride=1)
-        tot_us = []
-        feas_n = fb_n = 0
-        worst_fb_frame = -1
-        for fp in plans:
-            tot_us.append(fp.pred_us + fp.path_us + fp.gen_us + fp.eval_us)
-            if fp.status == 0:
-                feas_n += 1
-            elif fp.status == 1:
-                fb_n += 1
-                if worst_fb_frame < 0:
-                    worst_fb_frame = fp.frame
+    plans = run_batch(snaps, exe=exe, pred_model=pred_model,
+                      horizon_sec=3.5, dt_sec=0.10, desired_speed_mps=desired_speed,
+                      use_prev_plan=True, allow_occupied_bypass=True, stride=1)
+    tot_us = []
+    feas_n = fb_n = 0
+    worst_fb_frame = -1
+    for fp in plans:
+        tot_us.append(fp.pred_us + fp.path_us + fp.gen_us + fp.eval_us)
+        if fp.status == 0:
+            feas_n += 1
+        elif fp.status == 1:
+            fb_n += 1
+            if worst_fb_frame < 0:
+                worst_fb_frame = fp.frame
 
-            snap = snaps[fp.frame]
-            ep = snap.ego.motion.pose.position
-            # Select subset of candidates to embed: always winner, plus best distinct moving candidate per path
-            # (avoid hiding rejected moving curves behind duplicate 0 m stationary stop variants).
-            keep_idx = []
-            win_dist = list(fp.candidates[fp.selected].points())[-1][11] if fp.selected >= 0 else 0.0
-            if fp.selected >= 0:
-                keep_idx.append(fp.selected)
-            by_path = {}
-            for idx, c in enumerate(fp.candidates):
-                if idx == fp.selected:
-                    continue
-                c_dist = list(c.points())[-1][11]
-                if win_dist < 0.2 and c_dist < 0.2:
-                    continue
-                key = (c.family, c.maneuver)
-                cur = by_path.get(key)
-                rank = (0 if c.violations == 0 else 1, c.cost_total)
-                if cur is None or rank < cur[0]:
-                    by_path[key] = (rank, idx)
-            for _, idx in sorted(by_path.values(), key=lambda x: x[0])[:7]:
-                keep_idx.append(idx)
+        snap = snaps[fp.frame]
+        ep = snap.ego.motion.pose.position
+        # Select subset of candidates to embed: always winner, plus best distinct moving candidate per path
+        # (avoid hiding rejected moving curves behind duplicate 0 m stationary stop variants).
+        keep_idx = []
+        win_dist = list(fp.candidates[fp.selected].points())[-1][11] if fp.selected >= 0 else 0.0
+        if fp.selected >= 0:
+            keep_idx.append(fp.selected)
+        by_path = {}
+        for idx, c in enumerate(fp.candidates):
+            if idx == fp.selected:
+                continue
+            c_dist = list(c.points())[-1][11]
+            if win_dist < 0.2 and c_dist < 0.2:
+                continue
+            key = (c.family, c.maneuver)
+            cur = by_path.get(key)
+            rank = (0 if c.violations == 0 else 1, c.cost_total)
+            if cur is None or rank < cur[0]:
+                by_path[key] = (rank, idx)
+        for _, idx in sorted(by_path.values(), key=lambda x: x[0])[:7]:
+            keep_idx.append(idx)
 
-            packed = []
-            for idx in keep_idx:
-                c = fp.candidates[idx]
-                pts = list(c.points())
-                # Subsample every 2 steps (0.20 s) + endpoint -> ~19 knots
-                sub = pts[::2]
-                if sub[-1][0] != pts[-1][0]:
-                    sub.append(pts[-1])
-                xyhs = bytearray()
-                for pt in sub:
-                    xyhs.extend(struct.pack(
-                        "<hhhB",
-                        max(-32767, min(32767, round((pt[1] - ep.x) * 50))),
-                        max(-32767, min(32767, round((pt[2] - ep.y) * 50))),
-                        max(-32767, min(32767, round(pt[4] * 1000))),
-                        max(0, min(255, round(max(0.0, pt[5]) * 5))),  # 0.2 m/s steps, up to 51 m/s
-                    ))
-                packed.append([
-                    1 if idx == fp.selected else 0,
-                    c.label,
-                    c.violations,
-                    round(c.cost_total, 2),
-                    round(min(9.9, c.min_static_gap), 2),
-                    round(min(9.9, c.min_dynamic_gap), 2),
-                    round(c.first_dynamic_t, 1) if c.first_dynamic_t >= 0 else -1,
-                    c.conflict_handle,
-                    round(c.max_tracking_err, 2),
-                    round(pts[-1][11], 1),  # travel distance
-                    round(pts[-1][5], 1),   # end speed
-                    [round(c.cost_progress, 2), round(c.cost_speed, 2), round(c.cost_lane, 2),
-                     round(c.cost_comfort, 2), round(c.cost_static_buf, 2), round(c.cost_dyn_risk, 2)],
-                    b64encode(xyhs).decode("ascii"),
-                ])
-            frames[fp.frame].setdefault("traj", {})[m] = [fp.status, packed]
+        packed = []
+        for idx in keep_idx:
+            c = fp.candidates[idx]
+            pts = list(c.points())
+            # Subsample every 2 steps (0.20 s) + endpoint -> ~19 knots
+            sub = pts[::2]
+            if sub[-1][0] != pts[-1][0]:
+                sub.append(pts[-1])
+            xyhs = bytearray()
+            for pt in sub:
+                xyhs.extend(struct.pack(
+                    "<hhhB",
+                    max(-32767, min(32767, round((pt[1] - ep.x) * 50))),
+                    max(-32767, min(32767, round((pt[2] - ep.y) * 50))),
+                    max(-32767, min(32767, round(pt[4] * 1000))),
+                    max(0, min(255, round(max(0.0, pt[5]) * 5))),  # 0.2 m/s steps, up to 51 m/s
+                ))
+            packed.append([
+                1 if idx == fp.selected else 0,
+                c.label,
+                c.violations,
+                round(c.cost_total, 2),
+                round(min(9.9, c.min_static_gap), 2),
+                round(min(9.9, c.min_dynamic_gap), 2),
+                round(c.first_dynamic_t, 1) if c.first_dynamic_t >= 0 else -1,
+                c.conflict_handle,
+                round(c.max_tracking_err, 2),
+                round(pts[-1][11], 1),  # travel distance
+                round(pts[-1][5], 1),   # end speed
+                [round(c.cost_progress, 2), round(c.cost_speed, 2), round(c.cost_lane, 2),
+                 round(c.cost_comfort, 2), round(c.cost_static_buf, 2), round(c.cost_dyn_risk, 2)],
+                b64encode(xyhs).decode("ascii"),
+            ])
+        frames[fp.frame].setdefault("traj", {})["offline"] = [fp.status, packed]
 
-        summary["stats"][m] = dict(
-            feasible=feas_n,
-            fallback=fb_n,
-            total_us_med=round(statistics.median(tot_us), 1) if tot_us else 0.0,
-            fallback_frame=worst_fb_frame,
-        )
+    summary["stats"]["offline"] = dict(
+        feasible=feas_n,
+        fallback=fb_n,
+        total_us_med=round(statistics.median(tot_us), 1) if tot_us else 0.0,
+        fallback_frame=worst_fb_frame,
+    )
     return summary
 
 
@@ -532,16 +525,13 @@ def main():
 
     exe = planner_exe()
     if args.frame is not None:
-        for tm in ("envelope", "axles"):
-            inspect_frame(args.runs[0], args.frame, traj_model=tm, pred_model="road",
-                          desired_speed=args.speed, exe=exe)
+        inspect_frame(args.runs[0], args.frame, desired_speed=args.speed, exe=exe)
         return
 
     configs = [
-        ("T1_env+P3_road", dict(traj_model="envelope", pred_model="road", use_prev_plan=False)),
-        ("T2_axles+P1a_cv", dict(traj_model="axles", pred_model="cv_raw", use_prev_plan=False)),
-        ("T2_axles+P3_road", dict(traj_model="axles", pred_model="road", use_prev_plan=False)),
-        ("T2_axles+P3_road+prev", dict(traj_model="axles", pred_model="road", use_prev_plan=True)),
+        ("constant velocity", dict(pred_model="cv_raw", use_prev_plan=False)),
+        ("road", dict(pred_model="road", use_prev_plan=False)),
+        ("road+prev", dict(pred_model="road", use_prev_plan=True)),
     ]
     report = {}
     for name, kw in configs:

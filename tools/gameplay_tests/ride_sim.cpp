@@ -288,6 +288,7 @@ void ApplyConfigOverrides(const std::vector<ConfigOverride>& values,
     add("trajectory.wProgress", trajectory.wProgress);
     add("trajectory.wSpeed", trajectory.wSpeed);
     add("trajectory.wLane", trajectory.wLane);
+    add("trajectory.wStuck", trajectory.wStuck);
     add("trajectory.wOpposingLane", trajectory.wOpposingLane);
     add("trajectory.wComfort", trajectory.wComfort);
     add("trajectory.wTracking", trajectory.wTracking);

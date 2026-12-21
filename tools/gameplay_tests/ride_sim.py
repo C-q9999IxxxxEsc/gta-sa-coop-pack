@@ -56,7 +56,7 @@ _FLOAT_CONFIG_KEYS = {
         "hardVehicleMarginM", "hardPedMarginM", "hardUncSigmaScale", "hardPedUncertaintyScale",
         "hardUncMaxLongM", "hardUncMaxLatM", "maxTrackingErrorM", "softStaticBufferM",
         "softDynamicBufferM", "softUncSigmaScale", "softUncMaxLongM", "softUncMaxLatM",
-        "riskTimeDecaySec", "huberLaneDeltaM", "wProgress", "wSpeed", "wLane",
+        "riskTimeDecaySec", "huberLaneDeltaM", "wProgress", "wSpeed", "wLane", "wStuck",
         "wOpposingLane", "wComfort", "wTracking", "wSkid", "wStaticBuffer", "wDynamicRisk",
         "pedestrianRiskScale", "previousTailPenalty",
     },

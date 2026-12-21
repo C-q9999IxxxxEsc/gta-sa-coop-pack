@@ -86,6 +86,7 @@ struct TrajectoryConfig {
 
     float wProgress = 6.5f;
     float wSpeed = 2.5f;
+    float wStuck = 1.5f;     // cost of ending the rollout stopped, fading out by 8 m/s
     float wLane = 1.1f;
     float wOpposingLane = 0.8f;
     float wComfort = 0.04f;
@@ -132,6 +133,7 @@ struct FeasibilityReport {
     int conflictActorHandle = -1;
     ActorKind conflictActorKind = ActorKind::Vehicle;
     float terminalBrakeMarginM = 1e6f;
+    float laneDriftM{};                // how much further from the lane it gets than it started
     int pedestrianHits{};              // people this rollout probably runs into
     bool blockedByActor{};             // probably hits a vehicle or player
 

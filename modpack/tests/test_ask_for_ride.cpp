@@ -51,6 +51,35 @@ void TestSharedDefaults() {
     assert(t.comfortBrakeMps2 < t.cornerBrakeMps2 && t.cornerBrakeMps2 < t.emergencyBrakeMps2);
 }
 
+planning::RoadAhead StraightRoad() {
+    namespace p = askride::planning;
+    p::RoadAhead road;
+    road.routeVersion = 1;
+    road.revision = 1;
+    road.match = p::RoadMatch{0, {0, 0, 0}, 0.f, 0.f, 0.f, 0.f};
+    road.availableM = 120.f;
+    road.truncated = true;
+    for (int i = 0; i < 4; ++i) {
+        p::Waypoint wp;
+        wp.nodeId = static_cast<uint32_t>(i + 1);
+        wp.position = {0.f, static_cast<float>(i * 40), 0.f};
+        if (i < 3) {
+            p::RoadLink link;
+            link.destinationId = static_cast<uint32_t>(i + 2);
+            link.end = {0.f, static_cast<float>((i + 1) * 40), 0.f};
+            link.linkId = i + 1;
+            link.lengthM = 40.f;
+            link.direction = p::Vec2{0.f, 1.f};
+            link.lanes = std::vector<p::Lane>{
+                {0, 1, {0.f, static_cast<float>(i * 40 + 20)}, 0.f},
+            };
+            wp.exits.push_back(link);
+        }
+        road.waypoints.push_back(wp);
+    }
+    return road;
+}
+
 void TestPlayerDriveHandoff() {
     // SampleVehiclePose reads the placement and velocity via the 1.0 US vehicle view.
     struct CarFixture : sa::CVehicle { unsigned char fields[0xA18]; } car{};
@@ -993,6 +1022,81 @@ void TestArbiterSensorsAndTransitions() {
     assert(tick() == Mode::Unstick); // already-open road cannot cancel a snag immediately
 }
 
+// Which stopped cars may be driven round or backed away from as if they were walls.
+void TestStoppedCars() {
+    namespace p = askride::planning;
+    auto fixedAfter = [](bool driver, float headingRad, float speedMps, uint32_t ms) {
+        p::WorldSnapshot w;
+        auto& car = w.vehicles.emplace_back();
+        car.handle = 5;
+        car.hasDriver = driver;
+        car.motion.pose.headingRad = headingRad;
+        car.motion.velocityMps.y = speedMps;
+        p::ActorTracker tracker;
+        for (uint32_t t = 0; t <= ms; t += 100) {
+            w.gameMs = t;
+            car.motion.pose.position.y = speedMps * t * .001f;
+            tracker.Observe(w);
+        }
+        return car.staticObstacle;
+    };
+    assert(fixedAfter(false, 0.f, 0.f, 0));      // parked
+    assert(!fixedAfter(false, 0.f, 3.f, 3000));  // empty but rolling
+    assert(!fixedAfter(true, .1f, 0.f, 3000));   // waiting at the lights, facing our way
+    assert(fixedAfter(true, .1f, 0.f, 7000));    // not a queue any more
+    assert(fixedAfter(true, 1.57f, 0.f, 2000));  // across the road
+}
+
+// Losing the lattice at speed must not mean full braking while a turn is still open.
+void TestFanAtSpeed() {
+    namespace p = askride::planning;
+    p::WorldSnapshot w;
+    w.gameMs = 1000;
+    w.ego.profile.bounds = p::Bounds{{-1,-2,-1},{1,2,1}};
+    w.ego.profile.wheelbaseM = 3.f;
+    w.ego.profile.steeringLockRad = .52f;
+    w.ego.motion.velocityMps.y = 10.f;
+    w.road = StraightRoad();
+    auto& wall = w.objects.emplace_back();
+    wall.collisionEnabled = true;
+    // The only gap is 3 m wide and 4.5 m to the left.
+    wall.solids = std::vector<p::SolidPart>{{{10.f,22,0},{13.f,.2f,2},0}, {{-10.f,22,0},{4.f,.2f,2},0}};
+    p::DrivingSupervisor driver;
+    driver.Observe(w);
+    const auto plan = driver.Plan(w, {}, {}, {}, p::AdmiralAxlePhysics(), nullptr);
+    assert(driver.Mode() == p::DrivingMode::Flow && plan.Output().valid);
+    assert(plan.Selected()->trajectory.samples.back().speedMps > 2.f);
+    assert(plan.Selected()->trajectory.samples.back().position.x < -2.f);
+
+    // Sliding across the road: the lattice has no path, but the car can steer back.
+    w.objects.clear();
+    w.ego.motion.pose.headingRad = 1.4f;
+    w.ego.motion.pose.forward = {-std::sin(1.4f),std::cos(1.4f),0};
+    w.ego.motion.pose.right = {std::cos(1.4f),std::sin(1.4f),0};
+    w.ego.motion.velocityMps = {-8.f*std::sin(1.4f),8.f*std::cos(1.4f),0};
+    p::DrivingSupervisor across;
+    across.Observe(w);
+    const auto turn = across.Plan(w, {}, {}, {}, p::AdmiralAxlePhysics(), nullptr);
+    assert(turn.Output().valid && turn.Selected()->trajectory.samples.back().speedMps > 2.f);
+    assert(turn.Selected()->trajectory.samples.back().headingRad < 1.f);
+}
+
+// Crawling must lead back to the route, not off into the distance.
+void TestCrawlReturnsToLane() {
+    namespace p = askride::planning;
+    p::WorldSnapshot w;
+    w.ego.profile.bounds = p::Bounds{{-1,-2,-1},{1,2,1}};
+    w.ego.profile.wheelbaseM = 3.f;
+    w.ego.profile.steeringLockRad = .52f;
+    w.ego.motion.pose.position.x = -14.f;
+    w.ego.motion.velocityMps.y = 4.f;
+    w.road = StraightRoad();
+    const auto plan = p::PlanThread(w, {}, {}, {}, p::AdmiralAxlePhysics());
+    assert(plan.Output().valid);
+    const auto& end = plan.Selected()->trajectory.samples.back();
+    assert(end.position.x > -13.f && end.headingRad < -.3f);
+}
+
 void TestStaticReverseRecovery() {
     namespace p = askride::planning;
     p::WorldSnapshot w;
@@ -1490,35 +1594,6 @@ void TestWorldPrediction() {
     auto mid = p::InterpolateMode(wrapMode, 0.5f);
     assert(std::abs(std::abs(mid.headingRad) - 3.1415926f) < 0.02f);
     assert(std::abs(mid.sigmaLongM - 0.5f) < 1e-4f);
-}
-
-planning::RoadAhead StraightRoad() {
-    namespace p = askride::planning;
-    p::RoadAhead road;
-    road.routeVersion = 1;
-    road.revision = 1;
-    road.match = p::RoadMatch{0, {0, 0, 0}, 0.f, 0.f, 0.f, 0.f};
-    road.availableM = 120.f;
-    road.truncated = true;
-    for (int i = 0; i < 4; ++i) {
-        p::Waypoint wp;
-        wp.nodeId = static_cast<uint32_t>(i + 1);
-        wp.position = {0.f, static_cast<float>(i * 40), 0.f};
-        if (i < 3) {
-            p::RoadLink link;
-            link.destinationId = static_cast<uint32_t>(i + 2);
-            link.end = {0.f, static_cast<float>((i + 1) * 40), 0.f};
-            link.linkId = i + 1;
-            link.lengthM = 40.f;
-            link.direction = p::Vec2{0.f, 1.f};
-            link.lanes = std::vector<p::Lane>{
-                {0, 1, {0.f, static_cast<float>(i * 40 + 20)}, 0.f},
-            };
-            wp.exits.push_back(link);
-        }
-        road.waypoints.push_back(wp);
-    }
-    return road;
 }
 
 // What the car does about something in its way, on the shipped settings.
@@ -2557,6 +2632,9 @@ int main() {
     TestTrafficOnGrades();
     TestStartInsideMargin();
     TestArbiterSensorsAndTransitions();
+    TestStoppedCars();
+    TestFanAtSpeed();
+    TestCrawlReturnsToLane();
     TestStaticReverseRecovery();
     TestCliffCollision();
     TestUphillLampPass();

@@ -23,16 +23,18 @@ and `trajectory.wSkid` set these weights.
 
 The live driver and `ride_sim` share a synchronous `DrivingSupervisor`. It samples the current
 ego pose and throttle each tick and reuses the latest snapshot's collision boxes between replans.
-A mode change requests a fresh world and plan immediately. A car without a driver, even one still rolling,
-or one that stays within 0.5 m of its anchor for over 1.5 s, counts as a fixed obstacle. That includes
-queues at junctions. Leaving the snapshot discards its track.
+A mode change requests a fresh world and plan immediately. A stationary car without a driver
+counts as a fixed obstacle. So does one with a driver that stays within 0.5 m of its anchor for 1.5 s, or 5 s if
+it faces our way and may be queueing. Leaving the snapshot discards its track.
 
-- **FLOW** runs the forward lattice. Below 5 m/s a blocked plan or less than 12 m of clear
+- **FLOW** runs the forward lattice. If that only offers stopping, it also tries the steering fan, as long as
+  the turn stays near the route or the car is already across it. Below 5 m/s a blocked plan or less than 12 m of clear
   corridor switches to **THREAD**. A viable FLOW rollout must travel more than 12 m and
   still be moving at the end.
 - **THREAD** caps speed at 5 m/s, uses a 0.12 m car margin and tries a forward steering fan
   when the lattice cannot produce a departure. It checks FLOW again with more than 18 m
-  clear. Handback requires a fresh viable rollout and less than 25° of heading error.
+  clear. Its low lane cost only applies within 5 m of the
+  lane, so it steers back from further out. Handback requires a fresh viable rollout and less than 25° of heading error.
   After a failed check it waits for a metre of displacement or a new opening before probing again.
 - **UNSTICK** can enter from either forward mode below 0.8 m/s if no forward arc clears
   2.5 m, an opposing or sideways stopped vehicle blocks a lateral bypass, or more than 0.8 m
@@ -94,7 +96,7 @@ pedal travel to counter gravity.
 
 ## Vehicle and collision data
 
-Vehicle collision boxes are read from `CEntity::GetColModel`; buildings use their collision solids
+Models without collision data are ignored, as GTA ignores them. Vehicle collision boxes are read from `CEntity::GetColModel`; buildings use their collision solids
 instead of broad model-wide bounds. The two-axle model reads each vehicle's converted handling data,
 including brake strength and bias, traction, drag, driven axles and gear table. The planner and follower
 use the current gear and, for automobiles and monster trucks, the transmission's inertia values.

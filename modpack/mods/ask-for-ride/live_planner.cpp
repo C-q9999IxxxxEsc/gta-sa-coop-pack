@@ -497,7 +497,9 @@ p::WorldSnapshot SampleWorld(sa::CVehicle* egoVehicle, const std::vector<drive::
         object.entityType = entity->Type();
         object.collisionEnabled = true;
         object.solids = ReadSolidParts(entity);
-        if (building && !object.solids) object.solids = std::vector<p::SolidPart>{};
+        // CCollision::ProcessColModels (0x4185C0) ignores models without collision data, so
+        // nothing can hit them. Their overall bounds must not become a wall.
+        if (!object.solids) object.solids = std::vector<p::SolidPart>{};
         if (entity->Type() == 4) {
             auto* physical = static_cast<sa::CPhysical*>(entity);
             object.velocityMps = ToVec3(physical->MoveSpeed() * 50.f);

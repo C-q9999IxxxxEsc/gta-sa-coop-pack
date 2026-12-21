@@ -116,6 +116,18 @@ DrivingPlan DrivingSupervisor::Plan(const WorldSnapshot& world, const WorldPredi
                        (!lastFailedProbe_ || Length(sensors_.egoPos-*lastFailedProbe_) > 1.f);
     if ((before == DrivingMode::Flow && !pinched) || probe) {
         flowPlan = PlanDriving(world,prediction,paths,cfg,physics,before == DrivingMode::Flow ? previous : nullptr);
+        // Without a way forward on the lattice, a turn off it may still be open. Try before braking.
+        const auto* chosen = flowPlan.Output().valid ? flowPlan.Selected() : nullptr;
+        if (before == DrivingMode::Flow && (!chosen || chosen->trajectory.profile == SpeedProfileKind::EmergencyStop ||
+                                            chosen->trajectory.profile == SpeedProfileKind::ComfortStop)) {
+            auto fan = EvaluateTrajectories(world, prediction,
+                GenerateTrajectories(world, prediction, SteeringFan(world,paths), cfg, physics), cfg);
+            const auto* turn = fan.Output().valid ? fan.Selected() : nullptr;
+            if (turn && turn->trajectory.samples.back().speedMps > .5f && !turn->feasibility.blockedByActor &&
+                // Waiting a moment beats leaving the route, unless the car is already across it.
+                (turn->feasibility.laneDriftM < 3.f || std::abs(DiagnoseFlow(world,fan).headingErrorDeg) > 45.f) &&
+                (!chosen || turn->score.totalCost < chosen->score.totalCost)) flowPlan = std::move(fan);
+        }
         flow_ = DiagnoseFlow(world,flowPlan);
         if (!flow_.hasViableForwardPath || std::abs(flow_.headingErrorDeg) >= 25.f)
             lastFailedProbe_ = sensors_.egoPos;

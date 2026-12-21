@@ -4,6 +4,20 @@
 namespace askride::planning {
 using namespace collision;
 
+CandidatePaths SteeringFan(const WorldSnapshot& world, const GenerationConfig& config) {
+    WorldSnapshot start;
+    start.ego = world.ego;
+    // GeneratePaths otherwise emits a reverse fan during the shift back.
+    if (Dot(XY(start.ego.motion.velocityMps), HeadingDir(start.ego.motion.pose.headingRad)) < 1.f)
+        start.ego.motion.velocityMps = {};
+    start.ego.steerRad = 0.f;
+    auto fan = GeneratePaths(start, config);
+    std::erase_if(fan, [](const auto& p) {
+        return p.id.family != PathFamily::Straighten && p.id.family != PathFamily::Turn;
+    });
+    return fan;
+}
+
 DrivingPlan PlanThread(const WorldSnapshot& world, const WorldPrediction& prediction,
                        GenerationConfig pCfg, TrajectoryConfig trajConfig,
                        const AxlePhysics& physics) {
@@ -15,10 +29,15 @@ DrivingPlan PlanThread(const WorldSnapshot& world, const WorldPrediction& predic
     trajConfig.horizonSec = std::min(2.f, trajConfig.horizonSec);
     trajConfig.hardVehicleMarginM = .12f;
     trajConfig.hardParkedVehicles = true;
-    // At crawl speed a detour across the lane boundary should beat holding
-    // still. Hard checks and the predicted traffic cost still apply.
-    trajConfig.wLane = std::min(trajConfig.wLane, .15f);
-    trajConfig.wOpposingLane = std::min(trajConfig.wOpposingLane, .8f);
+    // At crawl speed a detour across the lane boundary should beat holding still. Hard checks and
+    // the predicted traffic cost still apply. Further out, the full cost steers the car back.
+    const auto lanes = geometry::Corridor(world.road, world.ego.motion.pose.position, 10.f);
+    const float offLane = lanes.empty() ? 0.f :
+        std::abs(Dot(geometry::Guide{lanes, geometry::HomeLane(lanes), 0.f}.At(0.f), RightOf(lanes.front().axis)));
+    if (offLane < 5.f) {
+        trajConfig.wLane = std::min(trajConfig.wLane, .15f);
+        trajConfig.wOpposingLane = std::min(trajConfig.wOpposingLane, .8f);
+    }
     trajConfig.wProgress = std::max(trajConfig.wProgress, 5.f);
     // One crawl profile per spatial option and one emergency stop. Avoid
     // duplicating FLOW's cruise, follow and yield families for every turn.
@@ -55,7 +74,18 @@ DrivingPlan PlanThread(const WorldSnapshot& world, const WorldPrediction& predic
             trajs.push_back(RolloutAxles(path, SpeedProfileKind::Slow, world, 2.f, trajConfig.comfortBrakeMps2,
                                          stop, trajConfig, physics));
         }
-        return EvaluateTrajectories(world, prediction, std::move(trajs), trajConfig);
+        auto result = EvaluateTrajectories(world, prediction, std::move(trajs), trajConfig);
+        // Holding still would score about the same and never end.
+        float best = 1e6f;
+        for (size_t i = 1; i < result.candidates.size(); ++i) {
+            const auto& c = result.candidates[i];
+            if (!c.feasibility.Feasible() || c.feasibility.blockedByActor || c.feasibility.pedestrianHits ||
+                c.trajectory.samples.back().distanceM < .2f || c.score.totalCost >= best) continue;
+            best = c.score.totalCost;
+            result.status = PlanStatus::FeasibleOptimal;
+            result.selectedIndex = int(i);
+        }
+        return result;
     };
     auto paths = GenerateLocalPaths(world, pCfg);
     DrivingPlan plan;
@@ -64,15 +94,7 @@ DrivingPlan PlanThread(const WorldSnapshot& world, const WorldPrediction& predic
     // A stop-only lattice or a bypass rejected by the rollout also leaves
     // no forward departure. Try the steering fan before declaring a jam.
     if (!plan.Output().valid || plan.Selected()->trajectory.profile == SpeedProfileKind::EmergencyStop) {
-        WorldSnapshot start;
-        start.ego = world.ego;
-        // GeneratePaths otherwise emits a reverse fan during the shift back.
-        start.ego.motion.velocityMps = {};
-        start.ego.steerRad = 0.f;
-        auto fan = GeneratePaths(start, pCfg);
-        std::erase_if(fan, [](const auto& p) {
-            return p.id.family != PathFamily::Straighten && p.id.family != PathFamily::Turn;
-        });
+        const auto fan = SteeringFan(world, pCfg);
         plan = crawl(fan);
         if ((!plan.Output().valid || plan.Selected()->trajectory.profile == SpeedProfileKind::EmergencyStop) &&
             world.ego.motion.SpeedMps() < 2.5f) {

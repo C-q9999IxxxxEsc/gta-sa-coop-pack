@@ -1056,7 +1056,9 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
         }
 
         score.progressCost = -config.wProgress * (routeProgressM / normHorizonDist);
-        score.speedCost = config.wSpeed * static_cast<float>(speedErrSum * invN);
+        // The braking distance counts as progress above, so charge for being stuck at its end.
+        const float slowEnd = std::max(0.f, 1.f - std::max(0.f, samples.back().speedMps) / std::min(vDes, 8.f));
+        score.speedCost = config.wSpeed * static_cast<float>(speedErrSum * invN) + config.wStuck * slowEnd;
         if (lanePenCount > 0) {
             score.laneCost = lanePenSum / static_cast<float>(lanePenCount);
         } else {
@@ -1092,6 +1094,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
         // A clear path comes first. If only people in our own lane are in the way, drive on;
         // a path that ends stopped for them ranks below that. Hit a vehicle or player only
         // if every option does, including stopping.
+        feas.laneDriftM = maxRouteDevM - std::abs(routeStartLat);
         const bool inLane = maxRouteDevM <= std::max(2.7f, std::abs(routeStartLat) + .5f);
         ranks.push_back(feas.blockedByActor ? 3 : feas.pedestrianHits ? (inLane ? 1 : 3) : samples.back().speedMps > .5f ? 0 : 2);
         plan.candidates.push_back({std::move(cand), feas, score});

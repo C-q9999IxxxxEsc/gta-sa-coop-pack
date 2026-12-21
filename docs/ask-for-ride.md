@@ -608,7 +608,7 @@ The yellow stop marker is a possible endpoint before the first obstruction. A st
 
 Local JSON settings are `clearance_m` (default 0.35), `roadside_m` (default 5.4 per side beyond the outer guide; zero disables this extra search), and `local_preview_m` (default 48, capped at 60 m to match object coverage). With no `solids.json`, the replay uses the coarser object bounds. `--refresh` needs the managed instance referenced by the run summary.
 
-`world_snapshot.h` owns the native snapshot values. `path_generation.h` defines the replaceable `PathGenerator` function signature in `askride::planning`:
+`world_snapshot.h` owns the native snapshot values. `path_generation.h` declares the generators in `askride::planning`:
 
 ```cpp
 CandidatePaths GeneratePaths(const WorldSnapshot& world, const GenerationConfig& config);
@@ -620,9 +620,9 @@ The **Steering fan** comparison (`GeneratePaths` in `path_generation.cpp`) uses 
 
 Initial curvature is `tan(steerRad) / wheelbaseM` with steering clamped to lock. Each candidate smoothly unwinds the current steering while introducing a different curvature profile. The default set contains one unwind, four turns per side, two S-shaped shifts per side and one out-and-back maneuver per side. Opposite steering pulses restore the heading of the unwind path. The pulse angles are nominal; steering limits or the preview horizon can shorten them. `PathId` identifies the family and signed variant (+ left steering, − right). The 4.2 rad/s steering rate is an experimental setting based on the existing driver's default, assuming constant speed with a 2 m/s floor for departure. This model does not simulate grip, braking, slip, terrain or collision response.
 
-`GenerateSplinePaths` in `spline_paths.cpp` connects the vehicle to GPS lane guides with quintic Hermite curves. It uses forward lanes, offsets of 0 and ±0.75 m and joins at 10, 16 or 22 m. It follows changes in road elevation, clamps lane indices at merges, and requires a road match and lane data. Its ID identifies lane, offset step and join slot. Neither generator scores or selects paths, remembers previous choices or issues commands. Both can produce trajectories through obstacles. The HTML stores relative XY (2 cm increments), heading and summaries.
+The fan neither scores nor selects paths, and its curves can cross obstacles. The HTML stores relative XY (2 cm increments), heading and summaries.
 
-For comparisons, save a JSON file such as `{"spacing_m":0.25,"steer_rate_rad_s":3,"turn_degrees":[10,25,45,80],"shift_degrees":[10,22],"avoid_degrees":25}`. Shared settings include `preview_seconds`, `min_preview_m` and `max_preview_m`. `lateral_step_m` and `transition_m` apply to GPS splines. Use `--config` or `--source` independently or together. An alternate translation unit must implement the same `GeneratePaths` signature; the viewer then shows that implementation alone. Use separate output names to keep both experiments:
+For comparisons, save a JSON file such as `{"spacing_m":0.25,"steer_rate_rad_s":3,"turn_degrees":[10,25,45,80],"shift_degrees":[10,22],"avoid_degrees":25}`. Shared settings include `preview_seconds`, `min_preview_m` and `max_preview_m`. Use `--config` or `--source` independently or together. An alternate translation unit must implement the same `GeneratePaths` signature; the viewer then shows that implementation alone. Use separate output names to keep both experiments:
 
 ```powershell
 python -m tools.gameplay_tests.ride_world build/test-runs/<run_id> --config experiment.json --output build/tuned.html

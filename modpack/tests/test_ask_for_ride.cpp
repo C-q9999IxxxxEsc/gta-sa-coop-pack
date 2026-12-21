@@ -64,7 +64,7 @@ PlannerVehiclePose MakeNorthPose(float x, float y, float speedMps) {
 
 void TestSteeringFan() {
     namespace p = askride::planning;
-    p::PathGenerator generate = p::GeneratePaths;
+    const auto generate = p::GeneratePaths;
     p::WorldSnapshot w;
     p::GenerationConfig cfg;
     assert(generate(w, cfg).empty());
@@ -1392,89 +1392,6 @@ void TestLiveOvertake() {
         if (e.from==0 && e.status==0) assert(hill.nodes[e.to].point.y<20);
 }
 
-void TestSplinePaths() {
-    namespace p = askride::planning;
-    p::PathGenerator generate = p::GenerateSplinePaths;
-    p::WorldSnapshot world;
-    p::GenerationConfig cfg;
-    assert(generate(world, cfg).empty());
-    world.ego.motion.pose.position = {2, 5, 1};
-    world.ego.profile.wheelbaseM = 3;
-    world.ego.steerRad = .12f;
-    world.road.match = p::RoadMatch{9, {0, 5, 0}, .125f, 2, 2, 1};
-    world.road.waypoints.resize(2);
-    auto& a = world.road.waypoints[0];
-    auto& b = world.road.waypoints[1];
-    b.nodeId = 2;
-    b.position = {0, 40, 0};
-    a.exits.push_back({2, b.position, 1, 40});
-    assert(generate(world, cfg).empty());
-    auto& lanes = a.exits.front().lanes.emplace();
-    lanes.push_back({0, -1, {-2, 20}, -2});
-    assert(generate(world, cfg).empty());
-    lanes.push_back({1, 1, {7, 17}, 7});
-    lanes.push_back({0, 1, {2, 17}, 2});
-    const auto paths = generate(world, cfg);
-    assert(paths.size() == 18);
-    assert(lanes[0].direction == -1 && lanes[1].index == 1); // caller's order preserved
-    for (const auto& path : paths) {
-        const auto& start = path.points.front();
-        assert(start.position.x == 2 && start.position.y == 5 && start.position.z == 1);
-        assert(start.distanceM == 0 && start.headingRad == 0);
-        assert(std::abs(start.curvaturePerM - std::tan(.12f) / 3) < 1e-6f);
-        const auto& end = path.points.back();
-        assert(std::abs(end.position.x - (2 + 5 * path.id.lane + path.lateralOffsetM)) < .001f);
-        assert(std::abs(end.position.y - 35) < .001f && std::abs(end.headingRad) < .001f);
-        assert(path.LengthM() >= 29.99f);
-        for (size_t i = 1; i < path.points.size(); ++i) {
-            const auto& point = path.points[i];
-            assert(std::isfinite(point.curvaturePerM) && std::abs(point.curvaturePerM) <= path.maxAbsCurvaturePerM);
-            float ds = point.distanceM - path.points[i-1].distanceM;
-            assert(ds > 0 && ds <= cfg.spacingM + .001f);
-        }
-    }
-
-    p::GenerationConfig alternate;
-    alternate.spacingM = .25f;
-    alternate.lateralStepM = .5f;
-    const auto changed = generate(world, alternate);
-    assert(changed.front().points.size() > paths.front().points.size());
-    assert(changed.front().lateralOffsetM == -.5f);
-    world.frame = 99;
-    world.vehicles.push_back(world.ego); // generation is independent of collisions
-    const auto repeated = generate(world, cfg);
-    assert(repeated.size() == paths.size());
-    for (size_t i = 0; i < paths.size(); ++i) {
-        assert(repeated[i].id == paths[i].id && repeated[i].points.size() == paths[i].points.size());
-        for (size_t j = 0; j < paths[i].points.size(); ++j) {
-            const auto& u = paths[i].points[j];
-            const auto& v = repeated[i].points[j];
-            assert(u.position.x == v.position.x && u.position.y == v.position.y && u.position.z == v.position.z);
-            assert(u.headingRad == v.headingRad && u.curvaturePerM == v.curvaturePerM && u.distanceM == v.distanceM);
-        }
-    }
-
-    world.road.match->fraction = .875f;
-    world.ego.motion.pose.position.y = 35;
-    assert(generate(world, cfg).size() == 6); // only one distinct join per lane and offset
-    world.road.match->fraction = 1;
-    assert(generate(world, cfg).empty());
-    // At the node the two lanes merge into a single elevated westbound lane.
-    b.exits.push_back({3, {-40, 40, 4}, 2, 40, p::Vec2{-1, 0}, std::vector<p::Lane>{{0, 1, {-20, 42}, 2}}});
-    world.road.waypoints.push_back({3, {-40, 40, 4}});
-    world.ego.motion.pose.position.y = 40;
-    world.ego.profile.wheelbaseM.reset();
-    const auto turn = generate(world, cfg);
-    assert(turn.size() == 9);
-    for (const auto& path : turn) {
-        assert(path.points.front().curvaturePerM == 0);
-        const auto& end = path.points.back();
-        assert(std::abs(end.position.x + 30) < .001f && std::abs(end.position.z - 4) < .001f);
-        assert(std::abs(end.headingRad - 1.570796f) < .001f);
-    }
-    cfg.spacingM = 0;
-    assert(generate(world, cfg).empty());
-}
 
 void TestWorldPrediction() {
     namespace p = askride::planning;
@@ -2603,7 +2520,6 @@ int main() {
     TestUphillLampPass();
     TestLiveOvertake();
     TestSteeringFan();
-    TestSplinePaths();
     // 1. Key parsing (HOST inheritance & custom keybinds).
     assert(ParseKeyOrHost("HOST", 'G') == kUseHostKey);
     assert(ParseKeyOrHost("  default ", 'G') == kUseHostKey);

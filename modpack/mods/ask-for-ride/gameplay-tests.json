@@ -4,5 +4,5 @@
     "verifier": "ask_for_ride",
     "outputs": ["world.jsonl", "routes.jsonl", "models.jsonl", "calibration.jsonl"]
   },
-  "native": {"sources": ["config.cpp", "planner_driver.cpp", "ride.cpp", "live_planner.cpp", "ride_incidents.cpp", "path_generation.cpp", "spline_paths.cpp", "local_paths.cpp", "vehicle_physics.cpp", "world_prediction.cpp", "trajectory_planning.cpp", "plan_follower.cpp", "actor_tracker.cpp", "arbiter_sensors.cpp", "driving_arbiter.cpp", "thread_planner.cpp", "unstick_planner.cpp"]}
+  "native": {"sources": ["config.cpp", "planner_driver.cpp", "ride.cpp", "live_planner.cpp", "ride_incidents.cpp", "path_generation.cpp", "local_paths.cpp", "vehicle_physics.cpp", "world_prediction.cpp", "trajectory_planning.cpp", "plan_follower.cpp", "actor_tracker.cpp", "arbiter_sensors.cpp", "driving_arbiter.cpp", "thread_planner.cpp", "unstick_planner.cpp"]}
 }

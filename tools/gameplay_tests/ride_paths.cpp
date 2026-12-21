@@ -124,12 +124,10 @@ struct Reader {
 template<class T> void Write(T value) { std::fwrite(&value, sizeof(value), 1, stdout); }
 
 void Run(Reader in) {
-    if (in.Get<uint32_t>() != 4) throw std::runtime_error("unsupported packet version");
-    auto algorithm=in.Get<uint8_t>();
-    PathGenerator generate = algorithm==1 ? GenerateSplinePaths : GeneratePaths;
+    if (in.Get<uint32_t>() != 5) throw std::runtime_error("unsupported packet version");
+    const bool local = in.Get<uint8_t>() != 0;
     GenerationConfig cfg;
-    for (auto* field : {&cfg.previewSeconds, &cfg.minPreviewM, &cfg.maxPreviewM, &cfg.spacingM, &cfg.lateralStepM,
-                        &cfg.transitionM[0], &cfg.transitionM[1], &cfg.transitionM[2], &cfg.steerRateRadS,
+    for (auto* field : {&cfg.previewSeconds, &cfg.minPreviewM, &cfg.maxPreviewM, &cfg.spacingM, &cfg.steerRateRadS,
                         &cfg.turnDegrees[0], &cfg.turnDegrees[1], &cfg.turnDegrees[2], &cfg.turnDegrees[3],
                         &cfg.shiftDegrees[0], &cfg.shiftDegrees[1], &cfg.avoidDegrees,
                         &cfg.clearanceM, &cfg.roadsideM, &cfg.localPreviewM})
@@ -137,8 +135,8 @@ void Run(Reader in) {
     const auto world = in.World();
     const auto start = std::chrono::steady_clock::now();
     Lattice lattice;
-    if (algorithm==2) lattice=BuildLattice(world,cfg);
-    else lattice.paths=generate(world,cfg);
+    if (local) lattice=BuildLattice(world,cfg);
+    else lattice.paths=GeneratePaths(world,cfg);
     const auto& paths=lattice.paths;
     const auto duration = std::chrono::steady_clock::now() - start;
     Write(world.frame);
@@ -148,11 +146,7 @@ void Run(Reader in) {
     for (const auto& p : paths) {
         Write(static_cast<int>(p.id.family));
         Write(p.id.maneuver);
-        Write(p.id.lane);
-        Write(p.id.lateralStep);
-        Write(p.id.transition);
         Write(p.lateralOffsetM);
-        Write(p.transitionM);
         Write(p.maxAbsCurvaturePerM);
         Write(p.staticGapM);
         Write(p.trafficGapM);
@@ -160,7 +154,7 @@ void Run(Reader in) {
         Write(uint32_t(p.points.size()));
         std::fwrite(p.points.data(), sizeof(PathPoint), p.points.size(), stdout);
     }
-    if (algorithm==2) {
+    if (local) {
         static_assert(sizeof(LatticeNode)==12 && sizeof(LatticeEdge)==12 && sizeof(SolidPart)==28);
         Write(uint32_t(lattice.nodes.size()));
         Write(uint32_t(lattice.edges.size()));

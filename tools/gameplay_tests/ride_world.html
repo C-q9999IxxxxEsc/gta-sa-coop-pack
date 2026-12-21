@@ -46,7 +46,7 @@
 <nav id="paths" hidden>
   <select id="algorithm" aria-label="Path generator">
     <option value="local">Local lattice</option>
-    <option value="paths">Steering fan</option><option value="splines">GPS splines</option>
+    <option value="paths">Steering fan</option>
     <option value="physics">Physics replay</option>
     <option value="prediction">World prediction</option>
     <option value="trajectories">Trajectory planning</option>
@@ -136,7 +136,7 @@ let data,frames,loading=0;
 const positions=new Map();
 const decisions=["Cruise","Approach","Yield","Commit","Clear","Queue","Recovery"];
 let hits = [], playing = false, started;
-const inspect=$("inspect"), colors=["#ce9aff","#5ceaff","#ff8c90","#a5e874"];
+const inspect=$("inspect");
 let requested="", pathHits=[];
 const algorithm=$("algorithm");
 if(initial.get("view")==="physics") algorithm.value="physics";
@@ -273,9 +273,9 @@ async function openRun(index,frame){
   for(const [key,m] of Object.entries(data.sim?.modes ?? {}))
     simMode.add(new Option(m.label,key,false,key===mode));
   if(calibration) algorithm.value="physics";
-  else if(!frames[0].splines){algorithm.value="paths";algorithm.selectedOptions[0].text=data.generator}
+  else if(!frames[0].local){algorithm.value="paths";algorithm.selectedOptions[0].text=data.generator}
   else if(algorithm.selectedOptions[0].disabled) algorithm.value="local";
-  algorithm.disabled=calibration || !frames[0].splines;
+  algorithm.disabled=calibration || !frames[0].local;
   $("gpsLabel").hidden=calibration;
   trial.hidden=$("trialWorst").hidden=!calibration;trial.length=0;
   if(calibration) frames.forEach((f,i)=>{
@@ -287,8 +287,6 @@ async function openRun(index,frame){
   useTimeline(frame);
 }
 function style(p){
-  if(!p.family) return {color:colors[p.lane%colors.length],group:`Lane ${p.lane+1}`,
-    label:`Lane ${p.lane+1} · ${p.offset>0?"+":""}${+p.offset.toFixed(2)} m · join ${+p.transition.toFixed(1)} m`};
   const left=p.maneuver>0, side=left?"left":"right", n=Math.abs(p.maneuver)-1;
   if(p.family==="follow") return p.occupied ?
     {color:"#ff92ae",group:"Follow · occupied",label:"Follow · needs timing",dashed:true} :
@@ -459,7 +457,7 @@ function candidates(f){
   if(!visible) return [];
   if(!paths.length){
     stats.textContent=local?(f.graph.nodes.length?"No complete forward path or stop point · inspect lattice":"No usable road preview or vehicle geometry"):
-      algorithm.value==="splines"?"No forward preview":"No steering candidates";return []
+      "No steering candidates";return []
   }
   if(!local && paths[0].family) stats.append(f.reverse?"Reverse":"Forward");
   if(selected){

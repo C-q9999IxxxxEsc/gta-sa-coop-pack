@@ -517,7 +517,6 @@ p::GenerationConfig MakePathConfig(const PlannerSettings& settings) {
     cfg.localPreviewM = std::clamp(settings.horizonSec * settings.normalSpeedMps + 8.f, 36.f, 56.f);
     cfg.roadsideM = settings.roadsideSearchM > 0.f ? settings.roadsideSearchM : 5.4f;
     cfg.roadsideCandidateOffsetM = settings.roadsideCandidateOffsetM;
-    cfg.transitionM = {6.f, 11.f, 16.f};
     cfg.clearanceM = 0.18f;
     cfg.allowOccupiedBypass = true;
     return cfg;

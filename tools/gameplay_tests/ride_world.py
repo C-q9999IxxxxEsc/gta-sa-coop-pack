@@ -200,8 +200,6 @@ def viewer_data(directory, summary, waypoints=20, *, generate=None, config=Overr
             paths, micros = generate(s, config)
             frames[-1]["paths"] = [p.overlay(s.ego.motion.pose.position) for p in paths]
             if not source:
-                comparison, _ = generate(s, config, spline=True)
-                frames[-1]["splines"] = [p.overlay(s.ego.motion.pose.position) for p in comparison]
                 local, micros, debug = generate(s, config, local=True)
                 frames[-1]["local"] = [p.overlay(s.ego.motion.pose.position) for p in local]
                 frames[-1]["graph"] = debug

@@ -17,8 +17,6 @@ class Overrides:
     min_preview_m: float | None = None
     max_preview_m: float | None = None
     spacing_m: float | None = None
-    lateral_step_m: float | None = None
-    transition_m: tuple[float | None, ...] = (None, None, None)
     steer_rate_rad_s: float | None = None
     turn_degrees: tuple[float | None, ...] = (None,) * 4
     shift_degrees: tuple[float | None, ...] = (None,) * 2
@@ -28,15 +26,13 @@ class Overrides:
     local_preview_m: float | None = None
 
     def values(self):
-        if len(self.transition_m) != 3:
-            raise ValueError("expected three transition distances")
         if len(self.turn_degrees) != 4 or len(self.shift_degrees) != 2:
             raise ValueError("expected four turn angles and two shift angles")
         angles = (*self.turn_degrees, *self.shift_degrees, self.avoid_degrees)
         if any(a is not None and a > 180 for a in angles):
             raise ValueError("angles cannot exceed 180 degrees")
         values = (self.preview_seconds, self.min_preview_m, self.max_preview_m, self.spacing_m,
-                  self.lateral_step_m, *self.transition_m, self.steer_rate_rad_s, *angles, self.clearance_m)
+                  self.steer_rate_rad_s, *angles, self.clearance_m)
         if any(v is not None and (not math.isfinite(v) or v <= 0) for v in (*values, self.local_preview_m)):
             raise ValueError("generation parameters must be finite and positive")
         if self.roadside_m is not None and not 0 <= self.roadside_m <= 20:
@@ -48,8 +44,8 @@ class Overrides:
         return (*values, self.roadside_m, self.local_preview_m)
 
 
-def encode(s: WorldSnapshot, config=Overrides(), *, spline=False, local=False):
-    """Version 4 packet. Keep this field order in sync with Reader in ride_paths.cpp."""
+def encode(s: WorldSnapshot, config=Overrides(), *, local=False):
+    """Version 5 packet. Keep this field order in sync with Reader in ride_paths.cpp."""
     data = bytearray()
 
     def put(fmt, *args):
@@ -94,7 +90,7 @@ def encode(s: WorldSnapshot, config=Overrides(), *, spline=False, local=False):
             optional(h.direction_xy, "2f")
             put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
 
-    put("IB", 4, 2 if local else int(spline))
+    put("IB", 5, int(local))
     for value in config.values():
         optional(value, "f")
     text(s.run_id)
@@ -153,11 +149,7 @@ def encode(s: WorldSnapshot, config=Overrides(), *, spline=False, local=False):
 class Candidate:
     family: int
     maneuver: int
-    lane: int
-    step: int
-    variant: int
     offset: float
-    transition: float
     peak: float
     fixed_gap: float
     traffic_gap: float
@@ -173,14 +165,11 @@ class Candidate:
         for x, y, _, heading, _, distance in self.points():
             xyh.extend(struct.pack("<3h", round((x-origin.x)*50), round((y-origin.y)*50), round(heading*10000)))
         common = dict(peak=self.peak, length=distance, xyh=b64encode(xyh).decode())
-        if self.family:
-            family = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")[self.family]
-            if self.family >= 5:
-                common.update(offset=self.offset, fixedGap=self.fixed_gap, trafficGap=self.traffic_gap,
-                              occupied=self.occupied)
-            return dict(id=f"{family}:{self.maneuver}", family=family, maneuver=self.maneuver, **common)
-        return dict(id=f"{self.lane}:{self.step}:{self.variant}", lane=self.lane, offset=self.offset,
-                    transition=self.transition, **common)
+        family = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")[self.family]
+        if self.family >= 5:
+            common.update(offset=self.offset, fixedGap=self.fixed_gap, trafficGap=self.traffic_gap,
+                          occupied=self.occupied)
+        return dict(id=f"{family}:{self.maneuver}", family=family, maneuver=self.maneuver, **common)
 
 
 @contextmanager
@@ -190,8 +179,7 @@ def generator(source: Path | None = None):
     mod = native.ROOT / "modpack/mods/ask-for-ride"
     implementation = source.resolve() if source else mod / "path_generation.cpp"
     binary = native.compile_cached("ride_paths" + ("_comparison" if source else ""),
-                                   [native.HERE / "ride_paths.cpp", implementation, mod / "spline_paths.cpp",
-                                    mod / "local_paths.cpp"],
+                                   [native.HERE / "ride_paths.cpp", implementation, mod / "local_paths.cpp"],
                                    [mod], optimized=True)
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         def read(fmt):
@@ -200,15 +188,15 @@ def generator(source: Path | None = None):
                 raise RuntimeError("native path generator closed the pipe")
             return struct.unpack("<" + fmt, raw)
 
-        def generate(snapshot, config=Overrides(), *, spline=False, local=False):
-            proc.stdin.write(encode(snapshot, config, spline=spline, local=local))
+        def generate(snapshot, config=Overrides(), *, local=False):
+            proc.stdin.write(encode(snapshot, config, local=local))
             proc.stdin.flush()
             frame, micros, count = read("IfI")
             if frame != snapshot.frame:
                 raise RuntimeError("native path response out of order")
             paths = []
             for _ in range(count):
-                *fields, n = read("5i5f?I")
+                *fields, n = read("2i4f?I")
                 samples = proc.stdout.read(24*n)
                 if n < 2 or len(samples) != 24*n:
                     raise RuntimeError("incomplete path")

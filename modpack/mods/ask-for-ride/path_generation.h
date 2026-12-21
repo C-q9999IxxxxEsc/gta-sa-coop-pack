@@ -8,8 +8,6 @@ struct GenerationConfig {
     float minPreviewM = 30.f;
     float maxPreviewM = 120.f;
     float spacingM = .5f;
-    float lateralStepM = .75f;
-    std::array<float, 3> transitionM{10.f, 16.f, 22.f};
     float steerRateRadS = 4.2f;
     std::array<float, 4> turnDegrees{12, 30, 55, 90};
     std::array<float, 2> shiftDegrees{12, 26};
@@ -29,7 +27,6 @@ struct PathPoint {
 enum class PathFamily : int { Lane, Straighten, Turn, Shift, Avoid, Follow, Bypass, Stop };
 
 struct PathId {
-    int lane{}, lateralStep{}, transition{}; // geometric variant, independent of rank or frame
     PathFamily family = PathFamily::Lane;
     int maneuver{}; // signed one-based steering variant (+ left, - right), zero for straighten
     bool operator==(const PathId&) const = default;
@@ -37,7 +34,7 @@ struct PathId {
 
 struct CandidatePath {
     PathId id;
-    float lateralOffsetM{}, transitionM{}, maxAbsCurvaturePerM{};
+    float lateralOffsetM{}, maxAbsCurvaturePerM{};
     std::vector<PathPoint> points;
     float staticGapM = -1, trafficGapM = -1; // minimum sampled separating-axis gap; -1 if out of range
     bool trafficOverlap{};
@@ -45,11 +42,9 @@ struct CandidatePath {
 };
 
 using CandidatePaths = std::vector<CandidatePath>;
-using PathGenerator = CandidatePaths (*)(const WorldSnapshot&, const GenerationConfig&);
 
 // Pure: callers choose the implementation and own the result. No time, randomness, caches or I/O.
 [[nodiscard]] CandidatePaths GeneratePaths(const WorldSnapshot& world, const GenerationConfig& config);
-[[nodiscard]] CandidatePaths GenerateSplinePaths(const WorldSnapshot& world, const GenerationConfig& config);
 
 struct LatticeNode { Vec2 point; int status{}; }; // 0 open, 1 occupied, 2 solid
 struct LatticeEdge { int from, to, status; }; // additionally 3 = steering limit

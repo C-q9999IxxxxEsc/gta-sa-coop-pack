@@ -119,7 +119,8 @@ struct Writer {
             const auto& a = c.trajectory;
             const auto& f = c.feasibility;
             const auto& cost = c.score;
-            Put(a.pathId.lane, a.pathId.lateralStep, a.pathId.transition, a.remainingPathClearM,
+            Put(0, 0, 0, // retired GPS spline ids, kept for the RIDELOG9 layout
+                a.remainingPathClearM,
                 cost.trackingCost, cost.previousTailCost);
             // Same fields and sample order as ride_trajectories.EvalCand.
             Put(a.pathId.family, a.pathId.maneuver, a.profile, a.lateralOffsetM, a.targetSpeedMps,

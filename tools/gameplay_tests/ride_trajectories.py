@@ -61,9 +61,7 @@ class EvalCand:
 class FramePlan:
     frame: int
     pred_us: float
-    path_us: float
-    gen_us: float
-    eval_us: float
+    plan_us: float
     status: int
     selected: int
     candidates: tuple[EvalCand, ...]
@@ -76,6 +74,7 @@ def planner_exe():
         "ride_trajectories",
         [
             native.HERE / "ride_trajectories.cpp",
+            mod / "planner_config.cpp",
             mod / "trajectory_planning.cpp",
             mod / "world_prediction.cpp",
             mod / "local_paths.cpp",
@@ -87,9 +86,7 @@ def planner_exe():
     )
 
 
-def encode_batch(snapshots, *, pred_model="road", horizon_sec=3.5, dt_sec=0.1,
-                 desired_speed_mps=18.0, use_prev_plan=False, allow_occupied_bypass=True,
-                 check_terminal_stop=True, stride=1):
+def encode_batch(snapshots, *, pred_model="road", desired_speed_mps=0.0, use_prev_plan=False, stride=1):
     buf = bytearray()
 
     def put(fmt, *args):
@@ -142,9 +139,7 @@ def encode_batch(snapshots, *, pred_model="road", horizon_sec=3.5, dt_sec=0.1,
             opt(h.direction_xy, "2f")
             put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
 
-    put("IB3f???II", 2, PRED_MODELS[pred_model][0],
-        horizon_sec, dt_sec, desired_speed_mps, use_prev_plan, allow_occupied_bypass,
-        check_terminal_stop, max(1, int(stride)), len(snapshots))
+    put("IBf?II", 3, PRED_MODELS[pred_model][0], desired_speed_mps, use_prev_plan, max(1, int(stride)), len(snapshots))
 
     for s in snapshots:
         put("III", s.frame, s.game_ms, s.elapsed_ms)
@@ -217,7 +212,7 @@ def run_batch(snapshots, *, exe=None, **kwargs):
     cand_fmt = "iiB3fiI5fiB8fI"
     cand_sz = struct.calcsize("<" + cand_fmt)
     for _ in range(expected):
-        frame, pred_us, path_us, gen_us, eval_us, status, selected, count = take("I4fBiI")
+        frame, pred_us, plan_us, status, selected, count = take("I2fBiI")
         cands = []
         for _ in range(count):
             *fields, n_samp = struct.unpack_from("<" + cand_fmt, mv, pos)
@@ -225,7 +220,7 @@ def run_batch(snapshots, *, exe=None, **kwargs):
             samples = bytes(mv[pos:pos + 48 * n_samp])
             pos += 48 * n_samp
             cands.append(EvalCand(*fields, samples))
-        out.append(FramePlan(frame, pred_us, path_us, gen_us, eval_us, status, selected, tuple(cands)))
+        out.append(FramePlan(frame, pred_us, plan_us, status, selected, tuple(cands)))
     if pos != len(raw):
         raise RuntimeError(f"unconsumed trajectory bytes: {len(raw) - pos}")
     return out
@@ -308,7 +303,7 @@ def audit_against_ground_truth(snap, plan, gt_lookup, profiles, check_horizons=(
     return min_gap_by_h
 
 
-def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=18.0, exe=None):
+def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=0.0, exe=None):
     rec = Recording(directory)
     snaps = list(rec.snapshots(waypoints=20))
     # Pass up to 20 frames of history before frame_idx
@@ -321,8 +316,8 @@ def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=18.0
     print(f"\n=== {rec.run_id[:8]} frame {frame_idx} (t={snap.elapsed_ms/1000:.2f}s, ego v={snap.ego.motion.speed_mps:.1f} m/s) "
           f"[{pred_model}] ===")
     print(f"Status={STATUSES[fp.status]}  selected={fp.selected}  cands={len(fp.candidates)}  "
-          f"time: pred={fp.pred_us:.0f}us path={fp.path_us:.0f}us gen={fp.gen_us:.0f}us eval={fp.eval_us:.0f}us "
-          f"(total={fp.pred_us+fp.path_us+fp.gen_us+fp.eval_us:.0f}us)")
+          f"time: pred={fp.pred_us:.0f}us plan={fp.plan_us:.0f}us "
+          f"(total={fp.pred_us+fp.plan_us:.0f}us)")
     for i, c in enumerate(fp.candidates):
         mark = ">>>" if i == fp.selected else "   "
         pts = list(c.points())
@@ -341,7 +336,7 @@ def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=18.0
               f"cost={c.cost_total:+6.2f} (p={c.cost_progress:+.2f} l={c.cost_lane:.2f} r={c.cost_dyn_risk:.2f}) [{feas}]")
 
 
-def evaluate_corpus(directories, *, pred_model="road", desired_speed=18.0,
+def evaluate_corpus(directories, *, pred_model="road", desired_speed=0.0,
                     use_prev_plan=False, stride=5, exe=None):
     exe = exe or planner_exe()
     statuses = Counter()
@@ -370,10 +365,8 @@ def evaluate_corpus(directories, *, pred_model="road", desired_speed=18.0,
             statuses[STATUSES[fp.status]] += 1
             cand_counts.append(len(fp.candidates))
             timings["pred"].append(fp.pred_us)
-            timings["path"].append(fp.path_us)
-            timings["gen"].append(fp.gen_us)
-            timings["eval"].append(fp.eval_us)
-            timings["total"].append(fp.pred_us + fp.path_us + fp.gen_us + fp.eval_us)
+            timings["plan"].append(fp.plan_us)
+            timings["total"].append(fp.pred_us + fp.plan_us)
             if fp.selected >= 0:
                 sel = fp.candidates[fp.selected]
                 chosen_profiles[PROFILES[sel.profile]] += 1
@@ -420,7 +413,7 @@ def evaluate_corpus(directories, *, pred_model="road", desired_speed=18.0,
     )
 
 
-def trajectory_overlay(directory, frames, *, pred_model="road", desired_speed=18.0, exe=None):
+def trajectory_overlay(directory, frames, *, pred_model="road", desired_speed=0.0, exe=None):
     """Build compact base64-packed per-frame trajectory plans for the unified viewer."""
     rec = Recording(directory)
     snaps = list(rec.snapshots(waypoints=20))
@@ -433,13 +426,13 @@ def trajectory_overlay(directory, frames, *, pred_model="road", desired_speed=18
                "desired_speed": desired_speed, "stats": {}}
 
     plans = run_batch(snaps, exe=exe, pred_model=pred_model,
-                      horizon_sec=3.5, dt_sec=0.10, desired_speed_mps=desired_speed,
-                      use_prev_plan=True, allow_occupied_bypass=True, stride=1)
+                      desired_speed_mps=desired_speed,
+                      use_prev_plan=True, stride=1)
     tot_us = []
     feas_n = fb_n = 0
     worst_fb_frame = -1
     for fp in plans:
-        tot_us.append(fp.pred_us + fp.path_us + fp.gen_us + fp.eval_us)
+        tot_us.append(fp.pred_us + fp.plan_us)
         if fp.status == 0:
             feas_n += 1
         elif fp.status == 1:
@@ -519,7 +512,7 @@ def main():
     parser.add_argument("runs", type=Path, nargs="+")
     parser.add_argument("--frame", type=int, help="inspect a single frame in detail (first run)")
     parser.add_argument("--stride", type=int, default=5)
-    parser.add_argument("--speed", type=float, default=18.0)
+    parser.add_argument("--speed", type=float, default=0.0, help="override the shipped speed (m/s)")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
@@ -545,7 +538,7 @@ def main():
               f"2s={res['gt_collision_pct']['2.0']}%  3s={res['gt_collision_pct']['3.0']}%")
         print(f"  Chosen profiles: {res['chosen_profiles']}")
         print(f"  Runtime med/p95 (us): total={t['total']['med']}/{t['total']['p95']} "
-              f"(pred={t['pred']['med']}, path={t['path']['med']}, gen={t['gen']['med']}, eval={t['eval']['med']})")
+              f"(pred={t['pred']['med']}, plan={t['plan']['med']})")
 
     if args.output:
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")

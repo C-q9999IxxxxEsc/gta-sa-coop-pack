@@ -108,19 +108,15 @@ with a complete GPS revision to the same pin at a shared directed link. Static C
 pooled across the recording. A model with zero upright parts contributes no obstacle; only missing
 COL data falls back to aggregate bounds.
 
-Every third 40 ms tick, `PredictWorld` uses the current observation and up to 20 past snapshots.
-`PlanDriving` generates spatial alternatives, pairs them with speed profiles and rolls them
-through the axle model for 3.5 s. It also replays the previous
-plan's remaining inputs from the measured state. The evaluator checks swept static footprints
-between samples and moving actors at matching times. Feasibility is separate from cost.
-`FollowPlan` tracks the selected trajectory at each tick and `SimulateAxles` advances the car.
-The game is not involved.
+The game and simulator run the same driving code. `MakePlannerConfig` builds the settings and
+`StepPlanner` makes each decision, including replan timing, prediction, planning, following and holding
+the brakes without a plan. The simulator supplies the world, `SimulateAxles` moves the car and
+the game is not involved.
 
-Full-tick captures use the planner's C++ defaults, which differ from the shipped INI (for example
-`wLane` is 1.1 instead of 0.04). Imported rides use the settings they were recorded with. Problems that
-depend on the shipped tuning may only appear in imported rides.
+Full-tick captures use the shipped settings. Imported rides use the settings and replan times they were
+recorded with. `--hurry`, `--speed` and JSON settings are explicit overrides.
 
-Arrival is first entry within 15 m of the actual pin, followed by braking. The audit includes
+Arrival is first entry within 18 m of the actual pin, followed by braking. The audit includes
 braking through rest and counts overlaps deeper than 5 cm. `collision_events` combines consecutive
 overlapping ticks, including rear contacts even if their classification changes. `clean_on_time`
 requires arrival within 35 s for the junction or 120 s for Downtown traffic and zero audited
@@ -224,7 +220,7 @@ The lattice treats driverless or abandoned vehicles moving below 0.25 m/s as fix
 
 The yellow stop marker is a possible endpoint before the first obstruction. A stop does not establish that braking can reach it. Lateral options avoid the current traffic footprints. The generator keeps up to three distinct paths on each side, favoring a return toward the lane with limited lateral movement. It can return an empty set if the sampled forward connections fail or the GPS clears. This view shows path generation only; speed, prediction, scoring and reverse recovery happen later. Paths can encroach on the opposing lane or leave the road; the recording does not identify safe pavement or sidewalks.
 
-Local JSON settings are `clearance_m` (default 0.35), `roadside_m` (default 5.4 per side beyond the outer guide; zero disables this extra search), and `local_preview_m` (default 48, capped at 60 m to match object coverage). With no `solids.json`, the replay uses the coarser object bounds. `--refresh` needs the managed instance referenced by the run summary.
+Local JSON settings are `clearance_m` (default 0.18), `roadside_m` (default 6.5 per side beyond the outer guide; zero disables this extra search), and `local_preview_m` (default 56, capped at 60 m to match object coverage). With no `solids.json`, the replay uses the coarser object bounds. `--refresh` needs the managed instance referenced by the run summary.
 
 `world_snapshot.h` owns the native snapshot values. `path_generation.h` declares the generators in `askride::planning`:
 

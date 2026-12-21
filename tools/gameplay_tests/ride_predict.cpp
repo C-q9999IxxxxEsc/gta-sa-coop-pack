@@ -1,6 +1,6 @@
 // Offline pipe harness for native 32-bit WorldPrediction evaluation and viewer export.
 // Keeps the caller-side sliding history window strictly outside PredictWorld.
-#include "world_prediction.h"
+#include "planner_runtime.h"
 
 #include <chrono>
 #include <cstdio>
@@ -119,10 +119,9 @@ void RunBatch(Reader in) {
     static_assert(sizeof(PredictedPose) == 9 * 4);
 
     // Caller-side sliding history window (kept strictly outside PredictWorld).
-    constexpr size_t kMaxHistory = 20;
     std::deque<WorldSnapshot> historyStorage;
     std::vector<const WorldSnapshot*> historyPtrs;
-    historyPtrs.reserve(kMaxHistory);
+    historyPtrs.reserve(askride::kPlannerHistory);
 
     for (uint32_t fi = 0; fi < frameCount; ++fi) {
         WorldSnapshot cur = in.ReadSnapshot();
@@ -157,7 +156,7 @@ void RunBatch(Reader in) {
             }
         }
         historyStorage.push_back(std::move(cur));
-        while (historyStorage.size() > kMaxHistory) historyStorage.pop_front();
+        while (historyStorage.size() > askride::kPlannerHistory) historyStorage.pop_front();
     }
     if (in.left != 0) throw std::runtime_error("trailing bytes in prediction packet");
     std::fflush(stdout);

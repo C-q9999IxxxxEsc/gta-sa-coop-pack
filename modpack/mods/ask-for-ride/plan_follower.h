@@ -9,15 +9,16 @@
 namespace askride::planning {
 
 struct FollowConfig {
-    float crossTrackGain = 0.55f;       // Stanley cross-track feedback gain (1/s)
-    float headingGain = 0.85f;          // heading alignment feedback gain
-    float steerRateRadS = 4.5f;         // smooth steering rate limit
-    float speedKp = 2.6f;               // longitudinal velocity feedback gain (1/s)
+    bool operator==(const FollowConfig&) const = default;
+    float crossTrackGain = 0.80f;       // Stanley cross-track feedback gain (1/s)
+    float headingGain = 1.05f;          // heading alignment feedback gain
+    float steerRateRadS = 7.5f;         // smooth steering rate limit
+    float speedKp = 3.8f;               // longitudinal velocity feedback gain (1/s)
     float disturbanceKi = 0.45f;        // bounded integral disturbance observer gain (1/s)
     float maxDisturbanceMps2 = 3.5f;    // cap integral observer to prevent windup
     float maxBrakeMps2 = 18.0f;
     float stopSpeedEpsMps = 0.25f;
-    float steerThrottleAtten = 0.35f;   // gentle gas reduction at heavy steering lock
+    float steerThrottleAtten = 0.10f;   // gentle gas reduction at heavy steering lock
     float expiredGraceSec = 0.35f;      // grace period past trajectory end before braking
 };
 

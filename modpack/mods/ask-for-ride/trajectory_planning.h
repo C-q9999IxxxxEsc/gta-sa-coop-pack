@@ -41,62 +41,64 @@ enum class PlanStatus : uint8_t {
     NoCandidates,
 };
 
+// Defaults are the shipped tuning; planner_config.cpp maps the INI onto them.
 struct TrajectoryConfig {
-    float horizonSec = 3.5f;
+    bool operator==(const TrajectoryConfig&) const = default;
+    float horizonSec = 2.5f;
     float dtSec = 0.10f;
-    float desiredSpeedMps = 18.0f; // Normal ~18 m/s; Hurry ~26 m/s
+    float desiredSpeedMps = 18.0f;
 
     // Achievable velocity profile & comfort envelopes
-    float comfortLatAccelMps2 = 6.5f;
+    float comfortLatAccelMps2 = 10.5f;
     float maxLatAccelMps2 = 11.0f;
-    float comfortBrakeMps2 = 6.0f;
+    float comfortBrakeMps2 = 9.5f;
     float cornerBrakeMps2 = 12.0f; // correction limit when above the bend's braking envelope
     float emergencyBrakeMps2 = 14.0f;
-    float maxAccelMps2 = 6.0f;
+    float maxAccelMps2 = 3.5f;
     float steerRateRadS = 4.2f;
-    float followStandstillGapM = 3.0f;
-    float followTimeHeadwaySec = 0.90f;
+    float followStandstillGapM = 1.5f;
+    float followTimeHeadwaySec = 0.35f;
 
     // Hard feasibility constraints (strictly separated from desirability)
     float hardStaticMarginM = 0.20f;
     float clearanceRecoveryM = 2.5f; // maximum total travel to clear an existing close static part
-    float hardVehicleMarginM = 0.30f;
-    float hardPedMarginM = 0.65f;
-    float hardUncSigmaScale = 0.45f; // bounded near-term uncertainty included in hard dynamic check
+    float hardVehicleMarginM = 0.15f;
+    float hardPedMarginM = 0.40f;
+    float hardUncSigmaScale = 0.20f; // bounded near-term uncertainty included in hard dynamic check
     float hardPedUncertaintyScale = 1.0f; // multiplier on hard uncertainty inflation for pedestrians
     float hardUncMaxLongM = 1.40f;
     float hardUncMaxLatM = 0.55f;
-    float maxTrackingErrorM = 2.00f; // peak error threshold; collisions use the actual rollout poses
+    float maxTrackingErrorM = 3.00f; // peak error threshold; collisions use the actual rollout poses
     bool hardTrackingCutoff = true;
-    bool checkTerminalStop = true;
-    bool hardPredictedCollisions = true;
+    bool checkTerminalStop = false;
+    bool hardPredictedCollisions = false;
     bool hardParkedVehicles = false;
     // Let a rollout that starts too close to a parked vehicle, or touching it,
     // leave: never closer than it has been, and past the margin by its end.
     // Nor does a parked vehicle get the margin for where traffic may drift.
     bool clearCloseParked = false;
     bool hardStaticObstacles = true;
-    bool reverseOnStaticStall = false; // allow UNSTICK
+    bool reverseOnStaticStall = true; // allow UNSTICK
 
     // Soft desirability buffers & normalized weights
     float softStaticBufferM = 0.85f;
-    float softDynamicBufferM = 1.00f;
-    float softUncSigmaScale = 1.50f;
+    float softDynamicBufferM = 0.55f;
+    float softUncSigmaScale = 0.50f;
     float softUncMaxLongM = 6.0f;
     float softUncMaxLatM = 2.0f;
     float riskTimeDecaySec = 2.0f;
     float huberLaneDeltaM = 1.5f;
 
-    float wProgress = 2.6f;
-    float wSpeed = 0.7f;
+    float wProgress = 6.5f;
+    float wSpeed = 2.5f;
     float wLane = 1.1f;
-    float wOpposingLane = 3.0f;
-    float wComfort = 0.55f;
+    float wOpposingLane = 0.8f;
+    float wComfort = 0.04f;
     float wTracking = 0.05f; // cost per squared metre of peak error up to the cutoff
     float wSkid = 3.f;       // cost for skidding throughout the rollout
-    float wStaticBuffer = 3.0f;
-    float wDynamicRisk = 4.5f;
-    float previousTailPenalty = 0.f;
+    float wStaticBuffer = 1.0f;
+    float wDynamicRisk = 2.5f;
+    float previousTailPenalty = 0.15f;
     float pedestrianRiskScale = 1.0f; // scales only the soft dynamic-risk cost for pedestrians
     float dynamicContactPenalty = 8.0f; // extra soft cost per tick for physical overlap (dNom < 0)
 };

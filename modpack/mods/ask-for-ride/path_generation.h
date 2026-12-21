@@ -4,19 +4,20 @@
 namespace askride::planning {
 
 struct GenerationConfig {
-    float previewSeconds = 3.5f;
-    float minPreviewM = 30.f;
+    bool operator==(const GenerationConfig&) const = default;
+    float previewSeconds = 2.5f;
+    float minPreviewM = 42.f;
     float maxPreviewM = 120.f;
     float spacingM = .5f;
     float steerRateRadS = 4.2f;
     std::array<float, 4> turnDegrees{12, 30, 55, 90};
     std::array<float, 2> shiftDegrees{12, 26};
     float avoidDegrees = 30;
-    float clearanceM = .35f;
-    float roadsideM = 5.4f; // maximum extra search beyond the outer lane guide
-    float roadsideCandidateOffsetM = 0.f; // optional path centers beyond the outer lane guides
-    float localPreviewM = 48.f;
-    bool allowOccupiedBypass = false; // keep t=0 traffic-occupied bypasses for spatiotemporal checks
+    float clearanceM = .18f;
+    float roadsideM = 6.5f; // maximum extra search beyond the outer lane guide
+    float roadsideCandidateOffsetM = 2.f; // optional path centers beyond the outer lane guides
+    float localPreviewM = 56.f;
+    bool allowOccupiedBypass = true; // keep t=0 traffic-occupied bypasses for spatiotemporal checks
 };
 
 struct PathPoint {

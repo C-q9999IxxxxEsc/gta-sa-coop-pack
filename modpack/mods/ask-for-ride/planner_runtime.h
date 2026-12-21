@@ -2,10 +2,11 @@
 
 #include "plan_follower.h"
 #include "driving_arbiter.h"
-#include "planner_settings.h"
+#include "planner_config.h"
 #include "../../../src/client/shared/api/RoadGeometry.h"
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace askride::sa {
@@ -13,6 +14,8 @@ struct CVehicle;
 }
 
 namespace askride {
+
+constexpr size_t kPlannerHistory = 5; // past snapshots given to prediction, one per replan
 
 struct PlannerRuntimeState {
     planning::DrivingSupervisor supervisor;
@@ -67,6 +70,13 @@ void BuildLiveRoadAhead(planning::WorldSnapshot& world, const std::vector<drive:
 
 [[nodiscard]] bool LiveVehicleInRange(const planning::WorldSnapshot& world,
                                       const std::vector<drive::RoadPoint>& route, planning::Vec3 position);
+
+// One control tick: replan when due, predict, plan, follow, or hold the brakes without a feasible plan.
+// Contains all driving decisions. The game and the simulator only supply the car and the world.
+[[nodiscard]] PlannerRuntimeOutput StepPlanner(
+    const planning::Vehicle& ego, const std::function<planning::WorldSnapshot()>& sampleWorld,
+    uint32_t routeVersion, bool hurry, const PlannerConfig& config, PlannerRuntimeState& state,
+    uint32_t nowMs, bool forceReplan, bool recording);
 
 // Samples verified GTA SA 1.0 US live entity pools and the current GPS route,
 // replans at a bounded interval, then follows the retained plan every game tick.

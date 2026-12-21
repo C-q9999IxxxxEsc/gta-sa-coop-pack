@@ -57,7 +57,7 @@ struct UncertaintyParams {
 
 struct PredictionConfig {
     PredictionModel model = PredictionModel::RoadGuided;
-    float horizonSec = 4.0f;            // prediction horizon in seconds (typically 3.0..5.0)
+    float horizonSec = 3.0f;            // prediction horizon in seconds (typically 3.0..5.0)
     float dtSec = 0.20f;                // uniform sample interval in seconds
     float maxRangeM = 100.0f;           // skip actors further horizontally from ego
     bool includeVehicles = true;

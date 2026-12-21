@@ -69,7 +69,7 @@ If the game rejects a command mid-trip, the trip ends.
 | `HardStaticObstacles` | `1` | Reject paths whose swept volume hits sampled static collision geometry. |
 | `HardTrackingCutoff` | `1` | Reject peak tracking error above 3 m. With `0`, charge 0.10 per excess metre instead. |
 | `PreviousTailPenalty` | `0.15` | Extra cost for continuing the previous trajectory. |
-| `LaneCenteringWeight` | `0.04` | Cost of lateral deviation from the preferred lane. The opposing-lane cost is separate. |
+| `LaneCenteringWeight` | `1.10` | Cost of lateral deviation from the preferred lane. The opposing-lane cost is separate. |
 | `DynamicRiskBufferMeters` | `0.55` | Extra clearance around predicted vehicles and pedestrians, in addition to prediction uncertainty. |
 | `DynamicRiskWeight` | `2.50` | Weight of the cost for entering that buffer (`dynRisk`). |
 | `ComfortWeight` | `0.04` | Weight of acceleration, jerk, lateral acceleration and rapid steering (`comf`). |

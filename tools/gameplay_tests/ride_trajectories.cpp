@@ -1,5 +1,5 @@
-// Offline native 32-bit harness for full PredictWorld -> GeneratePaths -> GenerateTrajectories -> EvaluateTrajectories.
-#include "trajectory_planning.h"
+// Offline native 32-bit harness for full PredictWorld -> PlanDriving, using the shipped configuration.
+#include "planner_runtime.h"
 
 #include <chrono>
 #include <cstdio>
@@ -137,40 +137,21 @@ template<class T> void Write(const T& v) {
 }
 
 void RunBatch(Reader in) {
-    if (in.Get<uint32_t>() != 2) throw std::runtime_error("unsupported trajectory packet version");
+    if (in.Get<uint32_t>() != 3) throw std::runtime_error("unsupported trajectory packet version");
     uint8_t predModelRaw = in.Get<uint8_t>();
-    float horizonSec = in.Get<float>();
-    float dtSec = in.Get<float>();
-    float desiredSpeedMps = in.Get<float>();
+    const float desiredSpeedMps = in.Get<float>(); // zero keeps the shipped speed
     bool usePrevPlan = in.Get<uint8_t>() != 0;
-    bool allowOccupiedBypass = in.Get<uint8_t>() != 0;
-    bool checkTerminalStop = in.Get<uint8_t>() != 0;
     uint32_t stride = std::max<uint32_t>(1, in.Get<uint32_t>());
     uint32_t frameCount = in.Get<uint32_t>();
 
-    PredictionConfig predCfg;
-    predCfg.model = static_cast<PredictionModel>(predModelRaw);
-    predCfg.horizonSec = std::max(4.0f, horizonSec + 0.5f);
-    predCfg.dtSec = 0.20f;
-    predCfg.maxRangeM = 85.0f;
-
-    GenerationConfig pathCfg;
-    pathCfg.allowOccupiedBypass = allowOccupiedBypass;
-    pathCfg.localPreviewM = 56.f;
-    pathCfg.minPreviewM = 42.f;
-
-    TrajectoryConfig trajCfg;
-    trajCfg.horizonSec = horizonSec;
-    trajCfg.dtSec = dtSec;
-    trajCfg.desiredSpeedMps = desiredSpeedMps;
-    trajCfg.checkTerminalStop = checkTerminalStop;
+    auto config = askride::MakePlannerConfig();
+    config.prediction.model = static_cast<PredictionModel>(predModelRaw);
+    if (desiredSpeedMps > 0.f) config.trajectory.desiredSpeedMps = desiredSpeedMps;
 
     static_assert(sizeof(TrajectorySample) == 12 * 4);
 
-    constexpr size_t kMaxHistory = 20;
     std::deque<WorldSnapshot> historyStorage;
     std::vector<const WorldSnapshot*> historyPtrs;
-    historyPtrs.reserve(kMaxHistory);
     std::optional<DrivingPlan> prevPlan;
 
     for (uint32_t fi = 0; fi < frameCount; ++fi) {
@@ -181,24 +162,11 @@ void RunBatch(Reader in) {
             for (const auto& h : historyStorage) historyPtrs.push_back(&h);
 
             auto t0 = std::chrono::steady_clock::now();
-            auto pred = PredictWorld(cur, historyPtrs, predCfg);
+            auto pred = PredictWorld(cur, historyPtrs, config.prediction);
             auto t1 = std::chrono::steady_clock::now();
-            auto paths = GenerateLocalPaths(cur, pathCfg);
-            if (paths.empty()) {
-                auto fan = GeneratePaths(cur, pathCfg);
-                for (auto& fp : fan) {
-                    if (fp.id.family == PathFamily::Straighten ||
-                        (fp.id.family == PathFamily::Turn && std::abs(fp.id.maneuver) <= 2)) {
-                        paths.push_back(std::move(fp));
-                    }
-                }
-            }
-            auto t2 = std::chrono::steady_clock::now();
             const DrivingPlan* prevPtr = (usePrevPlan && prevPlan) ? &(*prevPlan) : nullptr;
-            auto trajs = GenerateTrajectories(cur, pred, paths, trajCfg, physics, prevPtr);
-            auto t3 = std::chrono::steady_clock::now();
-            auto plan = EvaluateTrajectories(cur, pred, std::move(trajs), trajCfg);
-            auto t4 = std::chrono::steady_clock::now();
+            auto plan = PlanDriving(cur, pred, config.path, config.trajectory, physics, prevPtr);
+            auto t2 = std::chrono::steady_clock::now();
 
             auto us = [](auto a, auto b) {
                 return std::chrono::duration<float, std::micro>(b - a).count();
@@ -207,8 +175,6 @@ void RunBatch(Reader in) {
             Write(cur.frame);
             Write(us(t0, t1));
             Write(us(t1, t2));
-            Write(us(t2, t3));
-            Write(us(t3, t4));
             Write(static_cast<uint8_t>(plan.status));
             Write(static_cast<int32_t>(plan.selectedIndex));
             Write(static_cast<uint32_t>(plan.candidates.size()));
@@ -250,7 +216,7 @@ void RunBatch(Reader in) {
         cur.objects.shrink_to_fit();
         cur.road.waypoints.clear();
         historyStorage.push_back(std::move(cur));
-        while (historyStorage.size() > kMaxHistory) historyStorage.pop_front();
+        while (historyStorage.size() > askride::kPlannerHistory) historyStorage.pop_front();
     }
     if (in.left != 0) throw std::runtime_error("trailing bytes in trajectory packet");
     std::fflush(stdout);

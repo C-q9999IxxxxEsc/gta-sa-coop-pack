@@ -9,7 +9,7 @@ struct PlannerSettings {
     bool hardStaticObstacles = true;
     bool hardTrackingCutoff = true;
     float previousTailPenalty = 0.15f;
-    float laneCenteringWeight = 0.04f;
+    float laneCenteringWeight = 1.1f;
     float dynamicRiskBufferM = 0.55f;
     float dynamicRiskWeight = 2.5f;
     float comfortWeight = 0.04f;

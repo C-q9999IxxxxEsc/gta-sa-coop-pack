@@ -1,9 +1,8 @@
 // Offline native 32-bit closed-loop driving simulator on recorded GTA SA runs.
 // Runs PredictWorld -> DrivingSupervisor -> FollowPlan -> V2 SimulateAxles at 25 Hz against
 // global deduplicated static solids and either raw or yielding log-replay traffic.
-#include "plan_follower.h"
-#include "driving_arbiter.h"
 #include "path_geometry.h"
+#include "planner_runtime.h"
 #include "trajectory_planning.h"
 
 #include <algorithm>
@@ -524,6 +523,10 @@ struct VehicleTrack {
     }
 };
 
+// How other drivers follow the simulated car. Independent of our own tuning.
+constexpr float kTrafficGapM = .3f, kTrafficBrakeMps2 = 6.f, kTrafficHeadwaySec = .9f,
+                kTrafficStandstillM = 3.f, kTrafficAccelMps2 = 6.f;
+
 struct ReactiveState {
     float trackTimeSec{};
     float speedScale = 1.f;
@@ -545,6 +548,7 @@ struct StepOutput {
     std::vector<Vec3> planPts; // x, y, heading
     std::vector<DisplayActor> vehicles, pedestrians;
     uint32_t segment{}, violations{};
+    float laneOffsetM{}; // from the nearest forward lane centre, + right
 };
 
 void RunSimulation(Reader in) {
@@ -553,11 +557,9 @@ void RunSimulation(Reader in) {
     const bool incident = version == 3;
     uint8_t predModelRaw = in.Get<uint8_t>();
     uint8_t trafficMode = in.Get<uint8_t>(); // 0 = raw, 1 = yielding
-    float horizonSec = in.Get<float>();
-    float planDtSec = in.Get<float>();
-    float desiredSpeedMps = in.Get<float>();
+    const bool hurry = in.Get<uint8_t>() != 0;
+    const uint32_t replanMs = in.Get<uint32_t>(); // zero keeps the shipped interval
     float simDtSec = std::clamp(in.Get<float>(), 0.01f, 0.10f);
-    uint32_t replanEvery = std::max<uint32_t>(1, in.Get<uint32_t>());
     float maxSimSec = in.Get<float>();
     float arrivalRadiusM = in.Get<float>();
     float gripScale = in.Get<float>();
@@ -633,27 +635,13 @@ void RunSimulation(Reader in) {
         for (double& g : plantPhys.vehicle.partialGasMps2) g *= thrustScale;
     }
 
-    PredictionConfig predCfg;
-    predCfg.model = static_cast<PredictionModel>(predModelRaw);
-    predCfg.horizonSec = std::max(4.0f, horizonSec + 0.5f);
-    predCfg.dtSec = 0.20f;
-    predCfg.maxRangeM = 85.0f;
+    auto config = askride::MakePlannerConfig({}, hurry);
+    if (replanMs) config.replanIntervalMs = replanMs;
+    config.prediction.model = static_cast<PredictionModel>(predModelRaw);
+    ApplyConfigOverrides(configOverrides, config.path, config.prediction, config.trajectory, config.follow);
+    const auto liveInterval = config.replanIntervalMs;
 
-    GenerationConfig pathCfg;
-    pathCfg.allowOccupiedBypass = true;
-    pathCfg.localPreviewM = 56.f;
-    pathCfg.minPreviewM = 42.f;
-
-    TrajectoryConfig trajCfg;
-    trajCfg.horizonSec = horizonSec;
-    trajCfg.dtSec = planDtSec;
-    trajCfg.desiredSpeedMps = desiredSpeedMps;
-    trajCfg.checkTerminalStop = true;
-    trajCfg.reverseOnStaticStall = true;
-    FollowConfig followCfg;
-    ApplyConfigOverrides(configOverrides, pathCfg, predCfg, trajCfg, followCfg);
-
-    // Initialize V2 ego AxleState from frame 0
+    // Initialize the ego AxleState from frame 0
     AxleState st;
     st.x = egoTemplate.motion.pose.position.x;
     st.y = egoTemplate.motion.pose.position.y;
@@ -671,15 +659,9 @@ void RunSimulation(Reader in) {
 
     SolidPart egoPart = BoundsToPart(egoTemplate.profile.bounds.value_or(DefaultEgoBounds()));
 
-    FollowState followState{};
-    std::optional<DrivingPlan> activePlan;
-    constexpr size_t kMaxHistory = 20;
-    std::deque<WorldSnapshot> historyStorage;
-    std::vector<const WorldSnapshot*> historyPtrs;
-    historyPtrs.reserve(kMaxHistory);
-
+    askride::PlannerRuntimeState planner;
+    float lastSteer = egoTemplate.steerRad;
     size_t routeCursor = 0;
-    DrivingSupervisor supervisor;
     float lastGas = 0.f;
     bool arrived = false;
     float arrivalSec = -1.f;
@@ -746,7 +728,7 @@ void RunSimulation(Reader in) {
                         // GTA spawned this car relative to the original driver. If
                         // its spawn is occupied in this run, queue it at track t0.
                         if (step && box.bottom <= egoBox.top && box.top >= egoBox.bottom &&
-                            egoBox.Gap(box) < trajCfg.hardVehicleMarginM) {
+                            egoBox.Gap(box) < kTrafficGapM) {
                             rs.trackTimeSec = track.times.front();
                             rs.queued = true;
                             rs.speedScale = 0.f;
@@ -769,7 +751,7 @@ void RunSimulation(Reader in) {
                                                 cPos, v.motion.pose.headingRad, v.motion.pose.position.z);
                     if (rs.queued &&
                         carBox.bottom <= egoBox.top && carBox.top >= egoBox.bottom &&
-                        egoBox.Gap(carBox) < trajCfg.hardVehicleMarginM) continue;
+                        egoBox.Gap(carBox) < kTrafficGapM) continue;
                     rs.queued = false;
                     Vec2 rel{egoBox.center.x - carBox.center.x, egoBox.center.y - carBox.center.y};
                     float fwdD = Dot(rel, cFwd);
@@ -782,16 +764,16 @@ void RunSimulation(Reader in) {
                     float alignment = Dot(egoBox.forward,cFwd);
                     if (v.hasDriver && cSpd > 0.f && dz < 3.f && fwdD > 0.f &&
                         alignment > std::abs(Dot(egoBox.forward,cRight)) &&
-                        latD < carBox.half.x + egoBox.Radius(cRight) + trajCfg.hardVehicleMarginM) {
+                        latD < carBox.half.x + egoBox.Radius(cRight) + kTrafficGapM) {
                         // v*T + v²/(2b) <= usable gap + lead stopping distance.
                         float gap = fwdD - carBox.half.y - egoBox.Radius(cFwd);
-                        float b = trajCfg.comfortBrakeMps2, bt = b * trajCfg.followTimeHeadwaySec;
+                        float b = kTrafficBrakeMps2, bt = b * kTrafficHeadwaySec;
                         float lead = std::max(0.f, static_cast<float>(st.speedMps) * alignment);
-                        float usable = std::max(0.f, gap - trajCfg.followStandstillGapM);
+                        float usable = std::max(0.f, gap - kTrafficStandstillM);
                         float cap = std::sqrt(bt*bt + 2*b*usable + lead*lead) - bt;
                         wantScale = std::clamp(cap / cSpd, 0.f, 1.f);
                     }
-                    float maxUp = trajCfg.maxAccelMps2 * simDtSec / std::max(cSpd, .1f);
+                    float maxUp = kTrafficAccelMps2 * simDtSec / std::max(cSpd, .1f);
                     rs.speedScale = std::min(wantScale, rs.speedScale + maxUp);
 
                     v.motion.velocityMps.x *= rs.speedScale;
@@ -824,7 +806,7 @@ void RunSimulation(Reader in) {
         w.ego.motion.velocityMps = {static_cast<float>(st.rightMps * cH - st.speedMps * sH),
                                     static_cast<float>(st.rightMps * sH + st.speedMps * cH), 0.f};
         w.ego.motion.angularVelocityRadS = {0.f, 0.f, static_cast<float>(st.yawRateRadS)};
-        w.ego.steerRad = followState.initialized ? followState.prevSteerRad : egoTemplate.steerRad;
+        w.ego.steerRad = lastSteer;
         w.road = std::move(rp.road);
         w.vehicles = std::move(curTraffic);
         w.pedestrians = std::move(curPeds);
@@ -897,42 +879,31 @@ void RunSimulation(Reader in) {
         }
 
         // Plan & Follow
-        // Live timers can overshoot the configured interval by a game tick.
-        // Match captured decisions to the nearest plant step, including early
-        // replans on route changes. Ordinary benchmark runs keep fixed cadence.
-        bool replan = step % static_cast<int>(replanEvery) == 0;
+        // Replay captured decisions at the nearest plant step, including early replans.
+        // Everything else uses the driver's own interval.
+        config.replanIntervalMs = liveInterval;
         if (incident && tSec <= recTimes.back() + .5f * simDtSec) {
-            replan = false;
+            bool due = false;
             while (nextRecordedPlan < recTimes.size() && recTimes[nextRecordedPlan] <= tSec + .5f * simDtSec) {
                 ++nextRecordedPlan;
-                replan = true;
+                due = true;
             }
+            config.replanIntervalMs = due ? 0 : UINT32_MAX;
         }
         float planUs = 0.f, followUs = 0.f;
-        FollowOutput fol{};
+        askride::PlannerRuntimeOutput fol{};
         if (arrived) {
-            fol.control = {0.f, 0.f, 1.f, true, smoothGrade};
+            askride::ResetLivePlanner(planner);
+            fol.control = {0.f, 0.f, 1.f, std::abs(st.speedMps) < .25, smoothGrade};
         } else {
             auto t0 = std::chrono::steady_clock::now();
-            if (replan || !activePlan || supervisor.NeedsReplan(w.ego,gameMs,trajCfg,nominalPhys)) {
-                replan = true;
-                supervisor.Observe(w);
-                historyPtrs.clear();
-                for (const auto& h : historyStorage) historyPtrs.push_back(&h);
-                const DrivingPlan* prevPtr = activePlan ? &*activePlan : nullptr;
-                auto pred = PredictWorld(w, historyPtrs, predCfg);
-                activePlan = supervisor.Plan(w, pred, pathCfg, trajCfg, nominalPhys, prevPtr);
-                auto t1 = std::chrono::steady_clock::now();
-                planUs = std::chrono::duration<float, std::micro>(t1 - t0).count();
-            }
-
-            auto tf0 = std::chrono::steady_clock::now();
-            fol = FollowPlan(w.ego, activePlan->Output(), gameMs, smoothGrade, followState, nominalPhys, followCfg);
-            lastGas = float(fol.control.gas);
-            auto tf1 = std::chrono::steady_clock::now();
-            followUs = std::chrono::duration<float, std::micro>(tf1 - tf0).count();
-            followState = fol.nextState;
+            fol = askride::StepPlanner(w.ego, [&] { return w; }, 1, hurry, config, planner, gameMs, false, false);
+            float us = std::chrono::duration<float, std::micro>(std::chrono::steady_clock::now() - t0).count();
+            (fol.replanned ? planUs : followUs) = us;
         }
+        lastGas = float(fol.control.gas);
+        lastSteer = float(fol.control.steerRad);
+        const auto* plan = !arrived && planner.hasPlan ? &planner.plan : nullptr;
 
         // Record step output
         StepOutput so;
@@ -947,15 +918,19 @@ void RunSimulation(Reader in) {
         so.brake = fol.control.brake;
         so.handbrake = fol.control.handbrake ? 1 : 0;
         so.segment = static_cast<uint32_t>(routeCursor);
+        if (const auto lanes = geometry::Corridor(w.road, w.ego.motion.pose.position, 10.f); !lanes.empty()) {
+            const Vec2 centre = geometry::Guide{lanes, geometry::HomeLane(lanes), 0.f}.At(0.f);
+            so.laneOffsetM = -Dot(centre, RightOf(lanes.front().axis));
+        }
         auto display = [](int model, int handle, const Motion& m) -> DisplayActor {
             return {model, handle, m.pose.position, m.pose.headingRad, XY(m.velocityMps)};
         };
         for (const auto& v : w.vehicles) so.vehicles.push_back(display(v.profile.modelId,v.handle,v.motion));
         for (const auto& p : w.pedestrians) so.pedestrians.push_back(display(p.model.modelId,p.handle,p.motion));
-        so.planStatus = !arrived && activePlan ? static_cast<uint8_t>(activePlan->status) : 2;
-        if (!arrived && activePlan && activePlan->Selected()) {
-            so.violations = activePlan->Selected()->feasibility.violations;
-            const auto& sel = activePlan->Selected()->trajectory;
+        so.planStatus = plan ? static_cast<uint8_t>(plan->status) : 2;
+        if (plan && plan->Selected()) {
+            so.violations = plan->Selected()->feasibility.violations;
+            const auto& sel = plan->Selected()->trajectory;
             so.selectedProfile = static_cast<uint8_t>(sel.profile);
             so.selectedFamily = static_cast<uint8_t>(sel.pathId.family);
             for (const auto& s : sel.samples)
@@ -963,21 +938,12 @@ void RunSimulation(Reader in) {
         }
         so.collisionFlags = colFlags;
         so.trackingErrM = std::abs(fol.lateralErrorM);
-        so.disturbanceEstMps2 = followState.disturbanceEstMps2;
+        so.disturbanceEstMps2 = planner.follow.disturbanceEstMps2;
         so.minStaticGapM = minStaticGap;
         so.minDynGapM = minDynGap;
         so.planUs = planUs;
         so.followUs = followUs;
         outputs.push_back(std::move(so));
-
-        // Save lightweight world snapshot in history for PredictWorld
-        w.objects.clear();
-        w.objects.shrink_to_fit();
-        w.road.waypoints.clear();
-        if (!incident || replan) {
-            historyStorage.push_back(std::move(w));
-            while (historyStorage.size() > (incident ? 5 : kMaxHistory)) historyStorage.pop_front();
-        }
 
         // The last reported pose and distance must be for the same tick.
         if (step == maxSteps || (arrived && std::abs(st.speedMps) < 0.2)) break;
@@ -1022,6 +988,7 @@ void RunSimulation(Reader in) {
     for (const auto& so : outputs) {
         Write(so.segment);
         Write(so.violations);
+        Write(so.laneOffsetM);
         static_assert(sizeof(DisplayActor) == 32);
         for (const auto* actors : {&so.vehicles, &so.pedestrians}) {
             Write(static_cast<uint32_t>(actors->size()));

@@ -1124,11 +1124,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
 DrivingPlan PlanDriving(const WorldSnapshot& world, const WorldPrediction& prediction,
                         const GenerationConfig& pathConfig, const TrajectoryConfig& trajConfig,
                         const AxlePhysics& physics, const DrivingPlan* previousPlan) {
-    GenerationConfig pCfg = pathConfig;
-    pCfg.allowOccupiedBypass = true;
-    pCfg.localPreviewM = std::max(pCfg.localPreviewM, 56.f);
-    pCfg.minPreviewM = std::max(pCfg.minPreviewM, 42.f);
-    auto paths = GenerateLocalPaths(world, pCfg);
+    auto paths = GenerateLocalPaths(world, pathConfig);
     auto trajs = GenerateTrajectories(world, prediction, paths, trajConfig, physics, previousPlan);
     return EvaluateTrajectories(world, prediction, std::move(trajs), trajConfig);
 }

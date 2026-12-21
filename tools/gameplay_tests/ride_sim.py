@@ -23,7 +23,7 @@ SIM_MODES = {
     "perturbed": ("reactive", 0.8, 0.8, "S3 · Yielding · −20% grip & thrust"),
 }
 DEADLINES = {"ask-for-ride/downtown-junction": 35, "ask-for-ride/downtown-traffic": 120}
-ARRIVAL_RADIUS_M = 15.0
+ARRIVAL_RADIUS_M = 18.0  # ArrivalRadius
 
 FAMILIES = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")
 PROFILES = ("cruise", "moderate", "slow", "follow", "comfort_stop", "emergency_stop", "prev_tail", "reverse_escape")
@@ -126,6 +126,7 @@ class SimStep:
     plan_pts: tuple[tuple[float, float, float], ...]
     segment: int = 0
     violations: int = 0
+    lane_offset_m: float = 0.0
     vehicles: tuple = ()
     pedestrians: tuple = ()
 
@@ -151,6 +152,8 @@ def sim_exe():
         "ride_sim",
         [
             native.HERE / "ride_sim.cpp",
+            mod / "planner_config.cpp",
+            mod / "planner_runtime.cpp",
             mod / "plan_follower.cpp",
             mod / "trajectory_planning.cpp",
             mod / "actor_tracker.cpp",
@@ -206,8 +209,7 @@ def collect_static_objects(snapshots):
 
 
 def encode_sim_packet(recording, snapshots, route, *, pred_model="road", traffic_mode="reactive",
-                      horizon_sec=3.5, plan_dt_sec=0.10, desired_speed_mps=18.0,
-                      sim_dt_sec=0.04, replan_every=3, max_sim_sec=None, arrival_radius_m=ARRIVAL_RADIUS_M,
+                      hurry=False, sim_dt_sec=0.04, replan_ms=0, max_sim_sec=None, arrival_radius_m=ARRIVAL_RADIUS_M,
                       grip_scale=1.0, thrust_scale=1.0, brake_scale=1.0, config_overrides=None):
     buf = bytearray()
 
@@ -261,19 +263,17 @@ def encode_sim_packet(recording, snapshots, route, *, pred_model="road", traffic
             opt(h.direction_xy, "2f")
             put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
 
-    if not (.01 <= sim_dt_sec <= .10 and .02 <= plan_dt_sec <= .5 and
-            0 < horizon_sec <= 30 and replan_every >= 1 and desired_speed_mps > 0 and arrival_radius_m > 0):
-        raise ValueError("invalid simulation step, horizon, replan interval, speed or radius")
+    if not (.01 <= sim_dt_sec <= .10 and replan_ms >= 0 and arrival_radius_m > 0):
+        raise ValueError("invalid simulation step, replan interval or radius")
     rec_dur = max(1.0, (snapshots[-1].elapsed_ms - snapshots[0].elapsed_ms) * 1e-3)
     if max_sim_sec is None:
         max_sim_sec = DEADLINES.get(recording.scenario, max(rec_dur, 20.0)) + 25.0
     if not 0 < max_sim_sec <= 3600:
         raise ValueError("expected a positive simulation timeout of at most one hour")
 
-    put("IBB4fI5f", 3 if getattr(recording, "incident", None) else 2,
+    put("IBB?I6f", 3 if getattr(recording, "incident", None) else 2,
         PRED_MODELS[pred_model][0], TRAFFIC_MODES[traffic_mode][0],
-        horizon_sec, plan_dt_sec, desired_speed_mps, sim_dt_sec, int(replan_every),
-        max_sim_sec, arrival_radius_m, grip_scale, thrust_scale, brake_scale)
+        hurry, int(replan_ms), sim_dt_sec, max_sim_sec, arrival_radius_m, grip_scale, thrust_scale, brake_scale)
     overrides = flatten_config_overrides(config_overrides or {})
     put("I", len(overrides))
     for name, value in overrides:
@@ -393,6 +393,8 @@ def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_di
         "rms_jerk_mps3": round(math.sqrt(statistics.mean(j * j for j in jerks)), 2) if jerks else 0.0,
         "rms_tracking_err_m": round(math.sqrt(statistics.mean(e * e for e in trk_errs)), 3) if trk_errs else 0.0,
         "p95_tracking_err_m": round(pct(trk_errs, 0.95), 3),
+        "p95_lane_offset_m": round(pct([abs(st.lane_offset_m) for st in active], .95), 2),
+        "out_of_lane_sec": round(sum(abs(st.lane_offset_m) > 2.7 for st in active) * sim_dt_sec, 2),
         "max_disturbance_mps2": round(max(abs(st.disturbance_mps2) for st in active), 3),
         "reverse_steps": rev_steps,
         "fallback_pct": round(100.0 * fb_steps / max(1, len(active)), 1),
@@ -404,8 +406,7 @@ def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_di
 
 
 def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_model="road",
-                   traffic_mode=None, horizon_sec=3.5, plan_dt_sec=0.10,
-                   desired_speed_mps=18.0, sim_dt_sec=0.04, replan_every=3, max_sim_sec=None,
+                   traffic_mode=None, hurry=False, sim_dt_sec=0.04, replan_ms=0, max_sim_sec=None,
                    arrival_radius_m=ARRIVAL_RADIUS_M, grip_scale=None, thrust_scale=None, brake_scale=1.0,
                    config_overrides=None, exe=None):
     traffic, grip, thrust, _ = SIM_MODES[mode_name]
@@ -419,7 +420,7 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
     incident = getattr(recording, "incident", None)
     if incident:
         recorded_config = incident["config"]
-        replan_every = max(1, round(incident["replan_ms"] / (sim_dt_sec * 1000)))
+        replan_ms = incident["replan_ms"]
         arrival_radius_m = incident["arrival_m"]
         if max_sim_sec is None:
             max_sim_sec = (snapshots[-1].elapsed_ms - snapshots[0].elapsed_ms) / 1000
@@ -429,9 +430,7 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
     packet = encode_sim_packet(
         recording, snapshots, route,
         pred_model=pred_model, traffic_mode=traffic_mode or traffic,
-        horizon_sec=horizon_sec, plan_dt_sec=plan_dt_sec,
-        desired_speed_mps=desired_speed_mps, sim_dt_sec=sim_dt_sec,
-        replan_every=replan_every, max_sim_sec=max_sim_sec,
+        hurry=hurry, sim_dt_sec=sim_dt_sec, replan_ms=replan_ms, max_sim_sec=max_sim_sec,
         arrival_radius_m=arrival_radius_m, grip_scale=grip if grip_scale is None else grip_scale,
         thrust_scale=thrust if thrust_scale is None else thrust_scale, brake_scale=brake_scale,
         config_overrides=resolved_overrides,
@@ -468,9 +467,9 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
     deferred, = struct.unpack_from("<I", mv, pos)
     pos += 4
     for i, step in enumerate(steps):
-        segment, mask = struct.unpack_from("<II", mv, pos)
-        pos += 8
-        steps[i] = replace(step, segment=segment, violations=mask,
+        segment, mask, lane_offset = struct.unpack_from("<IIf", mv, pos)
+        pos += 12
+        steps[i] = replace(step, segment=segment, violations=mask, lane_offset_m=lane_offset,
                            vehicles=read_list("<ii6f"), pedestrians=read_list("<ii6f"))
     solids = read_list("<7fi")
     if pos != len(raw):
@@ -588,6 +587,7 @@ def main():
     parser.add_argument("runs", nargs="+", type=Path, help="recording directories to simulate")
     parser.add_argument("--modes", nargs="+", default=list(SIM_MODES), choices=list(SIM_MODES))
     parser.add_argument("--speed", type=float, help="override trajectory desired speed (m/s)")
+    parser.add_argument("--hurry", action="store_true", help="use HurrySpeedMps for captures without recorded settings")
     parser.add_argument("--start-frame", type=int, default=0, help="start an incident replay at this recorded replan")
     parser.add_argument("--prediction-model", choices=list(PRED_MODELS), default="road")
     parser.add_argument("--config-json", type=Path, help="JSON overrides for path, prediction, trajectory and follow configs")
@@ -621,7 +621,7 @@ def main():
         print("-" * len(header))
         for m in args.modes:
             res = run_simulation(rec, snaps, mode_name=m, pred_model=args.prediction_model,
-                                 config_overrides=config_overrides, exe=exe)
+                                 hurry=args.hurry, config_overrides=config_overrides, exe=exe)
             if res is None:
                 print(f"{m:<11} (skipped: no GPS route)")
                 continue

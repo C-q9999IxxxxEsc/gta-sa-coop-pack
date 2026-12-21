@@ -44,7 +44,7 @@ class IncidentTests(unittest.TestCase):
             rows = [json.loads(line) for line in (rec.directory / "decisions.jsonl").read_text().splitlines()]
             self.assertEqual([t["game_ms"] for row in rows for t in row["ticks"]], list(range(1000, 10200, 100)))
             trigger = rows[25]
-            self.assertEqual(trigger["config"]["trajectory"]["clearanceRecoveryM"], 4)
+            self.assertEqual(trigger["config"]["trajectory"]["wSpeed"], 4)
             self.assertEqual(trigger["reason"], "no feasible trajectory: brake (fallback withheld)")
             self.assertEqual({t["guard"] for row in rows for t in row["ticks"]}, {"none"})
             self.assertEqual(len(trigger["ticks"]), 2)
@@ -55,7 +55,7 @@ class IncidentTests(unittest.TestCase):
             self.assertNotIn("conflict_prediction_error_m", rows[-1]["candidates"][0])
             result = ride_sim.run_simulation(rec)
             # Imported rides simulate with the settings they were recorded with.
-            self.assertEqual(result.kpis["config_overrides"]["trajectory"]["clearanceRecoveryM"], 4)
+            self.assertEqual(result.kpis["config_overrides"]["trajectory"]["wSpeed"], 4)
             self.assertEqual(result.kpis["duration_sec"], 9)
             self.assertEqual(result.kpis["unrecorded_sec"], 0)
             out, summary = ride_incidents.import_log(paused, root)

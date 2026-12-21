@@ -24,8 +24,7 @@ PlannerConfig MakePlannerConfig(const PlannerSettings& s, bool hurry) {
     t.maxLatAccelMps2 = std::max(t.maxLatAccelMps2, s.maxLateralAccelMps2);
     t.hardVehicleMarginM = s.hardVehicleMarginM;
     t.hardPedMarginM = s.hardPedMarginM;
-    t.clearanceRecoveryM = s.clearanceRecoveryM;
-    t.reverseOnStaticStall = s.hardStaticObstacles && s.clearanceRecoveryM > 0.f;
+    t.reverseOnStaticStall = s.hardStaticObstacles;
     t.hardPredictedCollisions = s.hardPredictedCollisions;
     t.hardStaticObstacles = s.hardStaticObstacles;
     t.hardTrackingCutoff = s.hardTrackingCutoff;

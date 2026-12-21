@@ -86,7 +86,6 @@ If the game rejects a command mid-trip, the trip ends.
 | `RoadsideCandidateOffsetMeters` | `2.0` | Position of the extra shoulder and oncoming-side candidates. |
 | `HardVehicleMarginMeters` | `0.15` | Hard margin to vehicles, when predicted collisions are hard. |
 | `HardPedMarginMeters` | `0.40` | Hard margin to pedestrians, when predicted collisions are hard. |
-| `ClearanceRecoveryMeters` | `2.5` | Travel allowed to regain the full static margin (maximum 6). `0` disables this and automatic reverse. |
 | `FollowCrossTrackGain` | `0.80` | Steering response to lateral error. |
 | `FollowHeadingGain` | `1.05` | Steering response to heading error. |
 | `FollowSpeedKp` | `3.8` | Pedal response to speed error. |

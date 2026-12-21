@@ -36,6 +36,7 @@ std::vector<Box2D> collision::ExtractStaticBoxes(const WorldSnapshot& w, float m
     lo.z += ego.center.z - ego.half.z;
     hi.z += ego.center.z + ego.half.z + .01f;
     std::vector<Box2D> boxes;
+    const auto car = MakeFootprint(ego, {}, w.ego.motion.pose.headingRad, 0.f);
     auto addPart = [&](const Pose& pose, const SolidPart& part) {
         auto [p,right,fwd,half,bot,top] = geometry::Upright(pose,part,origin);
         Vec3 h = part.half;
@@ -44,7 +45,9 @@ std::vector<Box2D> collision::ExtractStaticBoxes(const WorldSnapshot& w, float m
         float r = reach + half.x + half.y;
         if (top < lo.z || bot > hi.z || p.x < lo.x-r || p.x > hi.x+r ||
             p.y < lo.y-r || p.y > hi.y+r) return;
-        boxes.push_back({p, right, fwd, half, bot, top});
+        const Box2D box{p, right, fwd, half, bot, top};
+        if (box.bottom <= car.top && box.top >= car.bottom + .30f && car.Gap(box) < kFalseOverlapM) return;
+        boxes.push_back(box);
     };
 
     for (const auto& o : w.objects) {
@@ -702,10 +705,8 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
     return out;
 }
 
-DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const WorldPrediction& prediction,
-                                          std::vector<CandidateTrajectory> candidates,
-                                          const TrajectoryConfig& config, const std::vector<Box2D>& staticBoxes,
-                                          const std::vector<FeasibilityReport>& checks) {
+DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPrediction& prediction,
+                                 std::vector<CandidateTrajectory> candidates, const TrajectoryConfig& config) {
     DrivingPlan plan;
     plan.frame = world.frame;
     plan.gameMs = world.gameMs;
@@ -802,12 +803,22 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
                              isPed ? config.hardPedMarginM : config.hardVehicleMarginM, isPed});
     }
 
+    const auto staticBoxes = ExtractStaticBoxes(world, maxSearch, candidates, egoPart,
+                                                std::max(config.softStaticBufferM, config.hardStaticMarginM));
+    // Clearance each box is owed. Shared by all candidates because they start at the same pose.
+    std::vector<float> startAllowed;
+    startAllowed.reserve(staticBoxes.size());
+    const auto startBox = MakeFootprint(egoPart, {}, world.ego.motion.pose.headingRad, 0.f);
+    for (const auto& b : staticBoxes) {
+        const bool level = b.bottom <= startBox.top && b.top >= startBox.bottom + .30f;
+        startAllowed.push_back(level ? AllowedGap(startBox.Gap(b), config.hardStaticMarginM) : config.hardStaticMarginM);
+    }
+
     std::vector<int> ranks;
     ranks.reserve(candidates.size());
     plan.candidates.reserve(candidates.size());
     for (auto& cand : candidates) {
         FeasibilityReport feas;
-        if (!checks.empty()) feas = checks[plan.candidates.size()];
         DesirabilityScore score;
 
         const auto& samples = cand.samples;
@@ -839,9 +850,8 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
         float staticBufPenalty = 0.f;
         float dynRiskSum = 0.f;
         const float vDes = std::max(1.f, config.desiredSpeedMps);
-        // The gap each parked vehicle has to keep while the car backs off it.
-        // Unset for actors that start outside the margin or already got clear.
-        std::vector<std::optional<float>> closeGaps(dynActors.size());
+        auto staticAllowed = startAllowed;
+        std::vector<float> actorAllowed(dynActors.size(), 1e6f);
         // Each actor is charged once, for its worst moment, whatever the rollout length.
         struct Hit { float cost{}, probability{}, startGap{}; };
         std::vector<Hit> hits(dynActors.size());
@@ -860,7 +870,9 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
             float fromZ = prior.position.z - origin.z;
             float travel = Length(posRel - from);
             bool sweptHit = false;
-            for (const auto& sb : staticBoxes) {
+            for (size_t boxIndex = 0; boxIndex < staticBoxes.size(); ++boxIndex) {
+                const auto& sb = staticBoxes[boxIndex];
+                auto& allowed = staticAllowed[boxIndex];
                 if (sb.bottom > egoBox.top + std::max(0.f, fromZ - zRel) ||
                     sb.top < egoBox.bottom + 0.30f + std::min(0.f, fromZ - zRel)) continue;
                 Vec2 d = sb.center - egoBox.center;
@@ -868,15 +880,18 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
                           std::max(config.softStaticBufferM, config.hardStaticMarginM) + 0.5f + travel;
                 if (std::abs(d.x) > r || std::abs(d.y) > r) continue;
                 float gap = egoBox.Gap(sb);
-                if (sb.bottom <= egoBox.top && sb.top >= egoBox.bottom + .30f)
+                if (sb.bottom <= egoBox.top && sb.top >= egoBox.bottom + .30f) {
                     stepStaticGap = std::min(stepStaticGap, gap);
-                if (k && !sweptHit && stepStaticGap >= config.hardStaticMarginM)
-                    sweptHit = SweptConflict(egoPart, sb, config.hardStaticMarginM,
-                                             from, prior.headingRad, fromZ, posRel, sk.headingRad, zRel);
+                    sweptHit |= k && gap < allowed;
+                }
+                if (k && !sweptHit)
+                    sweptHit = SweptConflict(egoPart, sb, allowed, from, prior.headingRad, fromZ,
+                                             posRel, sk.headingRad, zRel);
+                if (gap >= config.hardStaticMarginM) allowed = config.hardStaticMarginM;
             }
             if (k >= 1) {
                 feas.minStaticClearanceM = std::min(feas.minStaticClearanceM, stepStaticGap);
-                if (sweptHit || stepStaticGap < config.hardStaticMarginM) {
+                if (sweptHit) {
                     if (config.hardStaticObstacles) feas.violations |= kInfeasibleStatic;
                     if (feas.firstStaticCollisionS < 0.f) feas.firstStaticCollisionS = sk.tSec;
                 }
@@ -907,11 +922,11 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
 
                     Box2D nomBox = MakeFootprint(da.part, actRel, p.headingRad, p.position.z - origin.z);
                     float dNom = egoBox.Gap(nomBox);
-                    auto& closeGap = closeGaps[actorIndex];
-                    const bool leaveParked = config.clearCloseParked && (mode.flags & kPredParked);
-                    constexpr float kCornerSwingM = .01f;
-                    if (k == 0 && leaveParked && dNom < da.hardMargin + 2.f*kCornerSwingM)
-                        closeGap = dNom;
+                    auto& allowed = actorAllowed[actorIndex];
+                    if (k == 0) allowed = std::min(allowed, AllowedGap(dNom, da.hardMargin));
+                    allowed = std::min(allowed, da.hardMargin);
+                    const bool startedClose = allowed < da.hardMargin;
+                    const bool parked = mode.flags & kPredParked;
 
                     float hardUncertaintyScale = config.hardUncSigmaScale *
                         (da.isPed ? config.hardPedUncertaintyScale : 1.f);
@@ -930,19 +945,14 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
                         // A negative pedestrian margin is an explicit opt-in to
                         // tolerate nominal box overlap. Do not let the usual
                         // positive uncertainty margin silently cancel it.
-                        bool uncertaintyViolation = !leaveParked && da.hardMargin >= 0.f &&
+                        bool uncertaintyViolation = !startedClose && !(parked && config.hardParkedVehicles) && da.hardMargin >= 0.f &&
                             eitherMoving && dUnc < da.hardMargin * 0.5f;
-                        bool tooClose = dNom < da.hardMargin || uncertaintyViolation;
-                        if (closeGap) {
-                            tooClose = dNom < *closeGap - kCornerSwingM ||
-                                       (k + 1 == samples.size() && dNom < da.hardMargin);
-                            if (dNom >= da.hardMargin + 2.f*kCornerSwingM) closeGap.reset();
-                            else closeGap = std::max(*closeGap, dNom);
-                        }
+                        bool tooClose = dNom < allowed || uncertaintyViolation;
+                        if (dNom >= da.hardMargin) allowed = da.hardMargin;
                         if (tooClose) {
                             // Keep conflict telemetry and the dynamic risk cost in both modes.
                             if (config.hardPredictedCollisions ||
-                                (config.hardParkedVehicles && (mode.flags & kPredParked)))
+                                (config.hardParkedVehicles && parked))
                                 feas.violations |= kInfeasibleDynamic;
                             if (feas.firstDynamicCollisionS < 0.f || sk.tSec < feas.firstDynamicCollisionS) {
                                 feas.firstDynamicCollisionS = sk.tSec;
@@ -1139,14 +1149,6 @@ DrivingPlan collision::EvaluateWithBoxes(const WorldSnapshot& world, const World
         plan.selectedIndex = bestFallback;
     }
     return plan;
-}
-
-DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPrediction& prediction,
-                                 std::vector<CandidateTrajectory> candidates, const TrajectoryConfig& config) {
-    const auto part = BoundsToPart(world.ego.profile.bounds.value_or(DefaultEgoBounds()));
-    auto boxes = ExtractStaticBoxes(world, std::max(55.f, config.desiredSpeedMps * config.horizonSec + 20.f),
-                                    candidates, part, std::max(config.softStaticBufferM, config.hardStaticMarginM));
-    return EvaluateWithBoxes(world, prediction, std::move(candidates), config, boxes);
 }
 
 DrivingPlan PlanDriving(const WorldSnapshot& world, const WorldPrediction& prediction,

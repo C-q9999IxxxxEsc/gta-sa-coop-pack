@@ -266,7 +266,6 @@ void ApplyConfigOverrides(const std::vector<ConfigOverride>& values,
     add("trajectory.followStandstillGapM", trajectory.followStandstillGapM);
     add("trajectory.followTimeHeadwaySec", trajectory.followTimeHeadwaySec);
     add("trajectory.hardStaticMarginM", trajectory.hardStaticMarginM);
-    add("trajectory.clearanceRecoveryM", trajectory.clearanceRecoveryM);
     add("trajectory.hardVehicleMarginM", trajectory.hardVehicleMarginM);
     add("trajectory.hardPedMarginM", trajectory.hardPedMarginM);
     add("trajectory.hardUncSigmaScale", trajectory.hardUncSigmaScale);

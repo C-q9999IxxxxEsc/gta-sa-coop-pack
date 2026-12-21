@@ -69,17 +69,16 @@ CandidateTrajectory ReverseEscape(const Vehicle& ego, const AxlePhysics& physics
 
 DrivingPlan PlanUnstick(const WorldSnapshot& world, const WorldPrediction& prediction, TrajectoryConfig cfg,
                         const AxlePhysics& physics, const NearField& field,
-                        UnstickState& state, ClearanceRecovery& clearance) {
+                        UnstickState& state) {
     cfg.hardPredictedCollisions = true;
-    cfg.clearCloseParked = true;
+    cfg.hardParkedVehicles = true;
     cfg.hardPedMarginM = std::max(0.f, cfg.hardPedMarginM);
     cfg.hardVehicleMarginM = std::clamp(cfg.hardVehicleMarginM,.10f,.15f);
     cfg.desiredSpeedMps = 3.2f;
     // Score the nose's new corridor below; no GPS projection is needed.
     cfg.wProgress = cfg.wLane = cfg.wOpposingLane = 0.f;
     auto evaluate = [&](std::vector<CandidateTrajectory> arcs) {
-        auto plan = EvaluateManeuvers(world, prediction, std::move(arcs), cfg, clearance,
-                                      !state.committedTurn);
+        auto plan = EvaluateTrajectories(world, prediction, std::move(arcs), cfg);
         plan.gear = Gear::Reverse;
         plan.speedCapMps = state.wiggleStartMs ? 2.5f : 3.2f;
         plan.status = PlanStatus::NoCandidates;
@@ -115,15 +114,20 @@ DrivingPlan PlanUnstick(const WorldSnapshot& world, const WorldPrediction& predi
     };
 
     if (!state.wiggleStartMs) {
-        std::vector<CandidateTrajectory> arcs;
-        arcs.reserve(7);
         const float remaining = state.targetReverseDistM - state.reversedDistM;
-        for (int turn : {0, 1, -1, 2, -2, 3, -3})
-            arcs.push_back(ReverseEscape(world.ego,physics,turn,remaining,cfg.steerRateRadS));
-        auto plan = evaluate(std::move(arcs));
-        if (plan.Selected()) {
-            state.committedTurn = plan.Selected()->trajectory.pathId.maneuver;
-            return plan;
+        // Without room for the full retreat, back up to whatever is behind and stop short of it.
+        const float room = field.Sense(world.ego,0.f).clearBehindM - .35f;
+        for (float distance : {remaining, room}) {
+            if (distance == room && (room < .1f || room >= remaining)) break;
+            std::vector<CandidateTrajectory> arcs;
+            arcs.reserve(7);
+            for (int turn : {0, 1, -1, 2, -2, 3, -3})
+                arcs.push_back(ReverseEscape(world.ego,physics,turn,distance,cfg.steerRateRadS));
+            auto plan = evaluate(std::move(arcs));
+            if (plan.Selected()) {
+                state.committedTurn = plan.Selected()->trajectory.pathId.maneuver;
+                return plan;
+            }
         }
         state.wiggleStartMs = world.gameMs;
     }

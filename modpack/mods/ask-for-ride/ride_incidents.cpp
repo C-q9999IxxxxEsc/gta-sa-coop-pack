@@ -101,7 +101,7 @@ struct Writer {
             s.followCrossTrackGain, s.followHeadingGain, s.followSpeedKp, t.hardPredictedCollisions,
             t.hardStaticObstacles,
             t.hardTrackingCutoff, t.maxTrackingErrorM, t.previousTailPenalty, t.wLane,
-            t.softDynamicBufferM, t.wDynamicRisk, t.wComfort, t.wSpeed, t.clearanceRecoveryM);
+            t.softDynamicBufferM, t.wDynamicRisk, t.wComfort, t.wSpeed, 0.f /* retired clearance budget */);
         static_assert(sizeof(PredictedPose) == 36 && sizeof(TrajectorySample) == 48);
         Count(out.recordedPrediction.actors);
         for (const auto& actor : out.recordedPrediction.actors) {

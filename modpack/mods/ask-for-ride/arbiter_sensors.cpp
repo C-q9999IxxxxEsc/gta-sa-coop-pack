@@ -78,8 +78,13 @@ ArbiterSensors NearField::Sense(const Vehicle& ego, float dt) const {
         const auto& b = boxes_[i];
         if (b.bottom > car.top || b.top < car.bottom + .30f) continue;
         s.initialFixedGapM = std::min(s.initialFixedGapM, car.Gap(b));
+        // Touching something with the side leaves both directions free. Only an overlap at the
+        // nose or tail blocks, and only that way.
         float lo = -10.f, hi = 24.f;
-        if (!Corridor(car,b,lo,hi)) continue;
+        auto body = car;
+        if (car.Gap(b) <= 0.f) body.half.x = std::max(.1f, car.half.x + car.SideDepth(b) - .05f);
+        if (!Corridor(body,b,lo,hi)) continue;
+        if (lo < 0.f && hi > 0.f) (Dot(b.center-car.center,car.forward) > 0.f ? lo : hi) = 0.f;
         if (hi >= 0.f) s.clearAheadM = std::min(s.clearAheadM, std::max(0.f,lo));
         if (lo <= 0.f) s.clearBehindM = std::min(s.clearBehindM, std::max(0.f,-hi));
         if (i >= firstVehicle_ && hi >= 0.f && lo < 6.f && Dot(car.forward,b.forward) < .5f)
@@ -89,7 +94,9 @@ ArbiterSensors NearField::Sense(const Vehicle& ego, float dt) const {
     // in the rear latch without making it a forward deadlock.
     for (const auto& b : rearTraffic_) {
         float lo = -s.clearBehindM, hi = 0.f;
-        if (Corridor(car,b,lo,hi)) s.clearBehindM = -hi;
+        auto body = car;
+        if (car.Gap(b) <= 0.f) body.half.x = std::max(.1f, car.half.x + car.SideDepth(b) - .05f);
+        if (Corridor(body,b,lo,hi) && Dot(b.center-car.center,car.forward) < 0.f) s.clearBehindM = -hi;
     }
     return s;
 }
@@ -129,9 +136,8 @@ ThreadDiagnostics NearField::ProbeForward(const Vehicle& ego, const AxlePhysics&
             for (const size_t i : probeBoxes_) {
                 const auto& b = boxes_[i];
                 if (b.bottom > car.top || b.top < car.bottom + .30f) continue;
-                const float required = i < firstVehicle_ ? margin : .12f;
-                const float gap = car.Gap(b);
-                if (gap < required && ((gap <= 0.f && i < firstVehicle_) || d >= 2.5f || gap + .00025f < initial.Gap(b))) {
+                const float allowed = AllowedGap(initial.Gap(b), i < firstVehicle_ ? margin : .12f);
+                if (car.Gap(b) < allowed) {
                     blocked = true;
                     break;
                 }

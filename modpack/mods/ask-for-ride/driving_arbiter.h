@@ -9,6 +9,7 @@ class DrivingArbiter {
     std::optional<Vec2> lastPos_, exitPos_, blockedPos_;
     float exitHeading_{}, missedDistM_{}, reverseMissedM_{}, blockedRearM_{};
     bool enteredWithOpening_{};
+    bool reverseFutile_{}; // the last retreat pushed without moving
     UnstickState unstick_;
 public:
     DrivingMode Mode() const { return mode_; }
@@ -23,7 +24,6 @@ class DrivingSupervisor {
     DrivingArbiter arbiter_;
     ActorTracker actors_;
     NearField field_;
-    ClearanceRecovery clearance_;
     std::optional<uint32_t> lastTickMs_;
     std::optional<Vec2> lastFailedProbe_;
     FlowDiagnostics flow_;

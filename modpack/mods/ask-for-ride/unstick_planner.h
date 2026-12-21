@@ -14,6 +14,6 @@ struct UnstickState {
 };
 
 DrivingPlan PlanUnstick(const WorldSnapshot&, const WorldPrediction&, TrajectoryConfig,
-                        const AxlePhysics&, const NearField&, UnstickState&, ClearanceRecovery&);
+                        const AxlePhysics&, const NearField&, UnstickState&);
 
 } // namespace askride::planning

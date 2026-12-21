@@ -46,7 +46,6 @@ int main() {
     w.vehicles[0].profile.brakeBias = .5f;
     w.vehicles[0].motion.pose.position.y = 25;
     PlannerRuntimeOutput out;
-    out.recordedTrajectory.clearanceRecoveryM = 4.f;
     PredictedActor actor;
     actor.handle = 22;
     actor.modelId = 445;

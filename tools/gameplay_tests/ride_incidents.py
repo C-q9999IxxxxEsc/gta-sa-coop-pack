@@ -249,7 +249,7 @@ class Reader:
             if version >= 6:
                 config["trajectory"]["wSpeed"] = self.take("f")[0]
             if version >= 8:
-                config["trajectory"]["clearanceRecoveryM"] = self.take("f")[0]
+                self.take("f")  # retired clearance budget
             predictions = [self.prediction() for _ in range(self.count())]
             status, selected, count = self.take("BiI")
             candidates = [self.candidate(version) for _ in range(count)]

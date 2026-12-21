@@ -17,7 +17,7 @@ DrivingMode DrivingArbiter::Update(ArbiterSensors& s, const FlowDiagnostics& flo
         else if (s.commandedThrottle < -.25f) reverseMissedM_ += deficit;
         if (reverseMissedM_ > .8f && !u.wiggleStartMs) u.wiggleStartMs = nowMs;
         const bool wiggleDone = u.wiggleStartMs && nowMs - *u.wiggleStartMs >= 1000;
-        const bool blocked = s.clearBehindM < .8f && s.egoSpeedMps < .2f;
+        const bool blocked = s.clearBehindM < .45f && s.egoSpeedMps < .2f;
         // A curved witness alone can require steering faster than the wheels
         // can unwind. Wait for room to launch before committing to that turn.
         const bool early = opening && s.clearAheadM > 2.5f &&
@@ -29,6 +29,7 @@ DrivingMode DrivingArbiter::Update(ArbiterSensors& s, const FlowDiagnostics& flo
             if (blocked || (wiggleDone && u.reversedDistM < .6f)) {
                 blockedPos_ = s.egoPos;
                 blockedRearM_ = s.clearBehindM;
+                reverseFutile_ = reverseMissedM_ > .8f;
             }
             exitPos_ = s.egoPos;
             exitHeading_ = s.headingRad;
@@ -81,7 +82,7 @@ void DrivingSupervisor::Sense(const Vehicle& ego, uint32_t now, const Trajectory
                               const AxlePhysics& physics) {
     const float dt = lastTickMs_ ? std::min(.25f, float(now-*lastTickMs_)*.001f) : 0.f;
     sensors_ = field_.Sense(ego,dt);
-    sensors_.allowUnstick &= cfg.reverseOnStaticStall && cfg.hardStaticObstacles && cfg.clearanceRecoveryM > 0.f;
+    sensors_.allowUnstick &= cfg.reverseOnStaticStall && cfg.hardStaticObstacles;
     thread_ = {};
     if (sensors_.allowUnstick && (sensors_.egoSpeedMps < .8f || Mode() == DrivingMode::Unstick))
         thread_ = field_.ProbeForward(ego, physics, cfg.hardStaticMarginM);
@@ -127,7 +128,7 @@ DrivingPlan DrivingSupervisor::Plan(const WorldSnapshot& world, const WorldPredi
     const bool tight = sensors_.clearAheadM < 2.5f || sensors_.obliqueNpcLock;
     if (before != DrivingMode::Unstick && sensors_.allowUnstick && sensors_.egoSpeedMps < .8f &&
         (tight || before == DrivingMode::Thread) && thread_.hasArcOver2_5m) {
-        crawl = PlanThread(world,prediction,paths,cfg,physics,clearance_);
+        crawl = PlanThread(world,prediction,paths,cfg,physics);
         bool open = false, waiting = false, fixed = false;
         for (const auto& c : crawl->candidates) {
             const float travel = c.trajectory.samples.empty() ? 0.f : c.trajectory.samples.back().distanceM;
@@ -148,22 +149,21 @@ DrivingPlan DrivingSupervisor::Plan(const WorldSnapshot& world, const WorldPredi
     switch (arbiter_.Update(sensors_,flow_,thread_,world.gameMs)) {
     case DrivingMode::Flow:
         lastFailedProbe_.reset();
-        clearance_ = {};
         return flowPlan;
     case DrivingMode::Thread: {
-        auto plan = crawl ? std::move(*crawl) : PlanThread(world,prediction,paths,cfg,physics,clearance_);
+        auto plan = crawl ? std::move(*crawl) : PlanThread(world,prediction,paths,cfg,physics);
         // The latch watches the space straight behind. Someone beside the car
         // can veto every arc too, so also re-arm once one of them is safe.
-        if (arbiter_.blockedPos_ && sensors_.allowUnstick && sensors_.egoSpeedMps < .2f && !plan.Output().valid) {
+        if (arbiter_.blockedPos_ && !arbiter_.reverseFutile_ && sensors_.allowUnstick && sensors_.egoSpeedMps < .2f &&
+            (!plan.Output().valid || plan.Selected()->trajectory.samples.back().distanceM < .1f)) {
             UnstickState trial;
-            auto clearance = clearance_;
-            const auto retreat = PlanUnstick(world,prediction,cfg,physics,field_,trial,clearance);
+            const auto retreat = PlanUnstick(world,prediction,cfg,physics,field_,trial);
             if (retreat.Selected() && !trial.wiggleStartMs) arbiter_.blockedPos_.reset();
         }
         return plan;
     }
     case DrivingMode::Unstick:
-        return PlanUnstick(world,prediction,cfg,physics,field_,arbiter_.unstick_,clearance_);
+        return PlanUnstick(world,prediction,cfg,physics,field_,arbiter_.unstick_);
     }
     return {};
 }

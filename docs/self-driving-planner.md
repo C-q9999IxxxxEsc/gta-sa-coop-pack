@@ -39,20 +39,19 @@ queues at junctions. Leaving the snapshot discards its track.
   of commanded creep goes unfulfilled. Only throttle above 25% contributes to that distance;
   moving above 1.5 m/s clears it. There is no elapsed stall or cooldown requirement.
 
-THREAD and UNSTICK may drive away from a parked vehicle that is already inside the margin or
-touching the car: the gap may not shrink by more than a centimetre and must exceed the margin by
-the end. Parked vehicles get no drift allowance in these modes. When the car is standing and fixed
+Collision boxes are cruder than the real shapes, so a stopped car often starts inside a margin or touching
+something. In every mode it may then leave or slide along the obstacle, but the gap may not shrink by more
+than a centimetre. Once clear, the normal margin applies again. A static box the car appears to be more than
+half a metre inside is ignored, because it cannot match the real shape. Parked vehicles get no drift allowance
+in THREAD and UNSTICK. When the car is standing and fixed
 obstacles reject every THREAD departure, that counts as a deadlock; waiting for moving traffic
 does not. `ask-for-ride/reverse-out` forces a live retreat.
 
-THREAD can immediately try a slow forward departure if a static part is already inside the normal
-margin. Each such part must have positive clearance
-and retain or increase that clearance throughout the manoeuvre, allowing for floating-point roundoff.
-The driver checks swept motion and requires every part to regain the normal margin within the configured
-distance. Replanning retains the distance already travelled. Other obstacles keep their normal margins.
-Forward recovery targets 3 m/s and rejects speeds above 4 m/s.
+With no room for a full crawl, THREAD drives each fan path up to 0.35 m from the obstacle and stops. UNSTICK
+does the same backwards when it cannot complete its full retreat. Alternating the two turns the car round in
+several points.
 
-Automatic reverse requires `HardStaticObstacles=1`, a positive clearance budget and a complete
+Automatic reverse requires `HardStaticObstacles=1` and a complete
 static-object query. UNSTICK checks seven reverse steering angles through braking and scores
 backing distance and open space in front of the resulting pose. The follower projects both
 the vehicle and trajectory onto the rear axle, brakes before changing direction and compensates
@@ -64,7 +63,7 @@ If all seven arcs fail, the planner tries a one-second full-lock wiggle, reversi
 halfway through. Both directions must pass the same checks to be selectable. An unsafe pulse
 leaves the brake applied. UNSTICK always hands back to THREAD. A boxed-in pose must gain
 space, move, register new wasted drive effort or have a reverse arc become safe before another
-attempt. Replanning preserves the reverse distance, initial clearance budget and wiggle start. Reverse enforces predicted
+attempt. Replanning preserves the reverse distance and wiggle start. Reverse enforces predicted
 traffic clearance even with `HardPredictedCollisions=0`.
 In offline simulation, set `trajectory.reverseOnStaticStall` to `false` to compare against forward-only recovery.
 

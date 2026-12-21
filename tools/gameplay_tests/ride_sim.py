@@ -52,7 +52,7 @@ _FLOAT_CONFIG_KEYS = {
     "trajectory": {
         "horizonSec", "dtSec", "desiredSpeedMps", "comfortLatAccelMps2", "maxLatAccelMps2",
         "comfortBrakeMps2", "cornerBrakeMps2", "emergencyBrakeMps2", "maxAccelMps2", "steerRateRadS",
-        "followStandstillGapM", "followTimeHeadwaySec", "hardStaticMarginM", "clearanceRecoveryM",
+        "followStandstillGapM", "followTimeHeadwaySec", "hardStaticMarginM",
         "hardVehicleMarginM", "hardPedMarginM", "hardUncSigmaScale", "hardPedUncertaintyScale",
         "hardUncMaxLongM", "hardUncMaxLatM", "maxTrackingErrorM", "softStaticBufferM",
         "softDynamicBufferM", "softUncSigmaScale", "softUncMaxLongM", "softUncMaxLatM",
@@ -75,8 +75,12 @@ _BOOL_CONFIG_KEYS = {
 }
 
 
+RETIRED_CONFIG_KEYS = {"clearanceRecoveryM"}  # still present in older imported rides
+
+
 def merge_config_overrides(base, extra=None):
-    result = {section: dict(values) for section, values in base.items()}
+    result = {section: {key: value for key, value in values.items() if key not in RETIRED_CONFIG_KEYS}
+              for section, values in base.items()}
     if extra is not None and not isinstance(extra, dict):
         raise ValueError("driving config overrides must be a JSON object")
     for section, values in (extra or {}).items():

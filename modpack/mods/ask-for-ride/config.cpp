@@ -188,8 +188,6 @@ Config ParseConfigText(const std::string& text) {
                 cfg.planner.hardVehicleMarginM = ParseFloat(val, cfg.planner.hardVehicleMarginM, 0.1f, 3.0f);
             } else if (key == "HARDPEDMARGINMETERS") {
                 cfg.planner.hardPedMarginM = ParseFloat(val, cfg.planner.hardPedMarginM, 0.1f, 3.0f);
-            } else if (key == "CLEARANCERECOVERYMETERS") {
-                cfg.planner.clearanceRecoveryM = ParseFloat(val, cfg.planner.clearanceRecoveryM, 0.f, 6.f);
             } else if (key == "FOLLOWCROSSTRACKGAIN") {
                 cfg.planner.followCrossTrackGain = ParseFloat(val, cfg.planner.followCrossTrackGain, 0.0f, 2.0f);
             } else if (key == "FOLLOWHEADINGGAIN") {

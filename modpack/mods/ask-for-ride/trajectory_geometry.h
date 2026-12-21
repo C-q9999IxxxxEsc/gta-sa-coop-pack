@@ -45,6 +45,11 @@ struct Box2D {
         }
         return gap;
     }
+
+    // Signed gap across our width. Negative while the other box reaches past our side.
+    float SideDepth(const Box2D& other) const {
+        return std::abs(Dot(other.center - center, right)) - half.x - other.Radius(right);
+    }
 };
 
 inline Box2D MakeFootprint(const SolidPart& part, Vec2 posRel, float headingRad, float zRel,
@@ -77,12 +82,15 @@ inline bool SweptConflict(const SolidPart& part, const Box2D& obstacle, float ma
            SweptConflict(part, obstacle, margin, mid, h, z, b, hb, zb, depth + 1);
 }
 
+// Collision boxes are cruder than the game's shapes, so a stopped car can start inside a margin
+// or slightly inside a box. It may leave or slide along, but not get closer.
+constexpr float kCornerSwingM = .01f;
+inline float AllowedGap(float startGap, float margin) { return std::min(margin, startGap - kCornerSwingM); }
+// Far deeper than contact allows: the box does not match the real shape.
+constexpr float kFalseOverlapM = -.5f;
+
 std::vector<Box2D> ExtractStaticBoxes(const WorldSnapshot&, float, const std::vector<CandidateTrajectory>&,
                                       const SolidPart&, float);
-
-DrivingPlan EvaluateWithBoxes(const WorldSnapshot&, const WorldPrediction&, std::vector<CandidateTrajectory>,
-                               const TrajectoryConfig&, const std::vector<Box2D>&,
-                               const std::vector<FeasibilityReport>& checks = {});
 
 inline int AxleSubsteps(float dt) {
     return std::max(1, static_cast<int>(std::ceil(dt / .05f)));

@@ -61,7 +61,6 @@ struct TrajectoryConfig {
 
     // Hard feasibility constraints (strictly separated from desirability)
     float hardStaticMarginM = 0.20f;
-    float clearanceRecoveryM = 2.5f; // maximum total travel to clear an existing close static part
     float hardVehicleMarginM = 0.15f;
     float hardPedMarginM = 0.40f;
     float hardUncSigmaScale = 0.20f; // bounded near-term uncertainty included in hard dynamic check
@@ -73,10 +72,6 @@ struct TrajectoryConfig {
     bool checkTerminalStop = false;
     bool hardPredictedCollisions = false;
     bool hardParkedVehicles = false;
-    // Let a rollout that starts too close to a parked vehicle, or touching it,
-    // leave: never closer than it has been, and past the margin by its end.
-    // Nor does a parked vehicle get the margin for where traffic may drift.
-    bool clearCloseParked = false;
     bool hardStaticObstacles = true;
     bool reverseOnStaticStall = true; // allow UNSTICK
 

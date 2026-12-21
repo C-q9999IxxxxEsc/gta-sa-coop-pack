@@ -26,7 +26,6 @@ struct PlannerSettings {
     float roadsideCandidateOffsetM = 2.0f;
     float hardVehicleMarginM = 0.15f;
     float hardPedMarginM = 0.40f;
-    float clearanceRecoveryM = 2.5f;
     float followCrossTrackGain = 0.80f;
     float followHeadingGain = 1.05f;
     float followSpeedKp = 3.8f;

@@ -85,6 +85,23 @@ the GPS preview available at each rollout's start. Neither mode simulates collis
    GTA wall sensors, compute new GPS routes or reproduce the full GTA physics response. Use the recorded
   decision view to establish what actually happened.
 
+### Incident tests
+
+`modpack/tests/test_ride_encounters.py` replays recorded incidents with the shipped settings and the target
+speed of the recording. Contacts, wide exits, getting stuck and turning round are driven in the simulator from
+several starts, and all of them must pass. Incidents that the simulator does not repeat reliably are checked
+one replan at a time against where the other car really went. Point `RIDE_CLIPS` at the folder with the
+clips; tests without a clip are skipped:
+
+```powershell
+$env:RIDE_CLIPS = "C:\path\to\clips"
+python -m unittest modpack.tests.test_ride_encounters
+```
+
+Known failures are listed in `BROKEN` and reported as expected failures. When a planner change fixes one, the
+run reports an unexpected success: remove it from `BROKEN` in the same change. To see why a clip fails, remove it
+temporarily; the message names the start, the time and the car. The measurements are in `ride_checks.py`.
+
 ## Inspecting a trajectory
 
 `python -m tools.gameplay_tests.ride_trajectories <case> --frame 30` replays the

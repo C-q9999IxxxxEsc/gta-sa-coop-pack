@@ -25,5 +25,9 @@ to reproduce the reduced player steering in version 10 rides.
 | `bridge1` | World capture | 36–40 | #4868 overhead |
 | `bridge2` | World capture | 2.3–4.7 | #6658 overhead |
 
+`test_ride_encounters.py` drives recorded incidents in the simulator. Most of its clips are too large
+to commit. It runs `wrong` from this folder and skips the others unless `RIDE_CLIPS` names a folder
+with clips cut by `ride_clip cut`.
+
 The bridge captures include unfiltered traffic and have no command timeline.
 The ride clips retain commands between replans and omit recorded candidate paths.

@@ -65,14 +65,31 @@ def verify_response(result, rows, hit, lines, patrol):
          and r["slots"] == [-1, -1, -1, -1, 912] and r["walk_m"] >= 1.5),
     ))
     finish = rows.index(patrol)
-    starts = [i for i, row in enumerate(rows[:finish]) if row["event"] == "walk start" and row["step"] == "patrol"]
+    release = max(i for i, r in enumerate(rows[:finish]) if r["event"] == "retire" and r["retire_mode"] == 2)
+    starts = [i for i in range(release + 1, finish) if rows[i]["event"] == "walk start" and rows[i]["step"] == "patrol"]
     if not starts or patrol["game_ms"] - rows[starts[-1]]["game_ms"] < 800:
         raise ValueError("missing sustained patrol movement")
+    origin = rows[starts[-1]]
     for row in rows[starts[-1]:finish + 1]:
         if (row["slots"] != [-1, -1, -1, -1, 912] or not row["foot"] or row["busy"]
                 or row["move"] != 4 or not row["eligible"] or row["status"] != 7):
             raise ValueError("interrupted patrol movement")
-    return rows[starts[-1]]
+
+    def officer_xy(row):
+        officer = row.get("officer")
+        if not isinstance(officer, dict) or officer.get("handle") != cop:
+            raise ValueError("patrol endpoint does not belong to the assigned officer")
+        pos = officer.get("pos")
+        if (not isinstance(pos, (list, tuple)) or len(pos) < 2
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pos[:2])):
+            raise ValueError("invalid or non-finite patrol officer position")
+        return pos[:2]
+
+    moved = math.dist(officer_xy(origin), officer_xy(patrol))
+    # Coordinates on Grove Street are rounded to centimetres in the JSON stream.
+    if moved + 0.03 < 1.5 or not math.isclose(moved, patrol["walk_m"], abs_tol=.03):
+        raise ValueError("patrol distance disagrees with officer positions")
+    return origin
 
 
 def verify_pair(artifacts, report, results, rows):
@@ -223,11 +240,7 @@ def compare_pair(report, results, rows, logs):
         raise ValueError("owner failed to resume patrol")
     report["step"] = "patrol"
     patrol = exactly_once(owner, "patrol confirmed")
-    origin = verify_response(results["owner"], owner, receipt, lines, patrol)
-    moved = math.dist(origin["officer"]["pos"][:2], patrol["officer"]["pos"][:2])
-    # Coordinates on Grove Street are rounded to centimetres in the JSON stream.
-    if not math.isclose(moved, patrol["walk_m"], abs_tol=.03):
-        raise ValueError("owner patrol distance disagrees with positions")
+    verify_response(results["owner"], owner, receipt, lines, patrol)
     report["step"] = "convergence"
     start = exactly_once(observer, "mirror walk start")
     end = exactly_once(observer, "mirror converged")

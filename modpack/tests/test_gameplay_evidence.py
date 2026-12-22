@@ -30,9 +30,10 @@ class GameplayEvidenceTests(unittest.TestCase):
             dict(event="retire", retire_mode=2),
             dict(event="enter", step="patrol"),
             dict(event="walk start", step="patrol", slots=[-1, -1, -1, -1, 912], walk_m=0, game_ms=1000,
-                 move=4, eligible=1, busy=0, foot=1, status=7),
+                 move=4, eligible=1, busy=0, foot=1, status=7, officer={"handle": 3, "pos": [0.0, 0.0, 13.5]}),
             dict(event="all conditions satisfied", step="patrol", slots=[-1, -1, -1, -1, 912], walk_m=1.6,
-                 game_ms=2000, move=4, eligible=1, busy=0, foot=1, status=7),
+                 game_ms=2000, move=4, eligible=1, busy=0, foot=1, status=7,
+                 officer={"handle": 3, "pos": [1.6, 0.0, 13.5]}),
             dict(event="removed", step="reset"),
         ]
         self.prefix = "seq=10 victim=0:0000/1 suspect=0:0000/2 cop=0:0000/"
@@ -178,8 +179,39 @@ class GameplayEvidenceTests(unittest.TestCase):
         self.rows.insert(-2, self.rows[-3] | dict(event="transition", slots=[-1, -1, 911, -1, 912]))
         with self.assertRaisesRegex(ValueError, "interrupted"):
             self.verify()
-        self.rows.insert(-2, self.rows[-4] | dict(game_ms=1100))
+        self.rows.insert(-2, self.rows[-4] | dict(game_ms=1100, officer={"handle": 3, "pos": [0.0, 0.0, 13.5]}))
         self.assertEqual(self.verify()["verdict"], "PASS")
+        # Restarted walk from a new origin must satisfy the full distance from that origin.
+        self.rows[-3] = self.rows[-3] | dict(officer={"handle": 3, "pos": [1.0, 0.0, 13.5]})
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            self.verify()
+        self.rows[-2] = self.rows[-2] | dict(officer={"handle": 3, "pos": [2.6, 0.0, 13.5]})
+        self.assertEqual(self.verify()["verdict"], "PASS")
+
+    def test_patrol_rejects_stationary_substituted_and_non_finite_positions(self):
+        # Stationary coordinates with positive reported walk_m.
+        self.rows[-2] = self.rows[-2] | dict(officer={"handle": 3, "pos": [0.0, 0.0, 13.5]}, walk_m=1.68677)
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            self.verify()
+        # Substituted officer handle on either endpoint.
+        self.rows[-2] = self.rows[-2] | dict(officer={"handle": 3, "pos": [1.6, 0.0, 13.5]}, walk_m=1.6)
+        self.rows[-3] = self.rows[-3] | dict(officer={"handle": 99, "pos": [0.0, 0.0, 13.5]})
+        with self.assertRaisesRegex(ValueError, "assigned officer"):
+            self.verify()
+        self.rows[-3] = self.rows[-3] | dict(officer={"handle": 3, "pos": [0.0, 0.0, 13.5]})
+        self.rows[-2] = self.rows[-2] | dict(officer={"handle": 99, "pos": [1.6, 0.0, 13.5]})
+        with self.assertRaisesRegex(ValueError, "assigned officer"):
+            self.verify()
+        # Non-finite coordinates.
+        self.rows[-2] = self.rows[-2] | dict(officer={"handle": 3, "pos": [float("nan"), 0.0, 13.5]})
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            self.verify()
+        # Walk start before retirement does not count.
+        self.rows[-2] = self.rows[-2] | dict(officer={"handle": 3, "pos": [1.6, 0.0, 13.5]})
+        start_row = self.rows.pop(-3)
+        self.rows.insert(5, start_row)
+        with self.assertRaisesRegex(ValueError, "missing sustained patrol"):
+            self.verify()
 
     def test_duplicate_assignment(self):
         self.rows.insert(3, self.rows[2])

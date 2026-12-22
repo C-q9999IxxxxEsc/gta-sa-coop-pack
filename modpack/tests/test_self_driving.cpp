@@ -1198,6 +1198,13 @@ void TestArbiterSensorsAndTransitions() {
     car.motion.pose.position = {0,-4.5f,0};
     car.motion.pose.headingRad = 0.f;
     assert(std::abs(sense(1900).clearBehindM-.5f)<.001f);
+    // A bumper overlap at the nose used to zero both readings (ride 4).
+    car.motion.pose.position.y = 3.95f;
+    s = sense(1920);
+    assert(s.clearAheadM == 0.f && s.clearBehindM > 5.f);
+    car.motion.pose.position.y = -3.95f;
+    s = sense(1940);
+    assert(s.clearBehindM == 0.f && s.clearAheadM > 5.f);
     world.vehicles.clear();
     assert(sense(2000).clearBehindM > 5.f);
     world.pedestrians.emplace_back().motion.pose.position.y = -2.9f;
@@ -1232,6 +1239,7 @@ void TestArbiterSensorsAndTransitions() {
     thread.hasLateralBypass = false;
     assert(tick() == Mode::Unstick);
     assert(arbiter.Retreat().targetReverseDistM == 3.f);
+    s.clearBehindM = 0.f; // a straight reading cannot veto the selected curve
     s.egoPos.x = .4f;
     assert(tick() == Mode::Unstick && arbiter.Retreat().reversedDistM == 0.f);
     s.egoPos.y = -1.f;
@@ -1241,6 +1249,9 @@ void TestArbiterSensorsAndTransitions() {
     assert(tick() == Mode::Unstick && arbiter.Retreat().targetReverseDistM == 4.f);
     thread.hasLateralBypass = true;
     s.clearAheadM = 8.f;
+    // A probe that opens for one tick must not abort a just-started retreat.
+    assert(tick() == Mode::Unstick);
+    s.egoPos.y -= 4.f;
     assert(tick() == Mode::Thread);
     s.egoPos.y += 1.6f;
     assert(tick() == Mode::Thread && arbiter.Retreat().attempt == 0);
@@ -1359,6 +1370,89 @@ void TestPushOutOfJam() {
     assert(!pushesAfter(2.f, false, false));
 }
 
+void TestRetreatAcrossRouteRefresh() {
+    namespace p = selfdrive::planning;
+    p::WorldSnapshot w;
+    w.ego.profile.bounds = p::Bounds{{-1,-2,-1},{1,2,1}};
+    w.ego.profile.wheelbaseM = 3.f;
+    w.ego.profile.steeringLockRad = .52f;
+    w.road = StraightRoad();
+    w.road.match = p::RoadMatch{.projected={30,0,0},.distanceXYM=30.f};
+    auto& walls = w.objects.emplace_back();
+    walls.collisionEnabled = true;
+    walls.solids = std::vector<p::SolidPart>{
+        {{0,2.4f,0},{4,.1f,2},0},
+        {{-3,-3,0},{.1f,6,2},0},
+        {{3,-3,0},{.1f,6,2},0},
+    };
+    PlannerRuntimeState state;
+    const auto config = MakePlannerConfig();
+    auto refresh = [&](uint32_t t, float y) {
+        w.gameMs = t;
+        w.ego.motion.pose.position.y = y;
+        return StepPlanner(w.ego,[&]{return w;},t,false,config,state,t,false,false);
+    };
+    assert(refresh(1000,0).hasFeasiblePlan && state.plan.gear == p::Gear::Reverse);
+    assert(state.supervisor.Sensors().clearBehindM > 5.f);
+    w.ego.motion.velocityMps.y = -2.f;
+    // At V0's junction the GPS committed a fresh route every 560 ms.
+    // There is still no opening to either side after the first three metres.
+    for (uint32_t i=1; i<=6; ++i) {
+        assert(refresh(1000+560*i,-float(i)).hasFeasiblePlan);
+        assert(state.plan.gear == p::Gear::Reverse);
+        assert(state.plan.Selected()->trajectory.samples.back().distanceM < 5.f);
+    }
+    // Changing the destination really does reset the supervisor.
+    w.road.target.x += 50.f;
+    const auto reset = refresh(5000,-7.f);
+    assert(reset.replanned && state.supervisor.Mode()!=p::DrivingMode::Unstick);
+}
+
+void TestReverseTraffic() {
+    namespace p = selfdrive::planning;
+    p::WorldSnapshot w;
+    w.ego.profile.bounds = p::Bounds{{-1,-2,-1},{1,2,1}};
+    const auto physics = p::AdmiralAxlePhysics();
+    p::NearField field;
+    field.Refresh(w);
+    p::TrajectoryConfig cfg;
+    cfg.hardPredictedCollisions = cfg.hardPeople = false;
+    cfg.hardPedMarginM = -.5f;
+    p::UnstickState leg;
+    const auto launch = p::PlanUnstick(w,{},cfg,physics,field,leg);
+    assert(launch.Output().valid);
+    p::PushState push{.forward=false};
+    auto clear = p::PlanPush(w,{},cfg,physics,field,push);
+    assert(clear.Output().valid && clear.minThrottle == 0.f);
+    // A person almost touching the rear quarter is inside the normal
+    // margin already. Sliding along them must not count as a safe path.
+    auto& person = w.pedestrians.emplace_back();
+    person.motion.pose.position = {1.38f,-1,0};
+    field.Refresh(w);
+    assert(!p::PlanUnstick(w,{},cfg,physics,field,leg).Selected());
+    assert(!p::PlanPush(w,{},cfg,physics,field,push).Selected());
+    person.motion.pose.position.z = 8.f;
+    field.Refresh(w);
+    assert(p::PlanUnstick(w,{},cfg,physics,field,leg).Selected());
+    for (auto kind : {p::ActorKind::Pedestrian,p::ActorKind::Vehicle}) {
+        // Clear now, occupied by the time the rear reaches it. Even the
+        // last-resort push and the wiggle must reject this forecast.
+        p::WorldPrediction traffic;
+        auto& actor = traffic.actors.emplace_back();
+        actor.kind = kind;
+        actor.bounds = {{-.4f,-.4f,-1},{.4f,.4f,1}};
+        actor.modes.emplace_back().samples = {{0,{0,-6,0},0,6.f},{.6f,{0,-2.5f,0},0,6.f}};
+        auto interrupted = p::PlanUnstick(w,traffic,cfg,physics,field,leg);
+        assert(!interrupted.Output().valid);
+        leg.wiggleStartMs = w.gameMs;
+        auto wiggle = p::PlanUnstick(w,traffic,cfg,physics,field,leg);
+        assert(!wiggle.Output().valid);
+        leg.wiggleStartMs.reset();
+        auto reverse = p::PlanPush(w,traffic,cfg,physics,field,push);
+        assert(!reverse.Output().valid);
+    }
+}
+
 // Crawling must lead back to the route, not off into the distance.
 void TestCrawlReturnsToLane() {
     namespace p = selfdrive::planning;
@@ -1432,13 +1526,23 @@ void TestStaticReverseRecovery() {
     assert(reverse(arc) && arc.Selected()->trajectory.pathId.maneuver != 0);
     assert(arc.candidates.front().trajectory.pathId.maneuver == 0 &&
            (arc.candidates.front().feasibility.violations & p::kInfeasibleStatic));
+    const auto turn = arc.Selected()->trajectory.pathId.maneuver;
+    // Once the post disappears the straight arc is cheaper, but our turn is still safe.
     parts.pop_back();
+    const auto committed = plan(1575,&arc);
+    assert(reverse(committed) && committed.Selected()->trajectory.pathId.maneuver == turn);
     p::WorldPrediction prediction;
     prediction.actors.reserve(2);
     auto& actor = prediction.actors.emplace_back();
     actor.kind = p::ActorKind::Pedestrian;
     actor.bounds = {{-.35f,-.35f,-1},{.35f,.35f,1}};
     actor.modes.emplace_back().samples.push_back({0,{0,-3.15f,0}});
+    assert(!reverse(plan(1650,&committed,prediction)) && driver.Mode()==p::DrivingMode::Thread);
+    // A single missed observation should not pulse the gas.
+    assert(!reverse(plan(1725,&committed)));
+    const auto resumed = plan(1800,&committed);
+    assert(reverse(resumed) && resumed.Selected()->trajectory.pathId.maneuver == turn);
+    assert(resumed.Selected()->trajectory.samples.back().distanceM < 3.3f);
     assert(!reverse(plan(1500,nullptr,prediction)) && !reverse(plan(1600,&launch,prediction)));
     parts.front().center.y = 2.09f;
     assert(reverse(plan(1500,nullptr))); // touching the wall must not trap the car
@@ -3129,6 +3233,8 @@ int main() {
     TestStoppedCars();
     TestFanAtSpeed();
     TestPushOutOfJam();
+    TestRetreatAcrossRouteRefresh();
+    TestReverseTraffic();
     TestCrawlReturnsToLane();
     TestStaticReverseRecovery();
     TestCliffCollision();

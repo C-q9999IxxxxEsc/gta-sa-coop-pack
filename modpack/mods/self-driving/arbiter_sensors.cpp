@@ -85,10 +85,10 @@ ArbiterSensors NearField::Sense(const Vehicle& ego, float dt) const {
         auto body = car;
         if (car.Gap(b) <= 0.f) body.half.x = std::max(.1f, car.half.x + car.SideDepth(b) - .05f);
         if (!Corridor(body,b,lo,hi)) continue;
-        if (lo < 0.f && hi > 0.f) (Dot(b.center-car.center,car.forward) > 0.f ? lo : hi) = 0.f;
-        if (hi >= 0.f) s.clearAheadM = std::min(s.clearAheadM, std::max(0.f,lo));
-        if (lo <= 0.f) s.clearBehindM = std::min(s.clearBehindM, std::max(0.f,-hi));
-        if (i >= firstVehicle_ && hi >= 0.f && lo < 6.f && Dot(car.forward,b.forward) < .5f)
+        const bool ahead = lo >= 0.f || (hi > 0.f && Dot(b.center-car.center,car.forward) > 0.f);
+        if (ahead) s.clearAheadM = std::min(s.clearAheadM, std::max(0.f,lo));
+        else s.clearBehindM = std::min(s.clearBehindM, std::max(0.f,-hi));
+        if (i >= firstVehicle_ && ahead && lo < 6.f && Dot(car.forward,b.forward) < .5f)
             s.obliqueNpcLock = true;
     }
     auto touch = [&](const Box2D& b) {
@@ -96,8 +96,7 @@ ArbiterSensors NearField::Sense(const Vehicle& ego, float dt) const {
     };
     for (size_t i = firstVehicle_; i < boxes_.size(); ++i) touch(boxes_[i]);
     for (size_t i = 0; i < movingVehicles_; ++i) touch(rearTraffic_[i]);
-    // A passing actor can block the retreat, then leave. Include that change
-    // in the rear latch without making it a forward deadlock.
+    // Straight clearance is diagnostic only. Retreats use swept forecasts.
     for (const auto& b : rearTraffic_) {
         float lo = -s.clearBehindM, hi = 0.f;
         auto body = car;
@@ -105,6 +104,38 @@ ArbiterSensors NearField::Sense(const Vehicle& ego, float dt) const {
         if (Corridor(body,b,lo,hi) && Dot(b.center-car.center,car.forward) < 0.f) s.clearBehindM = -hi;
     }
     return s;
+}
+
+bool NearField::WallBeside(const Vehicle& ego, const AxlePhysics& physics, int side) const {
+    // Sweep the body sideways by a turning radius. Ignore
+    // traffic and parked cars: only fixed walls can justify a long back-out.
+    const auto& pose = ego.motion.pose;
+    auto body = MakeFootprint(footprint_, XY(pose.position)-XY(origin_), pose.headingRad, pose.position.z-origin_.z);
+    std::swap(body.forward,body.right);
+    std::swap(body.half.x,body.half.y);
+    body.forward = body.forward * float(side);
+    const float radius = float(physics.vehicle.wheelbaseM / std::tan(physics.vehicle.steeringLockRad));
+    for (const auto i : probeBoxes_) {
+        if (i >= firstVehicle_) break;
+        float lo = 0.f, hi = radius;
+        if (Corridor(body,boxes_[i],lo,hi) && lo > 0.f) return true;
+    }
+    return false;
+}
+
+bool NearField::RearOccupied(const Vehicle& ego) const {
+    // The rollout permits sliding out of an initial overlap. Do not use
+    // that allowance beside a person or against traffic at the tail.
+    const auto& pose = ego.motion.pose;
+    const auto car = MakeFootprint(footprint_, XY(pose.position)-XY(origin_), pose.headingRad, pose.position.z-origin_.z);
+    for (size_t i = 0; i < rearTraffic_.size(); ++i) {
+        const auto& b = rearTraffic_[i];
+        if (b.bottom > car.top || b.top < car.bottom + kStepHeightM) continue;
+        const bool person = i >= movingVehicles_;
+        const float along = Dot(b.center-car.center,car.forward);
+        if (along <= (person ? car.half.y : 0.f) && car.Gap(b) < (person ? .25f : .10f)) return true;
+    }
+    return false;
 }
 
 float NearField::OpenRoad(Vec3 position, float heading) const {

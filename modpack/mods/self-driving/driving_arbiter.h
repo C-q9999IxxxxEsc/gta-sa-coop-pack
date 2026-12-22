@@ -7,9 +7,9 @@ namespace selfdrive::planning {
 class DrivingArbiter {
     DrivingMode mode_ = DrivingMode::Flow;
     std::optional<Vec2> lastPos_, exitPos_, blockedPos_;
-    float exitHeading_{}, missedDistM_{}, reverseMissedM_{}, blockedRearM_{};
-    bool enteredWithOpening_{};
-    bool reverseFutile_{}; // the last retreat pushed without moving
+    float exitHeading_{}, missedDistM_{}, reverseMissedM_{};
+    uint32_t exitMs_{};
+    unsigned clearChecksNeeded_{};
     UnstickState unstick_;
 public:
     DrivingMode Mode() const { return mode_; }
@@ -38,6 +38,7 @@ class DrivingSupervisor {
     void Sense(const Vehicle&, uint32_t, const TrajectoryConfig&, const AxlePhysics&);
 public:
     DrivingMode Mode() const { return arbiter_.Mode(); }
+    bool Retreating(const Vehicle& ego) const;
     const ArbiterSensors& Sensors() const { return sensors_; }
     bool Pushing() const { return push_.has_value(); }
     void Observe(WorldSnapshot& world);

@@ -36,6 +36,9 @@ void CommitRoute(PlannerDriverState& state, std::vector<drive::RoadPoint>&& rout
         Dist2D(route.back(), {target.x, target.y}) < 95.f) {
         route.push_back({target.x, target.y, route.back().z});
     }
+    // Let StepPlanner revalidate an active retreat on a GPS refresh.
+    if (!state.routeLocked || state.lockedRouteTarget.x != target.x || state.lockedRouteTarget.y != target.y)
+        ResetLivePlanner(state.planner);
     state.cachedRoute = std::move(route);
     state.lastClosestSeg = 0;
     state.routeLocked = true;
@@ -43,7 +46,6 @@ void CommitRoute(PlannerDriverState& state, std::vector<drive::RoadPoint>&& rout
     state.lockedRouteReach = reach;
     state.routeLockedMs = nowMs;
     state.offRouteSinceMs = 0;
-    ResetLivePlanner(state.planner);
 }
 
 void RefreshRouteFromGps(const PlannerVehiclePose& pose, const DriveTarget& target,

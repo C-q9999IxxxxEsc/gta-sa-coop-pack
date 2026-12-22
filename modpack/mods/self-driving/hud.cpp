@@ -96,7 +96,7 @@ void DrawHud(const HudPanel& panel, const HudToast& toast) {
         bottom -= h + 10.f * s;
     }
     if (showToast) {
-        const float w = TextWidth(toast.text, text) + 24.f * s, h = 28.f * s;
+        const float w = TextWidth(toast.text, text) + 34.f * s, h = 28.f * s;
         Box(right - w, bottom - h, w, h, Color(0x0E0E11, .76f));
         Box(right - 3.5f * s, bottom - h, 3.5f * s, h, Color(toast.color, .92f));
         Print(right - w + 10.f * s, bottom - h + 4.f * s, toast.text, text, Color(toast.color));

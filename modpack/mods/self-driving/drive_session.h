@@ -14,5 +14,7 @@ void RenderDriving();
 
 const api::Api* GetDrivingApi();
 int GetPlannerProbeState(probe::PlannerState* out);
+int GetSessionProbeState(probe::SessionState* out);
+void PressProbeKeys(uint32_t keys);
 
 }  // namespace selfdrive

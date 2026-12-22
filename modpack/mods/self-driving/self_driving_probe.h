@@ -1,5 +1,5 @@
 #pragma once
-// Read-only planner telemetry exported by SelfDriving.asi (SelfDrivingGetPlannerStateV1) for live tests.
+// Exports of SelfDriving.asi for live tests.
 #include <cstdint>
 
 namespace selfdrive::probe {
@@ -25,5 +25,21 @@ struct PlannerState {
     float selectedTargetSpeedMps;
 };
 using GetPlannerStateFn = int(__cdecl*)(PlannerState* out);
+
+// SelfDrivingGetSessionStateV1
+struct SessionState {
+    uint32_t size;
+    uint8_t phase;  // 0 off, 1 passenger ride, 2 driving, 3 stopping, 4 taken over
+    uint8_t hurry;
+    uint8_t recording;
+    uint8_t inControl;
+    int32_t vehHandle;
+    uint32_t routeNodes;
+};
+using GetSessionStateFn = int(__cdecl*)(SessionState* out);
+
+// SelfDrivingPressKeysV1: act as if these shortcuts were pressed, with the window focused, on the next tick.
+enum Keys : uint32_t { kNoKeys = 0, kAutoDrive = 1, kHurry = 2, kRecord = 4 };
+using PressKeysFn = void(__cdecl*)(uint32_t keys);
 
 }  // namespace selfdrive::probe

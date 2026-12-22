@@ -116,6 +116,12 @@ __declspec(dllexport) int __cdecl SelfDrivingGetPlannerStateV1(selfdrive::probe:
     return selfdrive::GetPlannerProbeState(out);
 }
 
+__declspec(dllexport) int __cdecl SelfDrivingGetSessionStateV1(selfdrive::probe::SessionState* out) {
+    return selfdrive::GetSessionProbeState(out);
+}
+
+__declspec(dllexport) void __cdecl SelfDrivingPressKeysV1(uint32_t keys) { selfdrive::PressProbeKeys(keys); }
+
 __declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() {
     return hotreload::kApiVersion;
 }

@@ -5,7 +5,7 @@ Record rides, replay them offline and inspect the planner. See the [planner](sel
 ## Capture and replay rides
 
 Leave `DebugLogging=0` and press **F6** in the car or on foot.
-The game confirms `DRIVE LOG ON`, and `[REC]` appears when the planner starts
+The game confirms `DRIVE LOG ON`, and `REC` appears when the planner starts
 driving. Recording stays armed until you press **F6** again. Each trip gets its own file, ending
 at arrival or exit. Press F6 during a trip to start recording at the next replan.
 Change `[Keys] DebugLoggingKey=F6` in `SelfDriving.ini` to rebind the shortcut, or use `OFF` to disable it.

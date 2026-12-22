@@ -507,7 +507,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     // Build Ride HUD panel (keeps PedRobbery's RobKey 'R' untouched so the car radio still works).
     outHud->active = 1;
     outHud->armedMode = 0;
-    const char* title = g_ride.car.recording ? "RIDE [REC]" : "RIDE";
+    const char* title = g_ride.car.recording ? "RIDE - REC" : "RIDE";
     CopyStr(outHud->targetTitle, sizeof(outHud->targetTitle), title);
     outHud->actionCount = 0;
 

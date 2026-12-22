@@ -91,3 +91,9 @@ The hook lets GTA process inputs first, then applies the command only while the 
 remains the driver of the same owned car. Manual input and forced braking take priority.
 Passenger rides and driver-seat AI both need the bridge. Without it the request is refused with a message.
 If the game rejects a command mid-trip, the trip ends.
+
+## Live test
+
+`python tools/test.py self-driving/driver-seat --game` seats the player in San Fierro, starts AI driving, takes over,
+checks that recording continues for 10 seconds, starts again and checks that the car stops at the waypoint.
+Rides with NPC drivers are covered by the [Ask for Ride cases](ask-for-ride.md#live-regressions).

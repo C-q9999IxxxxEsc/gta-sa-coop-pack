@@ -6,7 +6,7 @@
 #include <windows.h>
 
 #include <cmath>
-#include <cstring>
+#include <utility>
 
 #include "game_sa.h"
 #include "hud.h"
@@ -62,6 +62,8 @@ bool g_running = false;
 CPed* g_lastPlayer = nullptr;
 uint32_t g_lastMs = 0;
 Key g_autoKey, g_hurryKey, g_recordKey;
+uint32_t g_probeKeys = 0;
+DWORD g_probeTick = 0;
 
 const drive::Api* g_npcApi = nullptr;
 const drive::Api* g_playerApi = nullptr;
@@ -202,13 +204,13 @@ HudPanel BuildPanel() {
     HudPanel panel;
     const bool recording = g_recorder.Recording();
     if (g_session.phase == Phase::TakenOver) {
-        panel.title = "MANUAL [REC]";
+        panel.title = "MANUAL - REC";
         return panel;
     }
     if (g_session.phase != Phase::Driving && g_session.phase != Phase::Stopping) return panel;
     CVehicle* vehicle = GetVehicle(g_session.vehHandle);
     if (!vehicle) return panel;
-    panel.title = recording ? "AI DRIVE [REC]" : "AI DRIVE";
+    panel.title = recording ? "AI DRIVE - REC" : "AI DRIVE";
     panel.badgeColor = g_session.hurry ? kAmber : kGreen;
     if (g_session.phase == Phase::Stopping) {
         panel.badge = "STOPPING";
@@ -331,13 +333,18 @@ void TickDriving() {
     }
 
     HWND window = static_cast<HWND>(GameWindow());
-    const bool focused = window && GetForegroundWindow() == window;
+    const uint32_t probed = std::exchange(g_probeKeys, 0);
+    const bool probing = g_probeTick && GetTickCount() - g_probeTick < 500;  // test windows are unfocused
+    const bool focused = probing || (window && GetForegroundWindow() == window);
     const bool controls = focused && PlayerControlsEnabled();
-    const bool autoPressed = g_autoKey.Pressed(g_cfg.autoDriveKey, focused) && controls;
-    const bool hurryPressed = g_hurryKey.Pressed(g_cfg.hurryKey, focused) && controls;
+    const auto pressed = [&](Key& key, int vk, uint32_t probe) {
+        return ((key.Pressed(vk, focused) && !probing) || (probed & probe)) && controls;
+    };
+    const bool autoPressed = pressed(g_autoKey, g_cfg.autoDriveKey, probe::kAutoDrive);
+    const bool hurryPressed = pressed(g_hurryKey, g_cfg.hurryKey, probe::kHurry);
 
     // Works on foot too, so a trip can be recorded from its first moment.
-    if (g_recordKey.Pressed(g_cfg.debugLoggingKey, focused) && controls) {
+    if (pressed(g_recordKey, g_cfg.debugLoggingKey, probe::kRecord)) {
         if (g_recorder.Enabled()) g_recorder.Stop();
         else ArmRecorder();
         Toast(g_recorder.Enabled() ? "DRIVE LOG ON" : "DRIVE LOG OFF", kGreen);
@@ -379,6 +386,19 @@ int GetPlannerProbeState(probe::PlannerState* out) {
     out->selectedPathFamily = step.plannerSelectedPathFamily;
     out->selectedTargetSpeedMps = step.plannerSelectedTargetSpeedMps;
     return 1;
+}
+
+int GetSessionProbeState(probe::SessionState* out) {
+    if (!out || out->size != sizeof(probe::SessionState)) return 0;
+    *out = {sizeof(*out), uint8_t(g_session.phase), g_session.hurry, g_recorder.Recording(),
+            g_session.last.usingDirectPhysics, g_session.vehHandle,
+            uint32_t(g_session.driver.cachedRoute.size())};
+    return 1;
+}
+
+void PressProbeKeys(uint32_t keys) {
+    g_probeKeys |= keys;
+    g_probeTick = GetTickCount();
 }
 
 }  // namespace selfdrive

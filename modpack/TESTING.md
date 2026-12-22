@@ -20,6 +20,18 @@ python tools/modpack.py build
 
 Tests create disposable fixture directories and never touch the live game. Unittest discovery also runs the [seeded property and mutation checks](../docs/gameplay-testing-roadmap.md#generated-checks-and-failure-diagnosis). To inspect a counterexample, run `python tools/test.py --mutations` and use the printed one-seed rerun.
 
+## Documentation drift
+
+`python tools/doc_drift.py` asks GPT-6 Luna whether the Markdown files still match the code changes since `origin/main`, uncommitted files included. It uses the `opencode` CLI with a signed-in OpenAI subscription, so it runs on a developer's machine and not in GitHub Actions. `--base`, `--head` and `--model` change what is compared and by which model. Changes in `third_party` and `modpack/tests` are not checked.
+
+To run it on every `git push`, turn the hook on once per clone:
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+Drift stops the push. So does an incomplete check, for example when the model cannot be reached or `opencode` is missing; the hook then prints `NOT CHECKED` with the reason. Only `git push --no-verify` pushes anyway.
+
 ## Two clients on one PC
 
 Use the [paired regression](../docs/gameplay-testing-roadmap.md#4-reproduce-multiplayer-only-bugs) with `python tools/test.py fair-police/bike-response --coop`, then repeat with `--observer guest`. Verify the paired summary shows one owner assignment and mirror convergence in both directions. Use `--network cut` to check handling of delayed nominations. Relink `python tools/build.py client` after the live checks.

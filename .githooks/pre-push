@@ -1,0 +1,3 @@
+#!/bin/sh
+# Turn on once per clone: git config core.hooksPath .githooks
+exec python tools/doc_drift.py --pre-push

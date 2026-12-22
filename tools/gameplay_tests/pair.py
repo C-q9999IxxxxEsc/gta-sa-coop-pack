@@ -59,7 +59,7 @@ def launch(instance, save, suite, mod, artifacts, report, timeout):
                     target = "observer" if role == "owner" else "owner"
                     if source.stem == "armed":
                         if proxy:
-                            proxy.activate()
+                            report["network"]["armed_ack_ns"] = proxy.activate()
                         target = role  # Acknowledge activation before the next observation.
                     warm.atomic(games[target] / (source.stem + ".in"), source.read_text())
                     forwarded.add(source)

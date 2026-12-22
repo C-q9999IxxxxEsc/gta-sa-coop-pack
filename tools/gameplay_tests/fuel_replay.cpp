@@ -189,7 +189,21 @@ std::string Replay(const Header& header, const Trace& ticks) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 2 && argc != 3) throw runtime_error("expected capture [reduced-output]");
+    if (argc == 3 && std::string(argv[1]) == "--validate") {
+        Header header;
+        auto inputs = trace::Read<Tick>(argv[2], header);
+        Trace ticks;
+        for (auto& t : inputs) ticks.push_back(&t);
+        Validate(header, ticks);
+        const auto& start = ticks.front()->frame;
+        std::cout << "{\"world\":" << start.world << ",\"local\":" << int(start.local)
+                  << ",\"scenario\":" << header.scenario << ",\"handle\":" << header.handle
+                  << ",\"prefix\":" << int(header.prefix) << ",\"recorded\":" << header.recorded
+                  << ",\"ticks\":" << ticks.size()
+                  << ",\"truncated\":" << (header.truncated ? "true" : "false") << "}\n";
+        return 0;
+    }
+    if (argc != 2 && argc != 3) throw runtime_error("expected capture [reduced-output] or --validate capture");
     Header header;
     auto inputs = trace::Read<Tick>(argv[1], header);
     Trace ticks;

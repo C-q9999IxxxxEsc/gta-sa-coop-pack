@@ -883,12 +883,16 @@ void MixerLoop() {
                     we.pendingOpen = false;
                     if (!we.player) we.player = std::make_unique<radio_decoder::StreamPlayer>();
                     bool ok = false;
-                    if (!we.pendingPcmBuf.empty()) {
-                        ok = we.player->OpenPcmBuffer(std::move(we.pendingPcmBuf));
-                        we.pendingPcmBuf.clear();
-                    } else if (!we.pendingLocalFile.empty()) {
+                    if (!we.pendingLocalFile.empty()) {
                         ok = we.player->OpenLocalFile(we.pendingLocalFile, we.startOffsetMs);
                         we.pendingLocalFile.clear();
+                        if (!ok && !we.pendingPcmBuf.empty()) {
+                            ok = we.player->OpenPcmBuffer(std::move(we.pendingPcmBuf));
+                        }
+                        we.pendingPcmBuf.clear();
+                    } else if (!we.pendingPcmBuf.empty()) {
+                        ok = we.player->OpenPcmBuffer(std::move(we.pendingPcmBuf));
+                        we.pendingPcmBuf.clear();
                     } else if (we.trackId >= 0) {
                         int32_t curOff = we.startOffsetMs + (int32_t)(NowMs() - we.startedMs);
                         ok = we.player->OpenGameTrack(we.trackId, curOff);
@@ -959,7 +963,9 @@ void MixerLoop() {
 
                         // If this is our parked User Track Player car and nearby co-op players are in range,
                         // queue a 16 kHz mono frame for G_RADIO_AUDIO transmission so they hear it too.
-                        if (we.localUserTrack && we.streamMask && we.vehNetId) {
+                        // Skip while live driver capture is active so two cars never interleave on one stream.
+                        if (we.localUserTrack && we.streamMask && we.vehNetId &&
+                            g_capMode.load(std::memory_order_relaxed) == CAPTURE_OFF) {
                             CapFrame cf;
                             cf.mode = CAPTURE_MONO_16K;
                             cf.vehNetId = we.vehNetId;
@@ -1335,10 +1341,13 @@ void UpdateWorldEmitters(float baseVol) {
 
             float dist = (v->GetPosition() - camPos).Length();
             bool openNow = we.exiting || we.handingOff || (v == myVeh);
+            bool servingPeers = we.localUserTrack && we.streamMask != 0;
             if (we.handingOff || v == myVeh || dist <= maxRange + 8.0f) {
                 SpatialParams sp =
                     ComputeExteriorSpatial(v->GetPosition(), v->AreaCode(), v, baseVol, we.carVolume, openNow);
-                candidates.push_back({key, (we.handingOff || v == myVeh) ? 0.0f : dist, false, sp});
+                candidates.push_back({key, (we.handingOff || v == myVeh || servingPeers) ? 0.0f : dist, false, sp});
+            } else if (servingPeers) {
+                candidates.push_back({key, 0.0f, false, SpatialParams{}});
             } else {
                 we.target = {};
                 we.active = false;
@@ -1508,6 +1517,12 @@ void HandleAudio(uint8_t from, Reader& r) {
     std::lock_guard<std::mutex> lock(g_mixMx);
     RxStream& st = g_rx[from];
     if (st.hasSeq && (int16_t)(seq - st.lastSeq) <= 0) return;
+    if (st.vehNetId != vehNetId || st.station != station) {
+        st.queue.clear();
+        st.playing = false;
+        st.dsp = {};
+        st.upPrev = 0;
+    }
     st.lastSeq = seq;
     st.hasSeq = true;
     st.lastRecvMs = NowMs();
@@ -1606,15 +1621,12 @@ void StartParkedCar(CVehicle* veh, uint16_t vehNetId, int8_t station, int32_t tr
     float carVol = (float)volumePct / 100.0f;
 
     if (station == kStationUserTracks) {
-        // Prefer direct local file decode (.ogg / .wav); fall back to remaining shadow ring tail (~3-4 s).
-        std::vector<int16_t> tail;
+        // Prefer direct local file decode (.ogg / .wav); keep remaining shadow ring tail (~2-3 s) as fallback.
+        std::vector<int16_t> tail = SnapshotShadowTail24k();
         bool useFile = !userTrackFile.empty() &&
                        ((userTrackFile.size() >= 4 && _wcsicmp(userTrackFile.c_str() + userTrackFile.size() - 4, L".ogg") == 0) ||
                         (userTrackFile.size() >= 4 && _wcsicmp(userTrackFile.c_str() + userTrackFile.size() - 4, L".wav") == 0));
-        if (!useFile) {
-            tail = SnapshotShadowTail24k();
-            if (tail.empty()) return;
-        }
+        if (!useFile && tail.empty()) return;
 
         EnsureMixerThread();
         std::lock_guard<std::mutex> lock(g_mixMx);
@@ -1627,6 +1639,7 @@ void StartParkedCar(CVehicle* veh, uint16_t vehNetId, int8_t station, int32_t tr
         we.handingOff = false;
         we.fadingOut = false;
         we.localUserTrack = true;
+        we.streamMask = 0;
         we.station = kStationUserTracks;
         we.trackId = trackId;
         we.startOffsetMs = std::max(playTimeMs, 0);

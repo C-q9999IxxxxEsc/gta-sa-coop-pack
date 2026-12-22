@@ -175,7 +175,7 @@ python -m tools.gameplay_tests.ride_world build/test-runs --all --sim-config-jso
 
 ## Recording the driving environment
 
-Add `--record-world` to either Downtown case. This enables the test probe for that request only, including in a reused process. It leaves the driver and the usual timeline in place. Example for the managed Ask for Ride instance:
+Add `--record-world` to either Downtown case or `ask-for-ride/waypoint-ride-and-exit`. This enables the test probe for that request only, including in a reused process. It leaves the driver and the usual timeline in place. Example for the managed Ask for Ride instance:
 
 ```powershell
 python tools/test.py ask-for-ride/downtown-junction --game --record-world --instance dist/ask-for-ride/instance

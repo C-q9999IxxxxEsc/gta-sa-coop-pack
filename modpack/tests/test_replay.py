@@ -279,12 +279,22 @@ class ReplayTests(unittest.TestCase):
             fair_police.verify_pair(pair_dir, report, results, bad_rows)
 
         # Missed nomination with untriggered owner keeps gameplay FAIL at 'nomination'.
+        # Use a matching synthetic pair-identity anchor while owner's capture is untriggered.
+        own_missed_anchor = anchor_for(obs_meta, "pair announced") | dict(
+            world=own_meta["world"], local=1,
+            victim=dict(owner=obs_meta["victim_owner"], net_id=0, handle=own_meta["victim"], alive=1),
+            suspect=dict(owner=obs_meta["suspect_owner"], net_id=obs_meta["suspect_net_id"], handle=own_meta["suspect"], alive=1),
+            officer=dict(owner=obs_meta["officer_owner"], net_id=obs_meta["officer_net_id"], handle=own_meta["officer"], alive=1),
+        )
+        missed_report = dict(run_id=obs_run, scenario="fair-police/bike-response",
+                             clients=dict(observer=dict(local=obs_meta["local"], timeline="observer/timeline.jsonl"),
+                                          owner=dict(local=1, timeline="owner/timeline.jsonl")))
         missed_rows = dict(
             observer=[anchor_for(obs_meta, "pair resolved"), anchor_for(obs_meta, "seeded"),
                       anchor_for(obs_meta, "synthetic damage")],
-            owner=[anchor_for(own_meta, "pair announced")],
+            owner=[own_missed_anchor],
         )
-        fair_police.verify_pair(pair_dir, report, results, missed_rows)
-        self.assertEqual(report["verdict"], "FAIL")
-        self.assertEqual(report["step"], "nomination")
-        self.assertFalse(report["clients"]["owner"]["capture"]["triggered"])
+        fair_police.verify_pair(pair_dir, missed_report, results, missed_rows)
+        self.assertEqual(missed_report["verdict"], "FAIL")
+        self.assertEqual(missed_report["step"], "nomination")
+        self.assertFalse(missed_report["clients"]["owner"]["capture"]["triggered"])

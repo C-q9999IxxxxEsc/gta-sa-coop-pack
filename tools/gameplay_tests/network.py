@@ -201,14 +201,21 @@ class Relay:
         report["schema_version"] = SCHEMA_VERSION
         self.rng = random.Random(report["seed"])
         self.active_ns = None
+        self.last_recv_ns = -1
         self.error = None
         self.stop = threading.Event()
-        self.start_ns = time.monotonic_ns()
+        self.start_ns = time.perf_counter_ns()
         report.update(packet_log="packets.jsonl", packets=0)
 
     def activate(self):
-        self.active_ns = time.monotonic_ns()
-        rel_ns = self.active_ns - self.start_ns
+        # Ensure the activation boundary is strictly past every pre-arm packet timestamp,
+        # even on platforms or Python versions with coarse clock granularity.
+        while True:
+            now_ns = time.perf_counter_ns()
+            rel_ns = now_ns - self.start_ns
+            if rel_ns > self.last_recv_ns:
+                self.active_ns = now_ns
+                break
         self.report.update(
             activation="observer seeded",
             activation_ns=rel_ns,
@@ -226,14 +233,14 @@ class Relay:
 
         def forward(data, dest, event):
             sock.sendto(data, dest)
-            sent_ns = time.monotonic_ns() - self.start_ns
+            sent_ns = time.perf_counter_ns() - self.start_ns
             event["sent_ns"] = sent_ns
             event["sent_ms"] = round(sent_ns / 1_000_000, 3)
             log.write(json.dumps(event) + "\n")
 
         try:
             while not self.stop.is_set():
-                now_ns = time.monotonic_ns()
+                now_ns = time.perf_counter_ns()
                 while queue and queue[0][0] <= now_ns:
                     _, _, data, dest, event = heapq.heappop(queue)
                     forward(data, dest, event)
@@ -241,7 +248,7 @@ class Relay:
                 if not select.select([sock], [], [], timeout)[0]:
                     continue
                 data, addr = sock.recvfrom(65535)
-                now_ns = time.monotonic_ns()
+                now_ns = time.perf_counter_ns()
                 if addr == self.server:
                     direction, dest = "to-guest", guest
                 else:
@@ -257,6 +264,7 @@ class Relay:
                 self.report["packets"] += 1
                 number = self.report["packets"]
                 rel_ns = now_ns - self.start_ns
+                self.last_recv_ns = rel_ns
                 # Never save the contents of the session, password or world transfer.
                 event = dict(
                     packet=number,

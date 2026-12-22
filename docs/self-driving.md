@@ -1,0 +1,93 @@
+# Self-driving (`SelfDriving.asi`)
+
+Drives a car along the GPS route to the map waypoint, using the car's real handling. It works
+from the driver's seat, and [Ask for Ride](ask-for-ride.md) uses it to drive passengers.
+
+- [Planner](self-driving-planner.md): how the car decides where to go.
+- [Tools](self-driving-tools.md): recording, replay, simulation and the viewer.
+- [Vehicle model](self-driving-physics.md): the axle model and its calibration.
+
+## Driving your own car
+
+Set a pause-map waypoint while driving a car or monster truck. Release the driving controls
+and press **I** to start. Press **Y** to change pace, or **I** again to take over.
+Steering, pedals, handbrake, exit, losing control of the car or clearing a distant waypoint
+also ends the trip. At arrival the planner brakes to a stop before disengaging.
+While cruising slowly past people, **Y** also greets them if Pedestrian Robbery is on; change either
+key if that gets in the way.
+
+If a recording is running when you take over, it continues for 10 seconds with your own driving, so
+the moment that made you step in is on file. See [recording](self-driving-tools.md#capture-and-replay-rides).
+
+## Settings
+
+`scripts/SelfDriving.ini` is preserved on update. Missing settings use the defaults below; unknown settings are ignored.
+
+`ConfigVersion` at the top records which defaults the file came with. When a shipped default changes, loading
+an older file replaces values still at the old default and keeps the ones you edited. Settings that were in
+`AskForRide.ini` before the mods were split move here the same way the first time the game starts.
+To change a shipped default, raise `kConfigVersion` in `config.h` and list the old value in `config.cpp`.
+
+| Setting | Default | Purpose |
+|---|---:|---|
+| **General** | | |
+| `Enabled` | `1` | Load the mod. |
+| `ArrivalRadius` | `18.0` | Distance from the waypoint that counts as arrived, in metres. Also used by passenger rides. |
+| `WaypointAutoClearGraceRadius` | `45.0` | A waypoint that disappears within this distance counts as arrival, in metres. |
+| **Planner** | | |
+| `DebugLogging` | `0` | Arm recording when the plugin loads. |
+| `MaxLogMiB` | `256` | Maximum size of each `.ride` file, in MiB (1–1024). |
+| `HardPredictedCollisions` | `0` | With `1`, reject paths that conflict with predicted traffic. With `0`, only charge a cost. |
+| `HardStaticObstacles` | `1` | Reject paths whose swept volume hits sampled static collision geometry. |
+| `HardTrackingCutoff` | `1` | Reject peak tracking error above 3 m. With `0`, charge 0.10 per excess metre instead. |
+| `PreviousTailPenalty` | `0.15` | Extra cost for continuing the previous trajectory. |
+| `LaneCenteringWeight` | `1.10` | Cost of lateral deviation from the preferred lane. The opposing-lane cost is separate. |
+| `DynamicRiskBufferMeters` | `0.55` | Extra clearance around predicted vehicles and pedestrians, in addition to prediction uncertainty. |
+| `DynamicRiskWeight` | `2.50` | Weight of the cost for entering that buffer (`dynRisk`). |
+| `ComfortWeight` | `0.04` | Weight of acceleration, jerk, lateral acceleration and rapid steering (`comf`). |
+| `SpeedWeight` | `2.50` | Weight of the shortfall below the requested speed (`spd`). |
+| `ProgressWeight` | `6.50` | Reward for distance travelled along a candidate path (`prog`). |
+| `StaticBufferWeight` | `1.00` | Weight of the soft static-obstacle clearance cost (`stBuf`). |
+| `ReplanIntervalMs` | `75` | Time between plans. Controls still refresh every tick. |
+| `HorizonSeconds` | `2.5` | How far ahead trajectories are rolled out. |
+| `PredictionRangeMeters` | `100.0` | Range for sampling and predicting traffic. |
+| `NormalSpeedMps` | `18.0` | Requested speed. |
+| `HurrySpeedMps` | `45.0` | Requested speed in Hurry. The axle model extrapolates above 31.3 m/s. |
+| `MaxLateralAccelMps2` | `10.5` | Cornering limit. |
+| `RoadsideSearchMeters` | `6.5` | Search distance beyond the outer lane guides. |
+| `RoadsideCandidateOffsetMeters` | `2.0` | Position of the extra shoulder and oncoming-side candidates. |
+| `HardVehicleMarginMeters` | `0.15` | Hard margin to vehicles, when predicted collisions are hard. |
+| `HardPedMarginMeters` | `0.40` | Hard margin to pedestrians, when predicted collisions are hard. |
+| `FollowCrossTrackGain` | `0.80` | Steering response to lateral error. |
+| `FollowHeadingGain` | `1.05` | Steering response to heading error. |
+| `FollowSpeedKp` | `3.8` | Pedal response to speed error. |
+| **Keys** | | |
+| `AutoDriveKey` | `I` | Start or stop AI driving. `OFF` disables it. |
+| `HurryKey` | `Y` | Change pace while the AI drives your car. |
+| `DebugLoggingKey` | `F6` | Start or stop a recording. `OFF` disables it. |
+
+THREAD, UNSTICK and clearance recovery use stricter traffic checks than ordinary driving. See
+[driving modes](self-driving-planner.md#driving-modes).
+
+## Using it from another mod
+
+[self_driving_api.h](../modpack/mods/self-driving/self_driving_api.h) is a small C interface, exported as
+`SelfDrivingGetApiV1`. Call `drive` every tick with the vehicle handle and target; when `inControl` comes back 0,
+end the trip. `release` gives the car up, and the caller decides what its driver does next. One car is
+driven at a time. The module can be hot-reloaded, so check `running` before use and look the export up again when it returns 0.
+`SelfDrivingGetPlannerStateV1` exposes planner status for live tests.
+
+## Co-op GPS & Physics Drive Bridge (`CoopGetVehicleDriveApiV1`)
+
+Defined in [src/client/shared/api/VehicleDriveApi.h](../src/client/shared/api/VehicleDriveApi.h) and implemented in [Gps.cpp](../src/client/features/waypoint/Gps.cpp) and [Vehicles.cpp](../src/client/entities/vehicle/Vehicles.cpp):
+
+- **`copyWaypointRoute` / `planRoadRoute`**: copies 3D points from A* over `ThePaths` (`0x96F050`). The radar and driver both interpolate road elevation at the car's position. A bridge more than 3.5 m above or below the vehicle cannot keep the route locked just because its XY coordinates match. A short lane change on the same road keeps the route stable. Map pins only specify XY; when two roads overlap exactly, place the pin a little farther along the intended road.
+- **Road search marks**: the nearest-node search clears and sets `0x200` in `CPathNode` flags (1.0 US `0x44F926`, `0x44F9C9`, `0x44FA96`, `0x44FB3B`). This temporary marker can persist around the player. Rejecting marked nodes put the junction pickup on the opposite carriageway about 18 m away. GPS ignores the marker while still filtering water, parking and roadblocks.
+- **`setControlOverride` / `clearControlOverride`**: installs a short-TTL (250 ms) override inside `Vehicles.cpp`'s existing hook on `CCarCtrl::SteerAICarWithPhysics` (`0x437C20`), writing `CVehicle::m_fSteerAngle` (`+0x494`), `m_fGasPedal` (`+0x49C`), `m_fBrakePedal` (`+0x4A0`), and `bIsHandbrakeOn` (`+0x428` bit 5) directly inside GTA's physics loop without fighting GTA's stock AI. The 250 ms TTL ensures hot-reloads or crashes never leave a vehicle stuck under stale controls.
+
+The separate `CoopGetPlayerDriveApiV1` export uses the same API layout. GTA 1.0 US calls
+`CAutomobile::ProcessControlInputs` (`0x6AD690`) through the virtual call at `0x6B4CD4`.
+The hook lets GTA process inputs first, then applies the command only while the local player
+remains the driver of the same owned car. Manual input and forced braking take priority.
+Passenger rides and driver-seat AI both need the bridge. Without it the request is refused with a message.
+If the game rejects a command mid-trip, the trip ends.

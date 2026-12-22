@@ -12,8 +12,8 @@ struct DowntownRide final : TrafficRide {
                                                     : game::CVector2D{1342.5f, -1280.75f};
     static constexpr uint32_t limit = junction ? 35000 : 120000;
     bool entered = false, cleared = false;
-    askride::probe::GetPlannerStateFn getPlanner = nullptr;
-    askride::probe::PlannerState planner{};
+    selfdrive::probe::GetPlannerStateFn getPlanner = nullptr;
+    selfdrive::probe::PlannerState planner{};
     RideRecorder recorder;
     uint32_t started = 0, travel = 0, idle = 0, progressAt = 0, sampleAt = 0, lastHit = 0;
     uint32_t nextRecord = 250, stoppedAt = 0;
@@ -55,8 +55,8 @@ struct DowntownRide final : TrafficRide {
         TrafficRide::Observe();
         // Include acceleration and any wait for a gap in the elapsed time.
         if (rideState.phase == 3) {
-            if (!started) getPlanner = pedride::FindModExport<askride::probe::GetPlannerStateFn>(
-                L"AskForRide", L"AskForRide.asi", "AskForRideGetPlannerStateV1");
+            if (!started) getPlanner = pedride::FindModExport<selfdrive::probe::GetPlannerStateFn>(
+                L"SelfDriving", L"SelfDriving.asi", "SelfDrivingGetPlannerStateV1");
             planner.size = sizeof(planner);
             if (getPlanner) getPlanner(&planner);
             if (!started) started = frame.gameTime;

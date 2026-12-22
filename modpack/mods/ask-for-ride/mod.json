@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "id": "ask-for-ride",
   "name": "Ask for Ride",
-  "description": "Ask a stopped NPC driver for a ride, or set a map waypoint and press I in the driver's seat to toggle AI driving.",
+  "description": "Ask a stopped NPC driver for a ride to your map waypoint.",
   "category": "gameplay",
   "required": false,
   "defaultEnabled": true,
-  "dependsOn": ["ped-robbery"],
+  "dependsOn": ["ped-robbery", "self-driving"],
   "release": true,
   "build": {
     "target": "ask_for_ride",

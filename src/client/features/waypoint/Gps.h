@@ -36,7 +36,7 @@ State DebugState();
 // Snapshot of CNodeAddress entries for the active quest (quest=true) or waypoint (quest=false) route.
 std::vector<uint32_t> DebugRouteAddrs(bool quest);
 
-// Read-only road-routing bridge for VehicleDriveApi (used by AskForRide.asi).
+// Read-only road-routing bridge for VehicleDriveApi (used by SelfDriving.asi).
 uint32_t CopyWaypointRoute(drive::RoadPoint* outPoints, uint32_t capacity, drive::RouteMeta* outMeta);
 uint32_t PlanRoadRouteNow(float fromX, float fromY, float fromZ, float toX, float toY, drive::RoadPoint* outPoints,
                           uint32_t capacity, float* outReach);

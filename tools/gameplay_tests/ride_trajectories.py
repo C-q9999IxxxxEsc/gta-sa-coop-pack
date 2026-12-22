@@ -69,7 +69,7 @@ class FramePlan:
 
 def planner_exe():
     from . import native
-    mod = native.ROOT / "modpack/mods/ask-for-ride"
+    mod = native.ROOT / "modpack/mods/self-driving"
     return native.compile_cached(
         "ride_trajectories",
         [

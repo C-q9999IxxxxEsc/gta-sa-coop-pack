@@ -1,4 +1,4 @@
-"""Import continuous Ask for Ride logs and legacy slowdown clips for replay."""
+"""Import self-driving recordings and legacy slowdown clips for replay."""
 import argparse
 from collections import Counter
 from dataclasses import asdict
@@ -26,7 +26,7 @@ CONFIG = {
 
 
 class Reader:
-    """RIDELOG versions 1–9, written by ride_incidents.cpp on the game thread."""
+    """RIDELOG versions 1–9, written by recorder.cpp on the game thread."""
     def __init__(self, data, run):
         self.data = memoryview(data)
         self.pos = 0
@@ -179,7 +179,8 @@ class Reader:
         return dict(game_ms=ms, speed_mps=speed, follower_target_mps=target, follower_steer_rad=steer,
                     follower_gas=gas, follower_brake=brake, follower_handbrake=hand,
                     lateral_error_m=lateral, heading_error_rad=heading, expired=expired,
-                    rays_m=rays, guard=("none", "speed_cap", "hard_stop")[guard],
+                    rays_m=rays, guard=("none", "speed_cap", "hard_stop", "none", "none")[guard],
+                    takeover=("none", "none", "none", "manual_input", "shortcut")[guard],
                     target_mps=final, steer_rad=steer_out, gas=gas_out, brake=brake_out,
                     handbrake=hand_out, override_accepted=accepted)
 
@@ -289,7 +290,9 @@ def explain(d, tracks, start_ms):
             c["conflict_prediction_error_m"] = math.hypot(observed[0]-pred.x, observed[1]-pred.y)
             c["predicted_xy"] = [pred.x, pred.y]
             c["observed_xy"] = observed[:2]
-    if not cmd["override_accepted"]:
+    if cmd.get("takeover", "none") != "none":
+        reason = f"player driving (took over with {cmd['takeover'].replace('_', ' ')})"
+    elif not cmd["override_accepted"]:
         reason = "physics override refused"
     elif cmd["guard"] != "none":
         reason = "wall sensor " + cmd["guard"]
@@ -392,11 +395,11 @@ def import_log(path, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("logs", nargs="*", type=Path, help="files or directories; default: %%TEMP%%/AskForRide")
+    parser.add_argument("logs", nargs="*", type=Path, help="files or directories; default: %%TEMP%%/SelfDriving")
     parser.add_argument("--out", type=Path, default=Path("build/ride-incidents"))
     parser.add_argument("--view", action="store_true", help="also build a standalone paths.html per case")
     args = parser.parse_args()
-    paths = args.logs or [Path(os.environ.get("TEMP", tempfile.gettempdir())) / "AskForRide"]
+    paths = args.logs or [Path(os.environ.get("TEMP", tempfile.gettempdir())) / "SelfDriving"]
     files = [p for path in paths for p in (sorted(path.glob("*.ride")) if path.is_dir() else [path])]
     if not files:
         parser.error("no .ride logs found")

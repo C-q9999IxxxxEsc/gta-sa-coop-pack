@@ -212,7 +212,7 @@ def summarize(errors):
 
 def simulator():
     from . import native
-    mod = native.ROOT / "modpack/mods/ask-for-ride"
+    mod = native.ROOT / "modpack/mods/self-driving"
     return native.compile_cached("ride_physics", [native.HERE / "ride_physics.cpp", mod / "vehicle_physics.cpp"],
                                  [mod], optimized=True)
 

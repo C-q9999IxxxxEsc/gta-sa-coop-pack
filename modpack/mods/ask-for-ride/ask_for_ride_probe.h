@@ -29,27 +29,4 @@ struct State {
 
 using GetStateFn = int(__cdecl*)(State* out);
 
-// Additive planner telemetry export. Kept separate from State V1 so existing probes retain their ABI.
-struct PlannerState {
-    uint32_t size;
-    uint8_t enabled;
-    uint8_t active;
-    uint8_t feasible;
-    uint8_t status; // askride::planning::PlanStatus
-    uint32_t candidateCount;
-    uint32_t actorCount;
-    uint32_t objectCount;
-    uint32_t contactRiskCount;
-    uint32_t routeNodes;
-    uint32_t lastPlanMs;
-    float targetSpeedMps;
-    float lateralErrorM;
-    float headingErrorRad;
-    uint8_t selectedProfile; // askride::planning::SpeedProfileKind, 255 if none
-    uint8_t selectedPathFamily; // askride::planning::PathFamily, 255 if none
-    uint16_t reserved;
-    float selectedTargetSpeedMps;
-};
-using GetPlannerStateFn = int(__cdecl*)(PlannerState* out);
-
 }  // namespace askride::probe

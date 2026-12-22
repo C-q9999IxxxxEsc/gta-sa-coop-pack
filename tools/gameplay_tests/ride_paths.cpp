@@ -10,7 +10,7 @@
 #include <type_traits>
 
 namespace {
-using namespace askride::planning;
+using namespace selfdrive::planning;
 
 // Little-endian, length-prefixed frames. See encode() in ride_paths.py.
 struct Reader {

@@ -4,15 +4,19 @@ Record rides, replay them offline and inspect the planner. See the [planner](sel
 
 ## Capture and replay rides
 
-Leave `DebugLogging=0` and press **F6** before asking for a ride.
-The game confirms `RIDE LOG ON`. `RIDE [REC]` appears when the planner starts
+Leave `DebugLogging=0` and press **F6** in the car or on foot.
+The game confirms `DRIVE LOG ON`, and `[REC]` appears when the planner starts
 driving. Recording stays armed until you press **F6** again. Each trip gets its own file, ending
-at arrival, exit or takeover. Press F6 during a ride to start recording at the next replan.
-Change `[Keys] DebugLoggingKey=F6` to rebind the shortcut, or use `OFF` to disable it.
-The shortcut leaves the INI unchanged. `DebugLogging=1` arms recording at startup;
-the old `RecordSlowdowns` setting is ignored.
+at arrival or exit. Press F6 during a trip to start recording at the next replan.
+Change `[Keys] DebugLoggingKey=F6` in `SelfDriving.ini` to rebind the shortcut, or use `OFF` to disable it.
+The shortcut leaves the INI unchanged. `DebugLogging=1` arms recording at startup.
 
-Each file in `%TEMP%\AskForRide` contains every planner replan and the intervening control
+When you take over your own car, the same file continues for 10 seconds. The planner keeps
+planning without steering, so each frame holds its plan next to what you did. The importer marks those
+ticks with `takeover`: `shortcut` when you pressed **I** (you disliked the driving), `manual_input` when you steered or used
+the pedals. They carry `override_accepted: false`, and calibration skips them.
+
+Each file in `%TEMP%\SelfDriving` contains every planner replan and the intervening control
 ticks, including cruising and stops in traffic. Changing the destination keeps the same file.
 While pulled over or waiting for a waypoint, the planner is idle. Recording resumes in the
 same file, and physics replay skips the gap. A size-limit or write error stops recording
@@ -23,11 +27,12 @@ the drive. To limit disk usage, import only the latest file:
 
 ```powershell
 python tools/test.py ask-for-ride/downtown-junction --game --planner --record-ride --instance dist/ride-incidents/instance
-$log = Get-ChildItem "$env:TEMP\AskForRide\*.ride" | Sort-Object LastWriteTime | Select-Object -Last 1
+$log = Get-ChildItem "$env:TEMP\SelfDriving\*.ride" | Sort-Object LastWriteTime | Select-Object -Last 1
 python -m tools.gameplay_tests.ride_incidents $log.FullName --view
 ```
 
-The importer accepts individual files or folders, including legacy slowdown clips, and defaults to `%TEMP%\AskForRide`.
+The importer accepts individual files or folders, including legacy slowdown clips, and defaults to `%TEMP%\SelfDriving`.
+Recordings made before the mods were split are in `%TEMP%\AskForRide`; pass that folder to import them.
 It creates `build/ride-incidents/<case>/` for each file. `--view` adds a standalone `paths.html`.
 To browse all imported cases together or try another speed in one case:
 
@@ -207,7 +212,7 @@ for world in Recording("build/test-runs/<run_id>").snapshots(waypoints=20):
 ```powershell
 python -m tools.gameplay_tests.ride_world build/test-runs --all --output build/ask-for-ride.html
 python -m tools.gameplay_tests.ride_world build/test-runs/<run_id> --paths
-python tools/test.py --native ask-for-ride
+python tools/test.py --native self-driving
 ```
 
 The first command creates one standalone HTML file with a recording picker. Each recording is compressed separately and decompressed by the browser when selected. The picker remembers each recording's frame during the session. Use the frame number box to jump, or append `#run=a065bf2b&frame=328` to the URL to open the stopped-car example. The second command writes an individual `paths.html` next to `world.html`. Both use the repository's LLVM-MinGW toolchain to build the optimized 32-bit replay executable. Opening the finished page requires only a modern browser with `DecompressionStream` support for the combined file.
@@ -222,7 +227,7 @@ The yellow stop marker is a possible endpoint before the first obstruction. A st
 
 Local JSON settings are `clearance_m` (default 0.18), `roadside_m` (default 6.5 per side beyond the outer guide; zero disables this extra search), and `local_preview_m` (default 56, capped at 60 m to match object coverage). With no `solids.json`, the replay uses the coarser object bounds. `--refresh` needs the managed instance referenced by the run summary.
 
-`world_snapshot.h` owns the native snapshot values. `path_generation.h` declares the generators in `askride::planning`:
+`world_snapshot.h` owns the native snapshot values. `path_generation.h` declares the generators in `selfdrive::planning`:
 
 ```cpp
 CandidatePaths GeneratePaths(const WorldSnapshot& world, const GenerationConfig& config);

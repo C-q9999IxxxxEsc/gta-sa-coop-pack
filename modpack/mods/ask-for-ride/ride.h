@@ -23,12 +23,6 @@ enum class DriverResponse : uint8_t {
     RefuseRivalGang,
 };
 
-enum class WaypointState : uint8_t {
-    Present = 0,
-    MissingManualClear,
-    MissingAutoClearedAtArrival,
-};
-
 // Pure helpers (unit-testable without GTA SA).
 // disposition values match pedrob::PedDisposition (0 = Idle, 1 = Friendly).
 bool CanOfferRide(bool playerInVehicle, bool targetInVehicle, bool targetIsDriver, bool hasFreeSeat,
@@ -36,14 +30,6 @@ bool CanOfferRide(bool playerInVehicle, bool targetInVehicle, bool targetIsDrive
 
 DriverResponse EvaluateDriverResponse(int32_t pedType, bool isGang, bool isAlliedGang, bool allowCops,
                                       bool allowRivalGangs);
-
-float RideDistance2D(float ax, float ay, float bx, float by);
-
-bool HasArrivedAtWaypoint(float dist2D, float thresholdMeters = 18.0f);
-
-// Distinguishes manual waypoint clearing from GPS auto-clear upon arrival (issue #20 compatibility).
-WaypointState ClassifyWaypointState(bool hasWaypoint, bool hadDestination, float distToLastDest,
-                                    float arrivalRadiusMeters, float autoClearGraceRadiusMeters);
 
 // Lifecycle called by dllmain / DevHotReload.
 void InitRide(const Config& cfg);
@@ -57,6 +43,5 @@ bool IsBoundToHost();
 
 // Read-only probe snapshot for live gameplay tests.
 int GetProbeState(probe::State* out);
-int GetPlannerProbeState(probe::PlannerState* out);
 
 }  // namespace askride

@@ -176,7 +176,7 @@ class Candidate:
 def generator(source: Path | None = None):
     """Swap in any .cpp implementing GeneratePaths. Compile once per experiment."""
     from . import native
-    mod = native.ROOT / "modpack/mods/ask-for-ride"
+    mod = native.ROOT / "modpack/mods/self-driving"
     implementation = source.resolve() if source else mod / "path_generation.cpp"
     binary = native.compile_cached("ride_paths" + ("_comparison" if source else ""),
                                    [native.HERE / "ride_paths.cpp", implementation, mod / "local_paths.cpp"],

@@ -318,10 +318,10 @@ def deploy(game, report, suite, mod, hot, planner=False):
             binaries.append(f"scripts/{suite.plugin}.asi")
             shutil.copyfile(mod, game / binaries[-1])
         if not hot or suite.plugin == "AskForRide":
-            ini = "[General]\nEnabled=1\nDebug=1\n"
-            if planner:
-                ini += f"\n[Planner]\nDebugLogging={int(report.get('record_ride', False))}\n"
-            (game / f"scripts/{suite.plugin}.ini").write_text(ini)
+            (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
+        if suite.plugin == "AskForRide":
+            (game / "scripts/SelfDriving.ini").write_text(
+                f"ConfigVersion=1000\n[Planner]\nDebugLogging={int(planner and report.get('record_ride', False))}\n")
     report["sha256"] = {name: sha(game / name) for name in binaries}
 
 

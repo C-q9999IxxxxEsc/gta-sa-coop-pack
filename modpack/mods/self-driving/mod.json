@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "self-driving",
+  "name": "Self-driving",
+  "description": "Set a map waypoint in the driver's seat and press I to let the AI drive. Also drives passenger rides.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": true,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "self_driving",
+    "kind": "dll",
+    "out": "SelfDriving.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:modpack/hot-reload", "repo:src/client", "repo:src/client/shared/api"],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32"],
+    "hotReload": true
+  },
+  "install": [
+    {
+      "from": "build:SelfDriving.asi",
+      "to": "scripts/SelfDriving.asi"
+    }
+  ],
+  "configs": [
+    {
+      "from": "SelfDriving.ini",
+      "to": "scripts/SelfDriving.ini",
+      "preserveExisting": true
+    }
+  ]
+}

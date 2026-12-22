@@ -74,18 +74,18 @@ With the **Ask for Ride** sub-mod (`AskForRide.asi`, enabled by default alongsid
 Pedestrian Robbery), aiming on foot at a stopped or slow driver with a free passenger
 seat adds **X** to **Ask for Ride**. Place a marker on the pause map (**ESC -> Map**)
 and the driver will take you there (**Y** to toggle Hurry/Slow Down, **N** to Pull
-Over/Resume, **X** to Stop & Get Out). Cruise speeds, driving styles, arrival radius,
-and custom keys can be tuned in `instance/scripts/AskForRide.ini`.
-The driver now plans around nearby traffic using the vehicle's handling. The
-live planner is always enabled. Debug recording is off by default. Press **F6**
-before boarding to record one trip, or again to stop early. Recordings in
-`%TEMP%\AskForRide` can be large.
+Over/Resume, **X** to Stop & Get Out). Its keys are in `instance/scripts/AskForRide.ini`.
 
-**AI driving from the driver's seat:** In a car or monster truck, set a map
-waypoint, release the driving controls and press **I**. **Y** toggles Hurry.
-Press **I** again, steer, brake or accelerate to take over. The AI stops at
-the destination and hands control back. Set `[Keys] AutoDriveKey=OFF` in
-`instance/scripts/AskForRide.ini` to disable the shortcut, or choose another letter.
+**Self-driving** (`SelfDriving.asi`, enabled by default) drives those rides, and your own car too:
+in a car or monster truck, set a map waypoint, release the driving controls and press **I**.
+**Y** toggles Hurry. Press **I** again, steer, brake or accelerate to take over. The AI stops at
+the destination and hands control back. It drives aggressively around traffic, using the car's
+handling. Speeds, arrival radius and keys are in `instance/scripts/SelfDriving.ini`; set
+`[Keys] AutoDriveKey=OFF` to disable the shortcut. Settings you changed in an older
+`AskForRide.ini` move there by themselves.
+
+Recording is off by default. Press **F6** to record every trip until you press it again. After you
+take over, it records 10 more seconds. Recordings in `%TEMP%\SelfDriving` can be large.
 
 Animated 3D city pigeons roam outdoors across San Andreas (`Pigeons.asi`): press
 **J** to toss bread crumbs and bond pigeons into loyal allies (they automatically
@@ -112,7 +112,7 @@ enabling the native version. Customize burn rates, prices, HUD style, and keys i
 
 Existing `coop/coop.ini`, `modloader/modloader.ini`, `DirectoryLimits.ini`,
 `scripts/WidescreenFix.ini`, `scripts/FairPolice.ini`, `scripts/Gasoline.ini`,
-`scripts/PedRobbery.ini`, `scripts/AskForRide.ini`, and `scripts/Pigeons.ini` inside `instance/` are preserved
+`scripts/PedRobbery.ini`, `scripts/SelfDriving.ini`, `scripts/AskForRide.ini`, and `scripts/Pigeons.ini` inside `instance/` are preserved
 automatically across mod toggles and rebuilds.
 
 ## CLI usage (optional)
@@ -153,6 +153,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Instance.ps1 -Reset
 - Directory limits adjuster: `%TEMP%\DirectoryLimits.log`.
 - Shopping loader: `%TEMP%\ShoppingDatCompatibility.log`.
 - Ped robbery mod: `%TEMP%\PedRobbery.log`.
+- Self-driving: `%TEMP%\SelfDriving.log`.
 - Ask for Ride sub-mod: `%TEMP%\AskForRide.log`.
 - Pigeon flock mod: `%TEMP%\Pigeons.log`.
 - Fair Police: set `Debug=1` in `instance/scripts/FairPolice.ini` to log decisions in `instance/scripts/FairPolice.log`.

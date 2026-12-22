@@ -19,7 +19,7 @@ static_assert(sizeof(Point) == 3*sizeof(double));
 
 // Experimental grade along the predicted heading. Read ONLY the GPS polyline
 // available at rollout start, including when a later frame revises the route.
-double RoadGrade(const std::vector<Point>& road, const askride::planning::VehicleState& state,
+double RoadGrade(const std::vector<Point>& road, const selfdrive::planning::VehicleState& state,
                  double fallback) {
     double best = std::numeric_limits<double>::infinity(), grade = fallback;
     for (size_t i=1; i<road.size(); ++i) {
@@ -39,7 +39,7 @@ double RoadGrade(const std::vector<Point>& road, const askride::planning::Vehicl
 } // namespace
 
 int main(int argc, char** argv) {
-    using namespace askride::planning;
+    using namespace selfdrive::planning;
     if (argc > 2) return 2;
     const std::string_view mode = argc > 1 ? argv[1] : "";
     const bool surface = mode == "--measured-surface" || mode == "--route-surface";

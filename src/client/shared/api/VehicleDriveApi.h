@@ -4,7 +4,7 @@
 //
 // Bridges verified GPS road routing (Gps.cpp / GpsLogic.cpp) and a TTL-expiring physics steering/pedal
 // override inside CCarCtrl::SteerAICarWithPhysics (Vehicles.cpp) to optional driving sub-mods such as
-// AskForRide.asi.
+// SelfDriving.asi.
 #include <cstdint>
 #include "shared/api/RoadGeometry.h"
 

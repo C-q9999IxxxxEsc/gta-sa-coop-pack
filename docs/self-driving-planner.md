@@ -8,10 +8,9 @@ refresh the co-op physics override.
 The planner applies a selected trajectory only when its hard feasibility checks pass. If route
 geometry is missing, no safe candidate is available, or the plan expires, it brakes and retries;
 it does not execute the planner's minimum-violation fallback or switch to another controller.
-`AskForRideGetPlannerStateV1` exposes current planner status and candidate/actor counts
-without changing the original probe-state ABI.
+`SelfDrivingGetPlannerStateV1` exposes current planner status and candidate/actor counts.
 
-[Settings](ask-for-ride.md#settings) are in `scripts/AskForRide.ini`.
+[Settings](self-driving.md#settings) are in `scripts/SelfDriving.ini`.
 
 Both cutoff modes score tracking error and skidding independently of `ComfortWeight`. The tracking
 cost adds 0.05 times the squared peak error in metres up to the cutoff and 3 times the fraction

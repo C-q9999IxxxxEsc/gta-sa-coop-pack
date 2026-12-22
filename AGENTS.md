@@ -14,5 +14,5 @@
 - For launch, networking, entity ownership, and source locations, see [co-op architecture](docs/coop-architecture.md).
 - For live repro commands and prior runs, see the [gameplay testing roadmap](docs/gameplay-testing-roadmap.md). For NPC task timelines and test diagrams, see [gameplay test architecture](docs/gameplay-test-architecture.md).
 - For Fair Police behavior, CLEO findings, and dispatch decisions, see the [implementation spec](docs/fair-police.md). For Gasoline Mod, see [gasoline-mod.md](docs/gasoline-mod.md).
-- For the Ask for Ride AI driver, see [settings and controls](docs/ask-for-ride.md), the [planner](docs/self-driving-planner.md), [recording and simulation tools](docs/self-driving-tools.md) and the [vehicle model](docs/self-driving-physics.md).
+- For the self-driving mod, see [settings and controls](docs/self-driving.md), the [planner](docs/self-driving-planner.md), [recording and simulation tools](docs/self-driving-tools.md) and the [vehicle model](docs/self-driving-physics.md).
 - For mod development, deployment, and hot reload, see the [maintainer guide](modpack/README.md). For release checks, see [modpack testing](modpack/TESTING.md).

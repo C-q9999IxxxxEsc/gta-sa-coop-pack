@@ -1,28 +1,13 @@
 # Ask for Ride (`AskForRide.asi`)
 
 `ask-for-ride` is a sub-mod for **Pedestrian Robbery & Talk** (`ped-robbery`, `PedRobbery.asi`).
-`PedRobbery.asi` provides the driver targeting interface, bottom-right RDR2-style HUD, speech/subtitles, and SA:COOP ped ownership handoff; `AskForRide.asi` owns the passenger ride states and a self-driving controller that follows the GPS road route.
-
-- [Planner](self-driving-planner.md): how the car decides where to go.
-- [Tools](self-driving-tools.md): recording, replay, simulation and the viewer.
-- [Vehicle model](self-driving-physics.md): the axle model and its calibration.
-
-## Driver-seat AI
-
-Set a pause-map waypoint while driving a car or monster truck. Release the driving controls
-and press **I** to start. Press **Y** to change pace, or **I** again to take over.
-Steering, pedals, handbrake, exit, losing control of the car or clearing a distant waypoint
-also ends the trip. At arrival the planner brakes to a stop before disengaging.
-The existing passenger controls stay available during NPC rides.
-
-`[Keys] AutoDriveKey=I` in `scripts/AskForRide.ini` changes the toggle. Use `OFF` to
-disable it. Existing INIs without the key use **I**. Driving always starts in manual mode.
+`PedRobbery.asi` provides the driver targeting interface, bottom-right RDR2-style HUD, speech/subtitles, and SA:COOP ped ownership handoff. `AskForRide.asi` owns the passenger ride states. [`SelfDriving.asi`](self-driving.md) drives the car.
 
 ## Mod dependency & decoupling
 
-- Declared in [modpack/mods/ask-for-ride/mod.json](../modpack/mods/ask-for-ride/mod.json) with `"dependsOn": ["ped-robbery"]` and `"defaultEnabled": true`.
+- Declared in [modpack/mods/ask-for-ride/mod.json](../modpack/mods/ask-for-ride/mod.json) with `"dependsOn": ["ped-robbery", "self-driving"]` and `"defaultEnabled": true`.
 - Disabling `ask-for-ride` leaves `PedRobbery.asi` fully functional without any ride prompts (falling back to `"Wave On"` / `"Farewell"`).
-- Disabling `ped-robbery` in the launcher or CLI automatically disables `ask-for-ride`; enabling `ask-for-ride` automatically enables `ped-robbery`.
+- Disabling `ped-robbery` or `self-driving` in the launcher or CLI automatically disables `ask-for-ride`; enabling `ask-for-ride` automatically enables both. `self-driving` works without the other two.
 
 ## PedRobbery Extension API (`PedRobberyGetHostApiV1`)
 
@@ -31,74 +16,27 @@ The versioned C ABI lives in [modpack/mods/ped-robbery/ped_robbery_api.h](../mod
 - **Host export**: `PedRobbery.asi` exports `PedRobberyGetHostApiV1(uint32_t size, uint32_t version)` returning `const pedrob::api::HostApi*`.
 - **Lazy binding & load-order independence**: `AskForRide.asi` never calls into `PedRobbery.asi` from `DllMain`. Instead, it binds on its main-thread tick (`TickHostBinding`), checking `PedRobbery.asi` first and falling back to `CreateToolhelp32Snapshot` for `DevHotReload.asi` shadow-copied `PedRobbery.*.dll` binaries.
 - **Bidirectional hot-reload safety**:
-  - When `AskForRide.asi` reloads, `HotReloadShutdown()` releases any active driver back to ambient traffic (`clearControlOverride` + `CAR_WANDER_RANDOMLY`) and calls `host->unregisterExtension(token)`.
+  - When `AskForRide.asi` reloads, `HotReloadShutdown()` releases any active driver back to ambient traffic (`release` + `CAR_WANDER_RANDOMLY`) and calls `host->unregisterExtension(token)`.
   - When `PedRobbery.asi` reloads, `ShutdownInteraction()` calls `ext->onHostShutdown()` on all extensions before unloading, so `AskForRide.asi` drops its cached `HostApi*` and re-binds cleanly on the next tick.
-
-## Co-op GPS & Physics Drive Bridge (`CoopGetVehicleDriveApiV1`)
-
-Defined in [src/client/shared/api/VehicleDriveApi.h](../src/client/shared/api/VehicleDriveApi.h) and implemented in [Gps.cpp](../src/client/features/waypoint/Gps.cpp) and [Vehicles.cpp](../src/client/entities/vehicle/Vehicles.cpp):
-
-- **`copyWaypointRoute` / `planRoadRoute`**: copies 3D points from A* over `ThePaths` (`0x96F050`). The radar and driver both interpolate road elevation at the car's position. A bridge more than 3.5 m above or below the vehicle cannot keep the route locked just because its XY coordinates match. A short lane change on the same road keeps the route stable. Map pins only specify XY; when two roads overlap exactly, place the pin a little farther along the intended road.
-- **Road search marks**: the nearest-node search clears and sets `0x200` in `CPathNode` flags (1.0 US `0x44F926`, `0x44F9C9`, `0x44FA96`, `0x44FB3B`). This temporary marker can persist around the player. Rejecting marked nodes put the junction pickup on the opposite carriageway about 18 m away. GPS ignores the marker while still filtering water, parking and roadblocks.
-- **`setControlOverride` / `clearControlOverride`**: installs a short-TTL (250 ms) override inside `Vehicles.cpp`'s existing hook on `CCarCtrl::SteerAICarWithPhysics` (`0x437C20`), writing `CVehicle::m_fSteerAngle` (`+0x494`), `m_fGasPedal` (`+0x49C`), `m_fBrakePedal` (`+0x4A0`), and `bIsHandbrakeOn` (`+0x428` bit 5) directly inside GTA's physics loop without fighting GTA's stock AI. The 250 ms TTL ensures hot-reloads or crashes never leave a vehicle stuck under stale controls.
-
-The separate `CoopGetPlayerDriveApiV1` export uses the same API layout. GTA 1.0 US calls
-`CAutomobile::ProcessControlInputs` (`0x6AD690`) through the virtual call at `0x6B4CD4`.
-The hook lets GTA process inputs first, then applies the command only while the local player
-remains the driver of the same owned car. Manual input and forced braking take priority.
-Both NPC rides and driver-seat AI need the bridge. Without it the request is refused with a message.
-If the game rejects a command mid-trip, the trip ends.
+  - When `SelfDriving.asi` reloads, the active ride ends and the driver returns to traffic.
 
 ## Settings
 
 `scripts/AskForRide.ini` is preserved on update. Missing settings use the defaults below; unknown settings are ignored.
+Speeds, arrival distance and recording are in [`SelfDriving.ini`](self-driving.md#settings).
 
 | Setting | Default | Purpose |
 |---|---:|---|
 | **General** | | |
 | `Enabled` | `1` | Load the mod. |
-| `ArrivalRadius` | `18.0` | Distance from the waypoint that counts as arrived, in metres. |
-| `WaypointAutoClearGraceRadius` | `45.0` | A waypoint that disappears within this distance counts as arrival, in metres. |
 | `BoardingTimeoutSeconds` | `14.0` | Time allowed to reach the passenger seat. |
 | `AllowCops` | `0` | Let police officers accept rides. |
 | `AllowRivalGangs` | `0` | Let rival gang drivers accept rides. |
-| **Planner** | | |
-| `DebugLogging` | `0` | Arm recording when the plugin loads. |
-| `MaxLogMiB` | `256` | Maximum size of each `.ride` file, in MiB (1–1024). |
-| `HardPredictedCollisions` | `0` | With `1`, reject paths that conflict with predicted traffic. With `0`, only charge a cost. |
-| `HardStaticObstacles` | `1` | Reject paths whose swept volume hits sampled static collision geometry. |
-| `HardTrackingCutoff` | `1` | Reject peak tracking error above 3 m. With `0`, charge 0.10 per excess metre instead. |
-| `PreviousTailPenalty` | `0.15` | Extra cost for continuing the previous trajectory. |
-| `LaneCenteringWeight` | `1.10` | Cost of lateral deviation from the preferred lane. The opposing-lane cost is separate. |
-| `DynamicRiskBufferMeters` | `0.55` | Extra clearance around predicted vehicles and pedestrians, in addition to prediction uncertainty. |
-| `DynamicRiskWeight` | `2.50` | Weight of the cost for entering that buffer (`dynRisk`). |
-| `ComfortWeight` | `0.04` | Weight of acceleration, jerk, lateral acceleration and rapid steering (`comf`). |
-| `SpeedWeight` | `2.50` | Weight of the shortfall below the requested speed (`spd`). |
-| `ProgressWeight` | `6.50` | Reward for distance travelled along a candidate path (`prog`). |
-| `StaticBufferWeight` | `1.00` | Weight of the soft static-obstacle clearance cost (`stBuf`). |
-| `ReplanIntervalMs` | `75` | Time between plans. Controls still refresh every tick. |
-| `HorizonSeconds` | `2.5` | How far ahead trajectories are rolled out. |
-| `PredictionRangeMeters` | `100.0` | Range for sampling and predicting traffic. |
-| `NormalSpeedMps` | `18.0` | Requested speed. |
-| `HurrySpeedMps` | `45.0` | Requested speed in Hurry. The axle model extrapolates above 31.3 m/s. |
-| `MaxLateralAccelMps2` | `10.5` | Cornering limit. |
-| `RoadsideSearchMeters` | `6.5` | Search distance beyond the outer lane guides. |
-| `RoadsideCandidateOffsetMeters` | `2.0` | Position of the extra shoulder and oncoming-side candidates. |
-| `HardVehicleMarginMeters` | `0.15` | Hard margin to vehicles, when predicted collisions are hard. |
-| `HardPedMarginMeters` | `0.40` | Hard margin to pedestrians, when predicted collisions are hard. |
-| `FollowCrossTrackGain` | `0.80` | Steering response to lateral error. |
-| `FollowHeadingGain` | `1.05` | Steering response to heading error. |
-| `FollowSpeedKp` | `3.8` | Pedal response to speed error. |
 | **Keys** | | |
 | `AskRideKey` | `HOST` | Ask for a ride. `HOST` uses the matching PedRobbery key. |
 | `HurryKey` | `HOST` | Toggle Hurry. |
 | `PullOverKey` | `HOST` | Pull over or resume. |
 | `ExitKey` | `HOST` | Cancel, or stop and get out. |
-| `AutoDriveKey` | `I` | Toggle driver-seat AI. `OFF` disables it. |
-| `DebugLoggingKey` | `F6` | Start or stop a recording. `OFF` disables it. |
-
-THREAD, UNSTICK and clearance recovery use stricter traffic checks than ordinary driving. See
-[driving modes](self-driving-planner.md#driving-modes).
 
 ## Ride states and controls
 
@@ -113,7 +51,7 @@ THREAD, UNSTICK and clearance recovery use stricter traffic checks than ordinary
 
 ## Coexistence with Waypoint Auto-Clear (#20)
 
-`AskForRide.asi` reads the map waypoint (`FrontEndMenuManager + 0x2C`, `CRadar::ms_RadarTrace`) read-only. When `Waypoint.cpp` auto-clears the custom map waypoint on arrival, `ClassifyWaypointState()` recognizes disappearance within `WaypointAutoClearGraceRadius` (default `45.0` m) as arrival and smoothly stops the vehicle instead of treating it as a manual waypoint cancellation.
+`AskForRide.asi` reads the map waypoint (`FrontEndMenuManager + 0x2C`, `CRadar::ms_RadarTrace`) read-only. When `Waypoint.cpp` auto-clears the custom map waypoint on arrival, `ClassifyWaypointState()` recognizes disappearance within `WaypointAutoClearGraceRadius` from `SelfDriving.ini` (default `45.0` m) as arrival and smoothly stops the vehicle instead of treating it as a manual waypoint cancellation.
 
 ## Live regressions
 
@@ -143,4 +81,4 @@ Run `python tools/test.py --diagnose build/test-runs/<run_id>`. For a stall (bel
 Run `python -m tools.gameplay_tests.traffic_map build/test-runs/<run_id>` to write `stop.svg` beside the timeline. Forward is up. The diagram shows relative positions, motion trails, the pursuit target and world rays. Symbols approximate vehicle size. A change in `driver_seated`, `driver_state` or `driver_health` can distinguish a driver leaving the car from a navigation failure.
 
 - `nearby` covers vehicles and live on-foot pedestrians within 38 m horizontally and 6 m vertically. `ahead`, `right` and `dz` are relative metres; `rel_fwd` and `rel_right` are relative m/s. Track a person or vehicle by kind and pool handle. `heading` is in radians.
-- `AskForRideGetPlannerStateV1` reports live planner status, candidate and world-snapshot counts, selected path/profile and target speed. The V1 ride-state layout remains stable; its retired recovery fields are reserved and always zero.
+- `SelfDrivingGetPlannerStateV1` reports live planner status, candidate and world-snapshot counts, selected path/profile and target speed. The V1 ride-state layout remains stable; its retired recovery fields are reserved and always zero.

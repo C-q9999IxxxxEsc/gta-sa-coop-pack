@@ -28,11 +28,11 @@ struct AskForRideObstacleAvoidance final : Scenario {
     pedrob::api::SetProbeInputFn setInput = nullptr;
     pedrob::api::GetProbeStateFn getPedRobState = nullptr;
     askride::probe::GetStateFn getRideState = nullptr;
-    askride::probe::GetPlannerStateFn getPlannerState = nullptr;
+    selfdrive::probe::GetPlannerStateFn getPlannerState = nullptr;
 
     pedrob::api::ProbeState prState{};
     askride::probe::State rideState{};
-    askride::probe::PlannerState plannerState{};
+    selfdrive::probe::PlannerState plannerState{};
 
     bool sawPlannerDuringPed = false;
     bool pedSurvived = false;
@@ -83,8 +83,8 @@ struct AskForRideObstacleAvoidance final : Scenario {
                                                                                   "PedRobberyGetProbeStateV1");
             getRideState = pedride::FindModExport<askride::probe::GetStateFn>(L"AskForRide", L"AskForRide.asi",
                                                                               "AskForRideGetProbeStateV1");
-            getPlannerState = pedride::FindModExport<askride::probe::GetPlannerStateFn>(
-                L"AskForRide", L"AskForRide.asi", "AskForRideGetPlannerStateV1");
+            getPlannerState = pedride::FindModExport<selfdrive::probe::GetPlannerStateFn>(
+                L"SelfDriving", L"SelfDriving.asi", "SelfDrivingGetPlannerStateV1");
             if (!setInput || !getPedRobState || !getRideState || !getPlannerState) return false;
             if (!RefreshStates() || !rideState.boundToHost) return false;
             if (!fixture.Stream({445, 21, 23})) return false;

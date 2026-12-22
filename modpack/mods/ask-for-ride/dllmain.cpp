@@ -64,16 +64,10 @@ void WriteLog(const char* status, const askride::Config& cfg, bool hookTick) {
     std::fprintf(f,
                  "AskForRide.asi status: %s (PID %lu)\n"
                  "Enabled: %s\n"
-                 "Speeds: Normal=%.1f Hurry=%.1f m/s\n"
-                 "ArrivalRadius: %.1fm (WaypointAutoClearGrace: %.1fm)\n"
                  "Hook: GameProcess=%s\n",
                  status,
                  static_cast<unsigned long>(GetCurrentProcessId()),
                  cfg.enabled ? "YES" : "NO",
-                 cfg.planner.normalSpeedMps,
-                 cfg.planner.hurrySpeedMps,
-                 cfg.arrivalRadius,
-                 cfg.waypointAutoClearGraceRadius,
                  hookTick ? "OK" : "FAILED");
     std::fclose(f);
 }
@@ -105,10 +99,6 @@ __declspec(dllexport) int __cdecl AskForRideGetProbeStateV1(askride::probe::Stat
     return askride::GetProbeState(out);
 }
 
-__declspec(dllexport) int __cdecl AskForRideGetPlannerStateV1(askride::probe::PlannerState* out) {
-    return askride::GetPlannerProbeState(out);
-}
-
 __declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() {
     return hotreload::kApiVersion;
 }
@@ -120,9 +110,8 @@ __declspec(dllexport) bool __cdecl HotReloadInit(const hotreload::HotReloadConte
     askride::TickHostBinding();
     if (ctx->logFn) {
         char msg[160];
-        std::snprintf(msg, sizeof(msg), "Init gen=%u enabled=%d bound=%d speed=%.0f/%.0f",
-                      ctx->generation, cfg.enabled ? 1 : 0, askride::IsBoundToHost() ? 1 : 0,
-                      cfg.planner.normalSpeedMps, cfg.planner.hurrySpeedMps);
+        std::snprintf(msg, sizeof(msg), "Init gen=%u enabled=%d bound=%d",
+                      ctx->generation, cfg.enabled ? 1 : 0, askride::IsBoundToHost() ? 1 : 0);
         ctx->logFn("AskForRide", msg);
     }
     return true;
@@ -134,8 +123,7 @@ __declspec(dllexport) void __cdecl HotReloadOnConfigChanged(const hotreload::Hot
     askride::ReloadRideConfig(cfg);
     if (ctx->logFn) {
         char msg[160];
-        std::snprintf(msg, sizeof(msg), "Config reloaded enabled=%d speed=%.0f/%.0f arrival=%.1fm",
-                      cfg.enabled ? 1 : 0, cfg.planner.normalSpeedMps, cfg.planner.hurrySpeedMps, cfg.arrivalRadius);
+        std::snprintf(msg, sizeof(msg), "Config reloaded enabled=%d", cfg.enabled ? 1 : 0);
         ctx->logFn("AskForRide", msg);
     }
 }

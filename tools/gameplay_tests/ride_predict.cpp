@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace {
-using namespace askride::planning;
+using namespace selfdrive::planning;
 
 struct Reader {
     const char* data;
@@ -121,7 +121,7 @@ void RunBatch(Reader in) {
     // Caller-side sliding history window (kept strictly outside PredictWorld).
     std::deque<WorldSnapshot> historyStorage;
     std::vector<const WorldSnapshot*> historyPtrs;
-    historyPtrs.reserve(askride::kPlannerHistory);
+    historyPtrs.reserve(selfdrive::kPlannerHistory);
 
     for (uint32_t fi = 0; fi < frameCount; ++fi) {
         WorldSnapshot cur = in.ReadSnapshot();
@@ -156,7 +156,7 @@ void RunBatch(Reader in) {
             }
         }
         historyStorage.push_back(std::move(cur));
-        while (historyStorage.size() > askride::kPlannerHistory) historyStorage.pop_front();
+        while (historyStorage.size() > selfdrive::kPlannerHistory) historyStorage.pop_front();
     }
     if (in.left != 0) throw std::runtime_error("trailing bytes in prediction packet");
     std::fflush(stdout);

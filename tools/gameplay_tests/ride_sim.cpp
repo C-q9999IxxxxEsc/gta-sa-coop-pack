@@ -23,7 +23,7 @@
 #include <vector>
 
 namespace {
-using namespace askride::planning;
+using namespace selfdrive::planning;
 
 constexpr float kPi = 3.14159265358979323846f;
 
@@ -635,7 +635,7 @@ void RunSimulation(Reader in) {
         for (double& g : plantPhys.vehicle.partialGasMps2) g *= thrustScale;
     }
 
-    auto config = askride::MakePlannerConfig({}, hurry);
+    auto config = selfdrive::MakePlannerConfig({}, hurry);
     if (replanMs) config.replanIntervalMs = replanMs;
     config.prediction.model = static_cast<PredictionModel>(predModelRaw);
     ApplyConfigOverrides(configOverrides, config.path, config.prediction, config.trajectory, config.follow);
@@ -659,7 +659,7 @@ void RunSimulation(Reader in) {
 
     SolidPart egoPart = BoundsToPart(egoTemplate.profile.bounds.value_or(DefaultEgoBounds()));
 
-    askride::PlannerRuntimeState planner;
+    selfdrive::PlannerRuntimeState planner;
     float lastSteer = egoTemplate.steerRad;
     size_t routeCursor = 0;
     float lastGas = 0.f;
@@ -891,13 +891,13 @@ void RunSimulation(Reader in) {
             config.replanIntervalMs = due ? 0 : UINT32_MAX;
         }
         float planUs = 0.f, followUs = 0.f;
-        askride::PlannerRuntimeOutput fol{};
+        selfdrive::PlannerRuntimeOutput fol{};
         if (arrived) {
-            askride::ResetLivePlanner(planner);
+            selfdrive::ResetLivePlanner(planner);
             fol.control = {0.f, 0.f, 1.f, std::abs(st.speedMps) < .25, smoothGrade};
         } else {
             auto t0 = std::chrono::steady_clock::now();
-            fol = askride::StepPlanner(w.ego, [&] { return w; }, 1, hurry, config, planner, gameMs, false, false);
+            fol = selfdrive::StepPlanner(w.ego, [&] { return w; }, 1, hurry, config, planner, gameMs, false, false);
             float us = std::chrono::duration<float, std::micro>(std::chrono::steady_clock::now() - t0).count();
             (fol.replanned ? planUs : followUs) = us;
         }

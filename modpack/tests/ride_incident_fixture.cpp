@@ -1,11 +1,11 @@
 // Exercise the plugin's actual writer without GTA. TEMP points at an isolated test directory.
 #include "planner_driver.h"
-#include "ride_incidents.h"
+#include "recorder.h"
 #include <cassert>
 
 int main() {
-    using namespace askride;
-    using namespace askride::planning;
+    using namespace selfdrive;
+    using namespace selfdrive::planning;
     Config settings;
     PlannerRuntimeState state;
     state.history.emplace_back();
@@ -91,9 +91,15 @@ int main() {
     for (unsigned ms = 20000; ms < 21000; ms += 100) observe(ms, 8);
     log.Stop();
     assert(!log.TakeError());
-    // A takeover ends one file. The next trip records without re-arming.
+    // The same file continues while the player drives. The next trip records without re-arming.
     log.Arm(64 * 1024);
-    for (unsigned ms = 30000; ms < 31000; ms += 100) observe(ms, 7);
+    for (unsigned ms = 30000; ms < 30400; ms += 100) observe(ms, 7);
+    applied.takeover = Takeover::Shortcut;
+    applied.usingDirectPhysics = false;
+    applied.steerAngle = .25f;
+    for (unsigned ms = 30400; ms < 31000; ms += 100) observe(ms, 7);
+    applied.takeover = Takeover::None;
+    applied.usingDirectPhysics = true;
     log.EndTrip();
     assert(log.Enabled() && !log.Recording());
     for (unsigned ms = 32000; ms < 33000; ms += 100) observe(ms, 6);

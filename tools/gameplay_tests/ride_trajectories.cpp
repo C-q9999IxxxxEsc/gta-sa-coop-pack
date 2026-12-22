@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace {
-using namespace askride::planning;
+using namespace selfdrive::planning;
 
 struct Reader {
     const char* data;
@@ -144,7 +144,7 @@ void RunBatch(Reader in) {
     uint32_t stride = std::max<uint32_t>(1, in.Get<uint32_t>());
     uint32_t frameCount = in.Get<uint32_t>();
 
-    auto config = askride::MakePlannerConfig();
+    auto config = selfdrive::MakePlannerConfig();
     config.prediction.model = static_cast<PredictionModel>(predModelRaw);
     if (desiredSpeedMps > 0.f) config.trajectory.desiredSpeedMps = desiredSpeedMps;
 
@@ -216,7 +216,7 @@ void RunBatch(Reader in) {
         cur.objects.shrink_to_fit();
         cur.road.waypoints.clear();
         historyStorage.push_back(std::move(cur));
-        while (historyStorage.size() > askride::kPlannerHistory) historyStorage.pop_front();
+        while (historyStorage.size() > selfdrive::kPlannerHistory) historyStorage.pop_front();
     }
     if (in.left != 0) throw std::runtime_error("trailing bytes in trajectory packet");
     std::fflush(stdout);

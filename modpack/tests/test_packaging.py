@@ -62,21 +62,6 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(cfg.get("Keys", "AntagonizeKey"), "N")
         self.assertEqual(cfg.get("Keys", "DefuseKey"), "X")
 
-    def test_default_ask_for_ride_ini_is_valid(self):
-        cfg = configparser.ConfigParser()
-        cfg.read(ROOT / "modpack/mods/ask-for-ride/AskForRide.ini", encoding="utf-8")
-        self.assertEqual(cfg.get("General", "Enabled"), "1")
-        self.assertAlmostEqual(cfg.getfloat("General", "ArrivalRadius"), 18.0)
-        self.assertAlmostEqual(cfg.getfloat("General", "WaypointAutoClearGraceRadius"), 45.0)
-        self.assertFalse(cfg.has_section("DriverAI"))
-        self.assertFalse(cfg.has_option("Planner", "Enabled"))
-        self.assertAlmostEqual(cfg.getfloat("Planner", "NormalSpeedMps"), 18.0)
-        self.assertEqual(cfg.get("Keys", "AskRideKey"), "HOST")
-        self.assertEqual(cfg.get("Keys", "AutoDriveKey"), "I")
-        self.assertEqual(cfg.get("Keys", "HurryKey"), "HOST")
-        self.assertEqual(cfg.get("Keys", "PullOverKey"), "HOST")
-        self.assertEqual(cfg.get("Keys", "ExitKey"), "HOST")
-
     def test_default_directory_limits_ini_is_valid(self):
         cfg = configparser.ConfigParser()
         cfg.read(ROOT / "modpack/directory-limits/DirectoryLimits.ini", encoding="utf-8")

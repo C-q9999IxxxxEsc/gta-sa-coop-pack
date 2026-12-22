@@ -60,7 +60,7 @@ class PredActor:
 
 def predictor():
     from . import native
-    mod = native.ROOT / "modpack/mods/ask-for-ride"
+    mod = native.ROOT / "modpack/mods/self-driving"
     return native.compile_cached(
         "ride_predict",
         [native.HERE / "ride_predict.cpp", mod / "world_prediction.cpp"],

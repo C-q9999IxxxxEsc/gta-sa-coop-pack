@@ -14,6 +14,7 @@
 #include "shared/game/Script.h"
 #include "../../../modpack/mods/ask-for-ride/ask_for_ride_probe.h"
 #include "../../../modpack/mods/ped-robbery/ped_robbery_api.h"
+#include "../../../modpack/mods/self-driving/self_driving_probe.h"
 
 namespace coop::test::pedride {
 

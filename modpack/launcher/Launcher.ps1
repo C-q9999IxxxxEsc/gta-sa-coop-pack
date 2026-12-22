@@ -643,6 +643,13 @@ try {
                 }
             } catch {}
         }
+        # A mod selected earlier may since have gained a dependency, for example after a split.
+        do {
+            $before = $preferredSet.Count
+            foreach ($c in $script:components) {
+                if ($preferredSet.Contains($c.id)) { foreach ($d in $c.dependsOn) { [void]$preferredSet.Add($d) } }
+            }
+        } while ($preferredSet.Count -gt $before)
 
         $script:suppressCheck = $true
         try {

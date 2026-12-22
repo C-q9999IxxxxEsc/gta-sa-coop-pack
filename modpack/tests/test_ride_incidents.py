@@ -14,13 +14,13 @@ class IncidentTests(unittest.TestCase):
     def test_native_logs_import_and_replay(self):
         if not native.build.CXX.exists():
             self.skipTest("requires repository llvm-mingw")
-        mod = native.ROOT / "modpack/mods/ask-for-ride"
+        mod = native.ROOT / "modpack/mods/self-driving"
         exe = native.compile_cached("incident_fixture", [
-            native.TESTS / "ride_incident_fixture.cpp", mod / "ride_incidents.cpp"], [mod])
+            native.TESTS / "ride_incident_fixture.cpp", mod / "recorder.cpp"], [mod])
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             subprocess.run([exe], env=dict(os.environ, TEMP=temp, TMP=temp), check=True)
-            logs = list((root / "AskForRide").glob("*.ride"))
+            logs = list((root / "SelfDriving").glob("*.ride"))
             self.assertEqual(len(logs), 5)
             full, paused, first, second, capped = sorted(logs)
             out, summary = ride_incidents.import_log(full, root)
@@ -67,6 +67,13 @@ class IncidentTests(unittest.TestCase):
             self.assertEqual(len(samples[11].inputs), 2)
             trips = [ride_incidents.Reader(log.read_bytes(), log.stem).read()[2] for log in (first, second)]
             self.assertEqual([(w[0]["game_ms"], len(w)) for w in trips], [(30000, 5), (32000, 5)])
+            out, _ = ride_incidents.import_log(first, root)
+            rows = [json.loads(line) for line in (out / "decisions.jsonl").read_text().splitlines()]
+            ticks = [tick for row in rows for tick in row["ticks"]]
+            self.assertEqual([t["takeover"] for t in ticks], ["none"] * 4 + ["shortcut"] * 6)
+            self.assertEqual({t["steer_rad"] for t in ticks[4:]}, {.25})
+            self.assertEqual({t["guard"] for t in ticks}, {"none"})
+            self.assertEqual(rows[-1]["reason"], "player driving (took over with shortcut)")
             self.assertLessEqual(capped.stat().st_size, 8192)
             _, limited = ride_incidents.import_log(capped, root)
             self.assertGreater(limited["frames"], 0)

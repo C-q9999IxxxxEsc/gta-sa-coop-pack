@@ -128,6 +128,8 @@ flowchart TD
 
 The [session owner](../tools/gameplay_tests/warm.py) holds the Windows job between commands. The [reload check](../tools/gameplay_tests/reload.py) uses the host's successful load record, the PID-specific shadow directory and the bytes of the requested ASI. Every mod iteration gets a fresh generation, including unchanged builds, to clear dispatch state. The probe creates a fresh scenario object and drops it after reset. GTA's world and clock continue between runs; use a cold run when testing save-load behavior.
 
+`request.txt` holds the case, run ID and shadow DLL on its first line. An optional second line reaches the case as `Args()`. Pass per-run input there, not in an environment variable: a running GTA keeps the environment it started with. [Route batches](gameplay-testing-roadmap.md#batches-of-self-driving-routes) use it, and [route_batch.py](../tools/gameplay_tests/route_batch.py) replaces a game that can't be reused instead of ending the batch.
+
 ### From a live incident to offline replay
 
 [Trace.h](../tools/gameplay_tests/Trace.h) provides the rolling buffer, checksummed binary I/O, bounded reader and reduction trials. Each adapter supplies a versioned header, tick layout, input validation and independent decision checks. [capture.py](../tools/gameplay_tests/capture.py) checks the run ID, version, size and checksum before the live verifier relates the capture to the scenario. Replaying a directory requires exactly one primary capture.

@@ -1,7 +1,7 @@
 """Incidents from recorded rides that the driver must handle. Known failures are marked as expected failures.
 
-Clips live in modpack/tests/ride_clips or, for the larger ones, in the folder named by RIDE_CLIPS. Without
-its clip a test is skipped. An unexpected success means every start passes now: remove the entry from BROKEN.
+Clips live in modpack/tests/ride_clips. RIDE_CLIPS can name a folder with more, such as a new clip that is not
+committed yet. Without its clip a test is skipped. An unexpected success means every start passes now: remove the entry from BROKEN.
 """
 import math
 import os

@@ -90,11 +90,10 @@ the GPS preview available at each rollout's start. Neither mode simulates collis
 `modpack/tests/test_ride_encounters.py` replays recorded incidents with the shipped settings and the target
 speed of the recording. Contacts, wide exits, getting stuck and turning round are driven in the simulator from
 several starts, and all of them must pass. Incidents that the simulator does not repeat reliably are checked
-one replan at a time against where the other car really went. Point `RIDE_CLIPS` at the folder with the
-clips; tests without a clip are skipped:
+one replan at a time against where the other car really went. The clips are in `modpack/tests/ride_clips`; set
+`RIDE_CLIPS` to a folder to try clips that are not committed. Tests without a clip are skipped:
 
 ```powershell
-$env:RIDE_CLIPS = "C:\path\to\clips"
 python -m unittest modpack.tests.test_ride_encounters
 ```
 

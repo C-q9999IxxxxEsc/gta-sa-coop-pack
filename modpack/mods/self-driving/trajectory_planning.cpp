@@ -25,7 +25,14 @@ struct RouteGuide {
         Vec2 p;
         float s{};
     };
+    struct Leg {
+        size_t from{};
+        Vec2 axis;
+        float length{};
+    };
     std::vector<Point> points;
+    std::vector<Leg> legs;            // between points, without degenerate ones
+    size_t lastLeg{};                 // index into points; a tiny tail must not defeat the overshoot check
     float leftForwardLimitM = -2.7f;  // further left is the opposing side
 
     bool Project(Vec2 posRel, float& outS, float& outLat) const;
@@ -50,32 +57,32 @@ RouteGuide BuildRouteGuide(const RoadAhead& road, Vec3 origin, float rangeM) {
         float sVal = std::min(sMax, sMin + i * stepM);
         out.points.push_back({guide.At(sVal), sVal});
     }
+    out.lastLeg = out.points.size() - 2;
+    while (out.lastLeg > 0 && Length(out.points[out.lastLeg + 1].p - out.points[out.lastLeg].p) < 0.05f) --out.lastLeg;
+    for (size_t i = 0; i <= out.lastLeg; ++i) {
+        const Vec2 delta = out.points[i + 1].p - out.points[i].p;
+        const float length = Length(delta);
+        if (length >= 0.05f) out.legs.push_back({i, delta * (1.f / length), length});
+    }
     return out;
 }
 
 bool RouteGuide::Project(Vec2 posRel, float& outS, float& outLat) const {
     if (points.size() < 2) return false;
-    // Last non-degenerate segment, so a tiny tail doesn't defeat the overshoot check.
-    size_t lastSeg = points.size() - 2;
-    while (lastSeg > 0 && Length(points[lastSeg + 1].p - points[lastSeg].p) < 0.05f) --lastSeg;
-
     float bestD = 1e9f;
     bool found = false;
-    for (size_t i = 0; i <= lastSeg; ++i) {
-        Vec2 a = points[i].p, b = points[i + 1].p;
-        Vec2 delta = b - a;
-        float segLen = Length(delta);
-        if (segLen < 0.05f) continue;
-        Vec2 axis = delta * (1.f / segLen);
+    for (const auto& [i, axis, segLen] : legs) {
+        Vec2 a = points[i].p;
         Vec2 rel = posRel - a;
         float alongRaw = Dot(rel, axis);
         float along = std::clamp(alongRaw, 0.f, segLen);
         Vec2 q = a + axis * along;
+        if (Dot(posRel - q, posRel - q) > bestD * bestD * 1.0001f) continue; // skip the square root
         float d = Length(posRel - q);
         if (d < bestD) {
             bestD = d;
             float signedLat = Dot(rel, RightOf(axis));
-            if (i == lastSeg && alongRaw > segLen) {
+            if (i == lastLeg && alongRaw > segLen) {
                 // Forward overshoot past the end: extrapolate s, keep pure signed lateral.
                 outS = points[i + 1].s + (alongRaw - segLen);
                 outLat = signedLat;
@@ -194,6 +201,47 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
         startAllowed.push_back(level ? AllowedGap(startBox.Gap(b), config.hardStaticMarginM) : config.hardStaticMarginM);
     }
 
+    // Rollouts share their sample times, so each forecast is placed once per time, not once per candidate.
+    struct ActorBoxes {
+        PredictedPose pose;
+        Box2D nominal, hard, soft;
+        float softPadLat{}, softPadLong{};
+    };
+    struct TimeSlice {
+        float tSec = -1.f;
+        std::vector<ActorBoxes> boxes; // every mode of every actor, in order
+    };
+    std::vector<TimeSlice> slices;
+    auto actorsAt = [&](size_t k, float tSec) -> const std::vector<ActorBoxes>& {
+        if (k >= slices.size()) slices.resize(k + 1);
+        auto& slice = slices[k];
+        if (slice.tSec == tSec) return slice.boxes;
+        slice.tSec = tSec;
+        slice.boxes.clear();
+        for (const auto& da : dynActors) {
+            const float hardScale = config.hardUncSigmaScale * (da.isPed ? config.hardPedUncertaintyScale : 1.f);
+            for (const auto& mode : da.actor->modes) {
+                const auto p = InterpolateMode(mode, tSec);
+                const float softLat = std::min(config.softUncMaxLatM, config.softUncSigmaScale * p.sigmaLatM);
+                const float softLong = std::min(config.softUncMaxLongM, config.softUncSigmaScale * p.sigmaLongM);
+                const auto nominal = MakeFootprint(da.part, XY(p.position) - XY(origin), p.headingRad,
+                                                   p.position.z - origin.z);
+                auto padded = [&](float lat, float along) {
+                    auto box = nominal;
+                    box.half = {da.part.half.x + lat, da.part.half.y + along};
+                    return box;
+                };
+                slice.boxes.push_back({p, nominal,
+                    padded(std::min(config.hardUncMaxLatM, hardScale * p.sigmaLatM),
+                           std::min(config.hardUncMaxLongM, hardScale * p.sigmaLongM)),
+                    padded(softLat + config.softDynamicBufferM, softLong + config.softDynamicBufferM),
+                    softLat, softLong});
+            }
+        }
+        return slice.boxes;
+    };
+
+    std::vector<size_t> nearBoxes;
     std::vector<int> ranks;
     ranks.reserve(candidates.size());
     plan.candidates.reserve(candidates.size());
@@ -236,6 +284,25 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
         struct Hit { float cost{}, probability{}, startGap{}; };
         std::vector<Hit> hits(dynActors.size());
 
+        // Leave out scenery that the per-sample range check below would skip at every sample.
+        Vec2 lo{1e9f, 1e9f}, hi{-1e9f, -1e9f};
+        float longestStep = 0.f;
+        for (size_t k = 0; k < samples.size(); ++k) {
+            const Vec2 p = XY(samples[k].position) - XY(origin);
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y)};
+            if (k) longestStep = std::max(longestStep, Length(p - (XY(samples[k-1].position) - XY(origin))));
+        }
+        const float nearRange = std::abs(egoPart.center.x) + std::abs(egoPart.center.y) + egoPart.half.x + egoPart.half.y +
+                                std::max(config.softStaticBufferM, config.hardStaticMarginM) + 0.51f + longestStep;
+        nearBoxes.clear();
+        for (size_t i = 0; i < staticBoxes.size(); ++i) {
+            const auto& b = staticBoxes[i];
+            const float r = nearRange + b.half.x + b.half.y;
+            if (b.center.x >= lo.x - r && b.center.x <= hi.x + r && b.center.y >= lo.y - r && b.center.y <= hi.y + r)
+                nearBoxes.push_back(i);
+        }
+
         for (size_t k = 0; k < samples.size(); ++k) {
             const auto& sk = samples[k];
             Vec2 posRel = XY(sk.position) - XY(origin);
@@ -250,7 +317,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
             float fromZ = prior.position.z - origin.z;
             float travel = Length(posRel - from);
             bool sweptHit = false;
-            for (size_t boxIndex = 0; boxIndex < staticBoxes.size(); ++boxIndex) {
+            for (size_t boxIndex : nearBoxes) {
                 const auto& sb = staticBoxes[boxIndex];
                 auto& allowed = staticAllowed[boxIndex];
                 if (sb.bottom > egoBox.top + std::max(0.f, fromZ - zRel) ||
@@ -285,22 +352,21 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
             // 2. Dynamic spatiotemporal OBB SAT clearance at MATCHING timestamp sk.tSec
             float stepSoftRisk = 0.f;
             const float timeDiscount = std::exp(-sk.tSec / std::max(0.2f, config.riskTimeDecaySec));
+            const auto& actorBoxes = actorsAt(k, sk.tSec);
+            size_t slot = 0;
             for (size_t actorIndex = 0; actorIndex < dynActors.size(); ++actorIndex) {
                 const auto& da = dynActors[actorIndex];
                 for (const auto& mode : da.actor->modes) {
-                    auto p = InterpolateMode(mode, sk.tSec);
+                    const auto& [p, nomBox, hardBox, softBox, softPadLat, softPadLong] = actorBoxes[slot++];
                     float dz = (p.position.z - origin.z) - zRel;
                     if (std::abs(dz) > 3.0f) continue;
                     Vec2 actRel = XY(p.position) - XY(origin);
 
                     // Broad-phase AABB reject (includes soft uncertainty)
-                    float softPadLat = std::min(config.softUncMaxLatM, config.softUncSigmaScale * p.sigmaLatM);
-                    float softPadLong = std::min(config.softUncMaxLongM, config.softUncSigmaScale * p.sigmaLongM);
                     float reach = egoPart.half.x + egoPart.half.y + da.part.half.x + da.part.half.y +
                                   softPadLat + softPadLong + config.softDynamicBufferM + 1.0f;
                     if (std::abs(actRel.x - posRel.x) > reach || std::abs(actRel.y - posRel.y) > reach) continue;
 
-                    Box2D nomBox = MakeFootprint(da.part, actRel, p.headingRad, p.position.z - origin.z);
                     float dNom = egoBox.Gap(nomBox);
                     auto& allowed = actorAllowed[actorIndex];
                     if (k == 0) allowed = std::min(allowed, AllowedGap(dNom, da.hardMargin));
@@ -308,12 +374,6 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                     const bool startedClose = allowed < da.hardMargin;
                     const bool parked = mode.flags & kPredParked;
 
-                    float hardUncertaintyScale = config.hardUncSigmaScale *
-                        (da.isPed ? config.hardPedUncertaintyScale : 1.f);
-                    float hardPadLat = std::min(config.hardUncMaxLatM, hardUncertaintyScale * p.sigmaLatM);
-                    float hardPadLong = std::min(config.hardUncMaxLongM, hardUncertaintyScale * p.sigmaLongM);
-                    Box2D hardBox = MakeFootprint(da.part, actRel, p.headingRad, p.position.z - origin.z,
-                                                  hardPadLat, hardPadLong);
                     float dUnc = egoBox.Gap(hardBox);
 
                     if (k >= 1) {
@@ -344,9 +404,6 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                     }
 
                     // Soft risk inside calibrated uncertainty envelope (time-discounted)
-                    Box2D softBox = MakeFootprint(da.part, actRel, p.headingRad, p.position.z - origin.z,
-                                                  softPadLat + config.softDynamicBufferM,
-                                                  softPadLong + config.softDynamicBufferM);
                     float dSoft = egoBox.Gap(softBox);
                     float actorRiskScale = da.isPed ? config.pedestrianRiskScale : 1.f;
                     if (dSoft < 0.f) {

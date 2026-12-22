@@ -132,8 +132,8 @@ requires both `FeasibleOptimal` status and a selected candidate that passes the 
 ### Scoring
 
 Both cutoff modes score tracking error and skidding independently of `ComfortWeight`. The tracking
-cost adds 0.05 times the squared peak error in metres up to the cutoff and 3 times the fraction
-of axle substeps spent skidding or locked above 0.5 m/s. For example, 2 m of error costs 0.20
+cost adds 0.10 times the squared peak error in metres up to the cutoff and 3 times the fraction
+of axle substeps spent skidding or locked above 0.5 m/s. For example, 2 m of error costs 0.40
 and skidding for 20% of the rollout costs 0.60. In offline simulation, `trajectory.wTracking`
 and `trajectory.wSkid` set these weights.
 

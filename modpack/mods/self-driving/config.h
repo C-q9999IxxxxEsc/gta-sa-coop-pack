@@ -26,7 +26,7 @@ Config ParseConfigText(const std::string& text);
 
 // ConfigVersion in the shipped INI. When a shipped default changes, raise it and list the old value
 // in config.cpp: older files still holding that value get the new one, edited values stay.
-constexpr int kConfigVersion = 1;
+constexpr int kConfigVersion = 2;
 std::string UpgradeConfigText(const std::string& text);
 
 // Before the split these settings lived in AskForRide.ini. Moves edited ones to SelfDriving.ini and

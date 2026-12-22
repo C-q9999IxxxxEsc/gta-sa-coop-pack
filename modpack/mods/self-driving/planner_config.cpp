@@ -22,6 +22,7 @@ PlannerConfig MakePlannerConfig(const PlannerSettings& s, bool hurry) {
     t.desiredSpeedMps = hurry ? s.hurrySpeedMps : s.normalSpeedMps;
     t.comfortLatAccelMps2 = s.maxLateralAccelMps2;
     t.maxLatAccelMps2 = std::max(t.maxLatAccelMps2, s.maxLateralAccelMps2);
+    t.maxAccelMps2 = s.maxAccelerationMps2;
     t.hardVehicleMarginM = s.hardVehicleMarginM;
     t.hardPedMarginM = s.hardPedMarginM;
     t.reverseOnStaticStall = s.hardStaticObstacles;
@@ -30,6 +31,7 @@ PlannerConfig MakePlannerConfig(const PlannerSettings& s, bool hurry) {
     t.hardTrackingCutoff = s.hardTrackingCutoff;
     t.previousTailPenalty = s.previousTailPenalty;
     t.wLane = s.laneCenteringWeight;
+    t.wOpposingLane = s.opposingLaneWeight;
     t.softDynamicBufferM = s.dynamicRiskBufferM;
     t.wDynamicRisk = s.dynamicRiskWeight;
     t.wComfort = s.comfortWeight;

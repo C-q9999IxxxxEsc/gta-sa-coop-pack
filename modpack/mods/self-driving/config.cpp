@@ -20,7 +20,15 @@ struct RetiredDefault {
     const char* current;
 };
 constexpr RetiredDefault kRetiredDefaults[] = {
-    {1, "LANECENTERINGWEIGHT", "0.04", "1.10"},
+    {1, "LANECENTERINGWEIGHT", "0.04", "0.25"},
+    {2, "PREVIOUSTAILPENALTY", "0.15", "0.03"},
+    {2, "LANECENTERINGWEIGHT", "1.10", "0.25"},
+    {2, "DYNAMICRISKWEIGHT", "2.50", "4.50"},
+    {2, "COMFORTWEIGHT", "0.04", "0.025"},
+    {2, "SPEEDWEIGHT", "2.50", "4.00"},
+    {2, "PROGRESSWEIGHT", "6.50", "12.00"},
+    {2, "HORIZONSECONDS", "2.5", "1.85"},
+    {2, "MAXLATERALACCELMPS2", "10.5", "11.5"},
 };
 
 bool SameValue(const std::string& a, const std::string& b) {
@@ -91,6 +99,8 @@ Config ParseConfigText(const std::string& text) {
                 cfg.planner.previousTailPenalty = ini::ParseFloat(val, cfg.planner.previousTailPenalty, 0.f, 5.f);
             } else if (key == "LANECENTERINGWEIGHT") {
                 cfg.planner.laneCenteringWeight = ini::ParseFloat(val, cfg.planner.laneCenteringWeight, 0.f, 5.f);
+            } else if (key == "OPPOSINGLANEWEIGHT") {
+                cfg.planner.opposingLaneWeight = ini::ParseFloat(val, cfg.planner.opposingLaneWeight, 0.f, 10.f);
             } else if (key == "DYNAMICRISKBUFFERMETERS") {
                 cfg.planner.dynamicRiskBufferM = ini::ParseFloat(val, cfg.planner.dynamicRiskBufferM, 0.f, 5.f);
             } else if (key == "DYNAMICRISKWEIGHT") {
@@ -116,6 +126,8 @@ Config ParseConfigText(const std::string& text) {
                 cfg.planner.hurrySpeedMps = ini::ParseFloat(val, cfg.planner.hurrySpeedMps, 6.0f, 72.0f);
             } else if (key == "MAXLATERALACCELMPS2") {
                 cfg.planner.maxLateralAccelMps2 = ini::ParseFloat(val, cfg.planner.maxLateralAccelMps2, 2.0f, 12.0f);
+            } else if (key == "MAXACCELERATIONMPS2") {
+                cfg.planner.maxAccelerationMps2 = ini::ParseFloat(val, cfg.planner.maxAccelerationMps2, 1.0f, 15.0f);
             } else if (key == "ROADSIDESEARCHMETERS") {
                 cfg.planner.roadsideSearchM = ini::ParseFloat(val, cfg.planner.roadsideSearchM, 0.0f, 10.0f);
             } else if (key == "ROADSIDECANDIDATEOFFSETMETERS") {

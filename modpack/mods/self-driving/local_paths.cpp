@@ -102,8 +102,28 @@ struct Clearance {
             gap = std::min(gap,car.Gap(b));
         }
     }
+    void Add(const Clearance& other) {
+        fixed = std::min(fixed,other.fixed);
+        traffic = std::min(traffic,other.traffic);
+    }
     int Status(float margin) const { return fixed < margin ? 2 : traffic < margin ? 1 : 0; }
 };
+
+// Boxes that Clearance::Check could count at some point of the path, in the same order.
+void Nearby(const CandidatePath& path, const std::vector<Box>& boxes, SolidPart ego, std::vector<Box>& out) {
+    out.clear();
+    Vec2 lo=XY(path.points.front().position), hi=lo;
+    for (const auto& p : path.points) {
+        lo={std::min(lo.x,p.position.x),std::min(lo.y,p.position.y)};
+        hi={std::max(hi.x,p.position.x),std::max(hi.y,p.position.y)};
+    }
+    const float reach=std::abs(ego.center.x)+std::abs(ego.center.y)+ego.half.x+ego.half.y+4.01f;
+    for (const auto& b : boxes) {
+        const float range=reach+b.half.x+b.half.y;
+        if (b.center.x>=lo.x-range && b.center.x<=hi.x+range &&
+            b.center.y>=lo.y-range && b.center.y<=hi.y+range) out.push_back(b);
+    }
+}
 
 struct Node {
     Knot knot;
@@ -167,6 +187,8 @@ Edge Connect(int from, int to, const std::vector<Node>& nodes, const std::vector
     sample.next = spacing;
     if (!sample.Append(a,b,true) || sample.path.maxAbsCurvaturePerM > limit+kCurvatureTolerance)
         return {from,to,{},3};
+    static thread_local std::vector<Box> nearby;
+    Nearby(sample.path,boxes,ego,nearby);
     Clearance gap;
     const bool escapeWindow = from == 0 && startFixed > hardMargin && startFixed < activeMargin;
     bool clearedMargin = !escapeWindow;
@@ -177,8 +199,8 @@ Edge Connect(int from, int to, const std::vector<Node>& nodes, const std::vector
         Vec2 tangent{-std::sin(p.headingRad),std::cos(p.headingRad)};
         const Box footprint = Footprint(ego,XY(p.position),tangent,p.position.z,false);
         Clearance pointGap;
-        pointGap.Check(footprint,boxes);
-        gap.Check(footprint,boxes);
+        pointGap.Check(footprint,nearby);
+        gap.Add(pointGap);
         const float pointFixed = pointGap.fixed;
         const bool passedEscapeWindow = p.distanceM > kInitialEscapeWindowM ||
             (i + 1 == sample.path.points.size());
@@ -216,7 +238,7 @@ void Materialize(Lattice& lattice, const Branch& branch, const std::vector<Edge>
             Clearance pointGap;
             pointGap.Check(footprint,boxes);
             Clearance next = gap;
-            next.Check(footprint,boxes);
+            next.Add(pointGap);
             const float distanceM = base + point.distanceM;
             const float pointFixed = pointGap.fixed;
             const bool passedEscapeWindow = distanceM > kInitialEscapeWindowM;

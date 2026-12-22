@@ -145,6 +145,7 @@ PathProjection ProjectOntoPath(const CandidatePath& path, Vec2 p, Vec2 pDir,
         if (len2 < 1e-6f) continue;
         float frac = std::clamp(Dot(p - a, ab) / len2, 0.f, 1.f);
         Vec2 q = a + ab * frac;
+        if (Dot(p - q, p - q) > best.absLat * best.absLat * 1.0001f) continue; // skip the square root
         float dist = Length(p - q);
         if (dist < best.absLat) {
             float len = std::sqrt(len2);

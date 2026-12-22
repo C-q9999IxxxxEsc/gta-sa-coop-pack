@@ -10,7 +10,8 @@ inline Vec2 operator-(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
 inline Vec2 operator*(Vec2 a, float s) { return {a.x * s, a.y * s}; }
 inline Vec2 XY(Vec3 p) { return {p.x, p.y}; }
 inline float Dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
-inline float Length(Vec2 v) { return std::hypot(v.x, v.y); }
+// Rounds like hypot, which is several times slower here and runs for every point of every rollout.
+inline float Length(Vec2 v) { return static_cast<float>(std::sqrt(double(v.x) * v.x + double(v.y) * v.y)); }
 inline Vec2 HeadingDir(float h) { return {-std::sin(h), std::cos(h)}; }
 inline Vec2 RightOf(Vec2 fwd) { return {fwd.y, -fwd.x}; }
 inline float WrapAngle(float a) {

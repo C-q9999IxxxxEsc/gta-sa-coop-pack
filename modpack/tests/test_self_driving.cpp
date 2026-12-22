@@ -1078,7 +1078,11 @@ void TestFanAtSpeed() {
     wall.solids = std::vector<p::SolidPart>{{{10.f,22,0},{13.f,.2f,2},0}, {{-10.f,22,0},{4.f,.2f,2},0}};
     p::DrivingSupervisor driver;
     driver.Observe(w);
-    const auto plan = driver.Plan(w, {}, {}, {}, p::AdmiralAxlePhysics(), nullptr);
+    // Look far enough ahead to reach the gap in one rollout, whatever the shipped horizon is.
+    p::GenerationConfig paths;
+    p::TrajectoryConfig cfg;
+    paths.previewSeconds = cfg.horizonSec = 2.5f;
+    const auto plan = driver.Plan(w, {}, paths, cfg, p::AdmiralAxlePhysics(), nullptr);
     assert(driver.Mode() == p::DrivingMode::Flow && plan.Output().valid);
     assert(plan.Selected()->trajectory.samples.back().speedMps > 2.f);
     assert(plan.Selected()->trajectory.samples.back().position.x < -2.f);
@@ -2769,12 +2773,12 @@ void TestConfigUpgrade() {
     // A default nobody edited moves to the current value, an edited one stays, comments and line endings survive.
     const std::string old = "; my notes\r\n[Planner]\r\nLaneCenteringWeight=0.04\r\nComfortWeight=0.04\r\n";
     const std::string upgraded = UpgradeConfigText(old);
-    assert(upgraded.find("; my notes\r\n[Planner]\r\nLaneCenteringWeight=1.10\r\nComfortWeight=0.04\r\n") != std::string::npos);
+    assert(upgraded.find("; my notes\r\n[Planner]\r\nLaneCenteringWeight=0.25\r\nComfortWeight=0.025\r\n") != std::string::npos);
     assert(UpgradeConfigText(upgraded) == upgraded);
     const std::string edited = "ConfigVersion=0\n[Planner]\nLaneCenteringWeight=0.3\n";
-    assert(UpgradeConfigText(edited) == "ConfigVersion=1\n[Planner]\nLaneCenteringWeight=0.3\n");
+    assert(UpgradeConfigText(edited) == "ConfigVersion=2\n[Planner]\nLaneCenteringWeight=0.3\n");
     // Choosing the old value on a current file is an edit too.
-    const std::string chosen = "ConfigVersion=1\n[Planner]\nLaneCenteringWeight=0.04\n";
+    const std::string chosen = "ConfigVersion=2\n[Planner]\nLaneCenteringWeight=0.04\n";
     assert(UpgradeConfigText(chosen) == chosen);
 }
 

@@ -5,7 +5,7 @@ namespace selfdrive::planning {
 
 struct GenerationConfig {
     bool operator==(const GenerationConfig&) const = default;
-    float previewSeconds = 2.5f;
+    float previewSeconds = 1.85f;
     float minPreviewM = 42.f;
     float maxPreviewM = 120.f;
     float spacingM = .5f;

@@ -40,20 +40,22 @@ To change a shipped default, raise `kConfigVersion` in `config.h` and list the o
 | `HardPredictedCollisions` | `0` | With `1`, reject paths that conflict with predicted traffic. With `0`, only charge a cost. |
 | `HardStaticObstacles` | `1` | Reject paths whose swept volume hits sampled static collision geometry. |
 | `HardTrackingCutoff` | `1` | Reject peak tracking error above 3 m. With `0`, charge 0.10 per excess metre instead. |
-| `PreviousTailPenalty` | `0.15` | Extra cost for continuing the previous trajectory. |
-| `LaneCenteringWeight` | `1.10` | Cost of lateral deviation from the preferred lane. The opposing-lane cost is separate. |
+| `PreviousTailPenalty` | `0.03` | Extra cost for continuing the previous trajectory. |
+| `LaneCenteringWeight` | `0.25` | Cost of lateral deviation from the preferred lane. The opposing-lane cost is separate. |
+| `OpposingLaneWeight` | `3.00` | Extra cost of driving on the oncoming side. |
 | `DynamicRiskBufferMeters` | `0.55` | Extra clearance around predicted vehicles and pedestrians, in addition to prediction uncertainty. |
-| `DynamicRiskWeight` | `2.50` | Weight of the cost for entering that buffer (`dynRisk`). |
-| `ComfortWeight` | `0.04` | Weight of acceleration, jerk, lateral acceleration and rapid steering (`comf`). |
-| `SpeedWeight` | `2.50` | Weight of the shortfall below the requested speed (`spd`). |
-| `ProgressWeight` | `6.50` | Reward for distance travelled along a candidate path (`prog`). |
+| `DynamicRiskWeight` | `4.50` | Weight of the cost for entering that buffer (`dynRisk`). |
+| `ComfortWeight` | `0.025` | Weight of acceleration, jerk, lateral acceleration and rapid steering (`comf`). |
+| `SpeedWeight` | `4.00` | Weight of the shortfall below the requested speed (`spd`). |
+| `ProgressWeight` | `12.00` | Reward for distance travelled along a candidate path (`prog`). |
 | `StaticBufferWeight` | `1.00` | Weight of the soft static-obstacle clearance cost (`stBuf`). |
 | `ReplanIntervalMs` | `75` | Time between plans. Controls still refresh every tick. |
-| `HorizonSeconds` | `2.5` | How far ahead trajectories are rolled out. |
+| `HorizonSeconds` | `1.85` | How far ahead trajectories are rolled out. |
 | `PredictionRangeMeters` | `100.0` | Range for sampling and predicting traffic. |
 | `NormalSpeedMps` | `18.0` | Requested speed. |
 | `HurrySpeedMps` | `45.0` | Requested speed in Hurry. The axle model extrapolates above 31.3 m/s. |
-| `MaxLateralAccelMps2` | `10.5` | Cornering limit. |
+| `MaxLateralAccelMps2` | `11.5` | Cornering limit. |
+| `MaxAccelerationMps2` | `9.0` | How hard plans may accelerate. The engine still sets the real limit. |
 | `RoadsideSearchMeters` | `6.5` | Search distance beyond the outer lane guides. |
 | `RoadsideCandidateOffsetMeters` | `2.0` | Position of the extra shoulder and oncoming-side candidates. |
 | `HardVehicleMarginMeters` | `0.15` | Hard margin to vehicles, when predicted collisions are hard. |

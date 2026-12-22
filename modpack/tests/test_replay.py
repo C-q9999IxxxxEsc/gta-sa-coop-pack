@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools.gameplay_tests import capture, gasoline, manifests, native, properties
+from tools.gameplay_tests import capture, fair_police, gasoline, manifests, native, properties
 
 
 class ReplayTests(unittest.TestCase):
@@ -153,3 +153,138 @@ class ReplayTests(unittest.TestCase):
         self.assertLess(reduced.stat().st_size, self.station.stat().st_size)
         self.assertIn(b"27 ticks / 1 payment(s), $20", subprocess.check_output([fixed, reduced], timeout=10))
         self.assertIn(b"16 payment(s), $320", subprocess.check_output([fixed, self.station], timeout=10))
+
+    @unittest.skipUnless(os.name == "nt" and native.build.CXX.exists(), "requires llvm-mingw")
+    def test_validate_accepts_real_captures_and_rejects_malformed_or_truncated(self):
+        # 1. Valid solo, paired fresh, paired stale, and fuel captures via --validate.
+        for name, expected_role, expected_stale in (
+            ("car-retirement.fpf", "solo", False),
+            ("pair-observer.fpf", "observer", False),
+            ("pair-owner.fpf", "owner", False),
+            ("pair-expiry.fpf", "owner", True),
+        ):
+            with self.subTest(fixture=name):
+                meta = capture.validate("fair_police", native.TESTS / name)
+                self.assertEqual(meta["role"], expected_role)
+                self.assertEqual(meta["stale"], expected_stale)
+                if expected_role == "owner":
+                    self.assertTrue(meta["has_receipt"])
+        fuel_meta = capture.validate("gasoline", self.station)
+        self.assertEqual(fuel_meta["scenario"], gasoline.KINDS[gasoline.STATION])
+        self.assertEqual(fuel_meta["prefix"], 0)
+
+        # 2. Fair Police public capture() rejects zeroed payload, truncation,
+        # trailing bytes, bad marker order, and wrong role.
+        raw = (native.TESTS / "car-retirement.fpf").read_bytes()
+        _, run, model, victim, suspect, officer, _, ticks = capture.HEADER.unpack_from(raw)
+        valid_meta = capture.validate("fair_police", native.TESTS / "car-retirement.fpf")
+        hit = dict(world=valid_meta["world"], vehicle_model=model,
+                   victim={"handle": victim}, suspect={"handle": suspect}, officer={"handle": officer})
+
+        info = fair_police.capture(native.TESTS / "car-retirement.fpf", run.decode(), hit)
+        self.assertEqual(info["metadata"]["role"], "solo")
+
+        def write_fp(name, payload_bytes):
+            p = self.root / name
+            p.write_bytes(payload_bytes)
+            return p
+
+        def rechecksum(buf):
+            buf = bytearray(buf)
+            struct.pack_into("<I", buf, len(buf) - 4, capture.checksum(buf[:-4]))
+            return bytes(buf)
+
+        # Zeroed payload with valid checksum.
+        zeroed = bytearray(raw)
+        zeroed[capture.HEADER.size:-4] = bytes(len(raw) - capture.HEADER.size - 4)
+        with self.assertRaisesRegex(ValueError, "invalid frame|marker|length mismatch"):
+            fair_police.capture(write_fp("zeroed.fpf", rechecksum(zeroed)), run.decode(), hit)
+
+        # Truncation flag set with valid checksum.
+        trunc = bytearray(raw)
+        struct.pack_into("<I", trunc, 56, 1)
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            fair_police.capture(write_fp("trunc.fpf", rechecksum(trunc)), run.decode(), hit)
+
+        # Trailing byte.
+        with self.assertRaisesRegex(ValueError, "checksum|trailing"):
+            fair_police.capture(write_fp("trail.fpf", raw + b"\x00"), run.decode(), hit)
+
+        # Bad marker order (flip first Normal tick marker byte after frame to EndIncident=3).
+        bad_marker = bytearray(raw)
+        bad_marker[capture.HEADER.size + 120] = 3
+        with self.assertRaisesRegex(ValueError, "invalid marker order"):
+            fair_police.capture(write_fp("marker.fpf", rechecksum(bad_marker)), run.decode(), hit)
+
+        # Wrong role (solo capture presented as observer).
+        with self.assertRaisesRegex(ValueError, "expected capture role 'observer'"):
+            fair_police.capture(native.TESTS / "car-retirement.fpf", run.decode(), hit, role="observer")
+
+        # 3. Gasoline public capture() rejects truncation flag with valid checksum.
+        fuel_raw = self.station.read_bytes()
+        _, frun, fhandle, _, _, fticks, _, _ = capture.HEADER.unpack_from(fuel_raw)
+        foff = capture.HEADER.size + (fticks - 1) * gasoline.SAMPLE.size
+        fworld, = struct.unpack_from("<I", fuel_raw, foff)
+        fnow, = struct.unpack_from("<I", fuel_raw, foff + 8)
+        fnet, = struct.unpack_from("<H", fuel_raw, foff + 64)
+        fresult = dict(run_id=frun.decode(), scenario=gasoline.STATION, world=fworld)
+        flast = dict(veh_handle=fhandle, tick=fticks, tick_ms=fnow, event="fuel state", net_id=fnet, hold=0)
+        self.assertEqual(gasoline.capture(self.station, fresult, [flast])["ticks"], fticks)
+        ftrunc = bytearray(fuel_raw)
+        struct.pack_into("<I", ftrunc, 56, 1)
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            gasoline.capture(write_fp("trunc.gfl", rechecksum(ftrunc)), fresult, [flast])
+
+        # 4. Paired verify_pair rejects mismatched receipt metadata, and preserves
+        # an earlier missed-nomination gameplay FAIL when owner wasn't triggered.
+        obs_path = native.TESTS / "pair-observer.fpf"
+        own_path = native.TESTS / "pair-owner.fpf"
+        obs_meta = capture.validate("fair_police", obs_path)
+        own_meta = capture.validate("fair_police", own_path)
+        obs_run = capture.HEADER.unpack_from(obs_path.read_bytes())[1].decode()
+        own_run = capture.HEADER.unpack_from(own_path.read_bytes())[1].decode()
+        pair_dir = self.root / "pair"
+        (pair_dir / "observer").mkdir(parents=True)
+        (pair_dir / "owner").mkdir(parents=True)
+        (pair_dir / "observer/dispatch.fpf").write_bytes(obs_path.read_bytes())
+        # Rewrite owner header run_id to match observer's run_id with valid checksum.
+        own_aligned = bytearray(own_path.read_bytes())
+        own_aligned[8:40] = obs_run.encode("ascii")
+        (pair_dir / "owner/dispatch.fpf").write_bytes(rechecksum(own_aligned))
+        (pair_dir / "observer/FairPolice.log").write_text("")
+        (pair_dir / "owner/FairPolice.log").write_text("")
+        report = dict(run_id=obs_run, scenario="fair-police/bike-response",
+                      clients=dict(observer=dict(local=obs_meta["local"], timeline="observer/timeline.jsonl"),
+                                   owner=dict(local=own_meta["local"], timeline="owner/timeline.jsonl")))
+        results = dict(observer=dict(verdict="FAIL", assignments=0), owner=dict(verdict="FAIL", assignments=0))
+
+        def anchor_for(meta, event):
+            return dict(
+                event=event, world=meta["world"], local=meta["local"], vehicle_model=meta["model"],
+                seat=-1, patrol_seat=1,
+                victim=dict(owner=meta["victim_owner"], net_id=0, handle=meta["victim"], alive=1),
+                suspect=dict(owner=meta["suspect_owner"], net_id=meta["suspect_net_id"], handle=meta["suspect"], alive=1),
+                officer=dict(owner=meta["officer_owner"], net_id=meta["officer_net_id"], handle=meta["officer"], alive=1),
+            )
+
+        # Mismatched receipt packet raises SETUP_ERROR (ValueError).
+        bad_rows = dict(
+            observer=[anchor_for(obs_meta, "pair resolved"), anchor_for(obs_meta, "seeded"),
+                      anchor_for(obs_meta, "synthetic damage")],
+            owner=[anchor_for(own_meta, "pair announced"),
+                   anchor_for(own_meta, "nomination received") | dict(
+                       sender=own_meta["sender"] ^ 1, packet=own_meta["packet"], received_ms=own_meta["received_ms"])],
+        )
+        with self.assertRaisesRegex(ValueError, "decoded receipt disagrees"):
+            fair_police.verify_pair(pair_dir, report, results, bad_rows)
+
+        # Missed nomination with untriggered owner keeps gameplay FAIL at 'nomination'.
+        missed_rows = dict(
+            observer=[anchor_for(obs_meta, "pair resolved"), anchor_for(obs_meta, "seeded"),
+                      anchor_for(obs_meta, "synthetic damage")],
+            owner=[anchor_for(own_meta, "pair announced")],
+        )
+        fair_police.verify_pair(pair_dir, report, results, missed_rows)
+        self.assertEqual(report["verdict"], "FAIL")
+        self.assertEqual(report["step"], "nomination")
+        self.assertFalse(report["clients"]["owner"]["capture"]["triggered"])

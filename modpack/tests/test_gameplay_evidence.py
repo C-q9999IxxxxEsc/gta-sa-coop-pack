@@ -3,6 +3,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.gameplay_tests.capture import checksum
 from tools.gameplay_tests.diagnostics import traffic_stop
@@ -52,7 +53,11 @@ class GameplayEvidenceTests(unittest.TestCase):
             for r in self.rows))
         if self.log:
             (self.path / "FairPolice.log").write_text("\n".join(self.log))
-        return check(self.path, self.run_id, self.scenario)
+        # Timeline-only tests exercise the oracle independently of binary replay
+        # decoding, which is tested with real captures in test_replay.
+        meta = dict(role="solo", world=self.result["world"], local=0, ticks=10, truncated=False)
+        with patch("tools.gameplay_tests.fair_police.flight.validate", return_value=meta):
+            return check(self.path, self.run_id, self.scenario)
 
     def test_capture_must_match_trigger(self):
         self.write_capture(officer=4)

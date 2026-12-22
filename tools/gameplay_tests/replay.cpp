@@ -15,6 +15,15 @@ Header header;
 enum class Role { Solo, Observer, Owner };
 Role role = Role::Solo;
 bool stale = false;
+bool hasReceipt = false;
+uint8_t receiptSender = 0;
+uint32_t receiptObserved = 0;
+uint32_t receiptReceived = 0;
+std::array<uint8_t, 18> receiptBytes{};
+uint32_t metaWorld = 0;
+uint8_t metaLocal = 0;
+uint8_t victimOwner = 0, officerOwner = 0, suspectOwner = 0;
+uint16_t officerNet = 0, suspectNet = 0;
 
 const Ped& Find(const Tick& t, int handle) {
     for (auto& p : t.pool) if (p.id.handle == handle) return p;
@@ -59,6 +68,13 @@ std::vector<Tick> Read(const char* path) {
             const auto& c = Find(t, header.officer);
             const auto& s = Find(t, header.suspect);
             role = receipt ? Role::Owner : c.id.owner == f.local ? Role::Solo : Role::Observer;
+            metaWorld = f.world;
+            metaLocal = f.local;
+            victimOwner = v.id.owner;
+            officerOwner = c.id.owner;
+            suspectOwner = s.id.owner;
+            officerNet = c.id.netId;
+            suspectNet = s.id.netId;
             if (!v.id.player || c.id.owner != s.id.owner || c.id.player || s.id.player ||
                 c.type != Cop || !c.patrolSeat || !c.eligible || !c.alive || !s.alive || !s.eligible ||
                 (role != Role::Solo && (!f.online || !c.id.netId || !s.id.netId || s.id.netId == c.id.netId ||
@@ -68,7 +84,12 @@ std::vector<Tick> Read(const char* path) {
                 auto& packet = t.incoming.front();
                 if (packet.sender != v.id.owner || c.id.owner != f.local || !Matches(t, packet.bytes.data()))
                     throw runtime_error("wrong nomination identities");
-                stale = f.now - Observed(packet.bytes.data()) > 1000;
+                hasReceipt = true;
+                receiptSender = packet.sender;
+                receiptObserved = Observed(packet.bytes.data());
+                receiptReceived = f.now;
+                receiptBytes = packet.bytes;
+                stale = f.now - receiptObserved > 1000;
             } else if (v.event != 9 || v.source != s.id.handle || f.gameTime - v.damageTime > 250 ||
                        v.id.owner != f.local || t.loading.empty()) throw runtime_error("invalid damage sample");
         } else if (t.marker == EndIncident && phase == Damage && role != Role::Observer && !stale) phase = EndIncident;
@@ -239,7 +260,32 @@ void Shrink(Trace& ticks, const std::string& failure) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 2 && argc != 3) throw runtime_error("expected capture [reduced-output]");
+    if (argc == 3 && std::string(argv[1]) == "--validate") {
+        auto inputs = Read(argv[2]);
+        const char* roleName = role == Role::Solo ? "solo" : role == Role::Observer ? "observer" : "owner";
+        std::cout << "{\"world\":" << metaWorld << ",\"local\":" << int(metaLocal)
+                  << ",\"model\":" << header.model << ",\"victim\":" << header.victim
+                  << ",\"suspect\":" << header.suspect << ",\"officer\":" << header.officer
+                  << ",\"victim_owner\":" << int(victimOwner)
+                  << ",\"suspect_owner\":" << int(suspectOwner) << ",\"suspect_net_id\":" << suspectNet
+                  << ",\"officer_owner\":" << int(officerOwner) << ",\"officer_net_id\":" << officerNet
+                  << ",\"ticks\":" << inputs.size() << ",\"role\":\"" << roleName
+                  << "\",\"truncated\":" << (header.truncated ? "true" : "false")
+                  << ",\"stale\":" << (stale ? "true" : "false")
+                  << ",\"has_receipt\":" << (hasReceipt ? "true" : "false");
+        if (hasReceipt) {
+            std::cout << ",\"sender\":" << int(receiptSender)
+                      << ",\"observed_ms\":" << receiptObserved
+                      << ",\"received_ms\":" << receiptReceived
+                      << ",\"packet\":[";
+            for (size_t i = 0; i < receiptBytes.size(); ++i)
+                std::cout << (i ? "," : "") << int(receiptBytes[i]);
+            std::cout << ']';
+        }
+        std::cout << "}\n";
+        return 0;
+    }
+    if (argc != 2 && argc != 3) throw runtime_error("expected capture [reduced-output] or --validate capture");
     auto inputs = Read(argv[1]);
     Trace ticks;
     for (auto& t : inputs) ticks.push_back(&t);

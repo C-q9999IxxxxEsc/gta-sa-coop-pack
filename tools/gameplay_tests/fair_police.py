@@ -9,13 +9,37 @@ from .temporal import exactly_once, in_order
 MODELS = {"fair-police/bike-response": 523, "fair-police/car-response": 596}
 
 
-def capture(path, run, hit):
+def capture(path, run, hit, *, role=None, require_complete=True):
+    label = f"{role}/{path.name}" if role else path.name
     info, identity, payload = flight.read(path, run, b"FPFLT001")
     # Flight.h: frame, marker, token and six list lengths even for an empty pool.
     if len(payload) < info["ticks"] * (120 + 8 + 6 * 4):
-        raise ValueError("incomplete dispatch capture")
-    if identity != [hit["vehicle_model"], *(hit[role]["handle"] for role in ("victim", "suspect", "officer"))]:
-        raise ValueError("stale or unrelated dispatch capture")
+        raise ValueError(f"{label}: incomplete dispatch capture")
+    if identity != [hit["vehicle_model"], *(hit[k]["handle"] for k in ("victim", "suspect", "officer"))]:
+        raise ValueError(f"{label}: stale or unrelated dispatch capture")
+    if require_complete:
+        if info["truncated"]:
+            raise ValueError(f"{label}: truncated dispatch capture")
+        meta = flight.validate("fair_police", path, role=role)
+        expected_role = role or "solo"
+        if meta["role"] != expected_role:
+            raise ValueError(f"{label}: expected capture role {expected_role!r}, observed {meta['role']!r}")
+        if meta["world"] != hit["world"]:
+            raise ValueError(f"{label}: capture world {meta['world']} disagrees with timeline world {hit['world']}")
+        if "local" in hit and meta["local"] != hit["local"]:
+            raise ValueError(f"{label}: capture local player {meta['local']} disagrees with timeline {hit['local']}")
+        if meta["ticks"] != info["ticks"]:
+            raise ValueError(f"{label}: capture tick count mismatch")
+        if role:
+            for key in ("victim", "suspect", "officer"):
+                ent = hit.get(key)
+                if not ent:
+                    continue
+                if "owner" in ent and meta[f"{key}_owner"] != ent["owner"]:
+                    raise ValueError(f"{label}: capture {key} owner mismatch")
+                if key != "victim" and "net_id" in ent and meta[f"{key}_net_id"] != ent["net_id"]:
+                    raise ValueError(f"{label}: capture {key} net_id mismatch")
+        info["metadata"] = meta
     return info
 
 
@@ -28,11 +52,12 @@ def verify(artifacts, result, rows):
     if (model is not None and hit["vehicle_model"] != model) or hit["seat"] != -1 or not hit["patrol_seat"]:
         raise ValueError("wrong patrol vehicle or driver")
     cop, suspect, victim = (hit[key]["handle"] for key in ("officer", "suspect", "victim"))
-    result["capture"] = capture(artifacts / "dispatch.fpf", result["run_id"], hit)
+    passed = result["verdict"] == "PASS"
+    result["capture"] = capture(artifacts / "dispatch.fpf", result["run_id"], hit, require_complete=passed)
     log = (artifacts / "FairPolice.log").read_text()
     lines = [line for line in log.splitlines() if f"/{victim} suspect=" in line and f"/{suspect} cop=" in line]
     result["dispatch"] = lines
-    if result["verdict"] == "FAIL":
+    if not passed:
         if result["step"] == "selection" and not result["assignments"] and lines:
             result["actual"] = lines[-1].split("status=")[-1].partition(" ")[2]
         elif rows[-1]["step"] == "reset":
@@ -99,10 +124,21 @@ def verify_pair(artifacts, report, results, rows):
         folder = artifacts / role
         logs[role] = (folder / "FairPolice.log").read_text().splitlines()
         anchor = exactly_once(rows[role], "synthetic damage" if role == "observer" else "pair announced")
-        info = capture(folder / "dispatch.fpf", report["run_id"], anchor)
+        receipts = [r for r in rows[role] if r["event"] == "nomination received"]
+        triggered = role == "observer" or bool(receipts)
+        info = capture(folder / "dispatch.fpf", report["run_id"], anchor, role=role, require_complete=triggered)
         if info["truncated"]:
-            raise ValueError(f"{role}: incomplete recording")
-        info["triggered"] = role == "observer" or any(r["event"] == "nomination received" for r in rows[role])
+            raise ValueError(f"{role}/dispatch.fpf: truncated dispatch capture")
+        if role == "owner" and triggered:
+            if len(receipts) != 1:
+                raise ValueError(f"owner/dispatch.fpf: expected one receipt, observed {len(receipts)}")
+            meta = info["metadata"]
+            receipt = receipts[0]
+            if (not meta["has_receipt"] or meta["sender"] != receipt["sender"]
+                    or meta["packet"] != receipt["packet"]
+                    or meta["received_ms"] != receipt["received_ms"]):
+                raise ValueError("owner/dispatch.fpf: decoded receipt disagrees with timeline")
+        info["triggered"] = triggered
         clients[role]["capture"] = info
     try:
         compare_pair(report, results, rows, logs)
@@ -110,6 +146,9 @@ def verify_pair(artifacts, report, results, rows):
         traces = {role: c["timeline"] for role, c in clients.items()}
         report.update(verdict="FAIL", actual=str(exc),
                       divergence=dict(assertion=report["step"], actual=str(exc), traces=traces))
+        return
+    if not clients["owner"]["capture"]["triggered"]:
+        raise ValueError("owner/dispatch.fpf: untriggered capture on passing paired run")
 
 
 def compare_pair(report, results, rows, logs):

@@ -304,28 +304,60 @@ int main(int argc, char** argv) {
         FakeMemory mem;
         mem.SeedVanillaGta10Us();
         mem.PutU32(kWeaponOffsetXSites.back().operandAddr, 0x12345678u);
+        const auto before = mem.bytes;
         assert(ApplyHudAspectSites(mem, 0x10003000u, 0x10003004u, 0x10003008u, true) == PatchStatus::UnexpectedBytes);
-        uint32_t firstVal = 0;
-        assert(ReadU32(mem, kHudScaleXSites.front().operandAddr, firstVal) && firstVal == kHudScaleXConstAddr);
+        assert(mem.writeCalls == 0);
+        assert(mem.bytes == before);
+    }
+    {
+        const size_t totalSites = kHudScaleXSites.size() + kHudScaleYSites.size() + kWeaponOffsetXSites.size();
+        for (size_t failAt = 1; failAt <= totalSites; ++failAt) {
+            FakeMemory mem;
+            mem.SeedVanillaGta10Us();
+            const auto before = mem.bytes;
+            mem.failWriteOnCall = static_cast<int>(failAt);
+            const PatchStatus status = ApplyHudAspectSites(mem, 0x10003000u, 0x10003004u, 0x10003008u, true);
+            if (status != PatchStatus::WriteFailed) {
+                std::fprintf(stderr, "FAIL: injected failure at write %zu returned %d instead of WriteFailed\n",
+                             failAt, static_cast<int>(status));
+                return 1;
+            }
+            if (mem.bytes != before) {
+                uint32_t firstDiff = 0;
+                for (const auto& [addr, origByte] : before) {
+                    auto it = mem.bytes.find(addr);
+                    if (it == mem.bytes.end() || it->second != origByte) {
+                        firstDiff = addr;
+                        break;
+                    }
+                }
+                if (firstDiff == 0) {
+                    for (const auto& [addr, curByte] : mem.bytes) {
+                        auto it = before.find(addr);
+                        if (it == before.end() || it->second != curByte) {
+                            firstDiff = addr;
+                            break;
+                        }
+                    }
+                }
+                std::fprintf(stderr, "FAIL: incomplete rollback after injected failure at write %zu (first diff 0x%08X)\n",
+                             failAt, firstDiff);
+                return 1;
+            }
+        }
     }
     {
         FakeMemory mem;
         mem.SeedVanillaGta10Us();
-        mem.failWriteOnCall = 70;  // mid-way through Y sites
-        assert(ApplyHudAspectSites(mem, 0x10003000u, 0x10003004u, 0x10003008u, true) == PatchStatus::WriteFailed);
-        uint32_t firstX = 0, firstY = 0;
-        assert(ReadU32(mem, kHudScaleXSites.front().operandAddr, firstX) && firstX == kHudScaleXConstAddr);
-        assert(ReadU32(mem, kHudScaleYSites.front().operandAddr, firstY) && firstY == kHudScaleYConstAddr);
-    }
-    {
-        FakeMemory mem;
-        mem.SeedVanillaGta10Us();
+        const auto before = mem.bytes;
         Config disabled;
         disabled.horPlusFov = false;
         disabled.fovMultiplier = 1.0f;
         assert(ApplySetFovCall(mem, 0x10002000u, disabled) == PatchStatus::SkippedDisabled);
         assert(ApplyHudAspectSites(mem, 0x10003000u, 0x10003004u, 0x10003008u, false) == PatchStatus::SkippedDisabled);
         assert(ApplyResolutionUnlock(mem, false) == PatchStatus::SkippedDisabled);
+        assert(mem.writeCalls == 0);
+        assert(mem.bytes == before);
     }
 
     // 5. Optional real GTA SA 1.0 US binary byte verification: --verify-exe <path/to/gta_sa.exe>

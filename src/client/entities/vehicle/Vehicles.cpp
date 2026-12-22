@@ -11,6 +11,7 @@
 #include "entities/mission/Mission.h"
 #include "entities/ped/Peds.h"
 #include "entities/player/Players.h"
+#include "entities/vehicle/PlayerSteering.h"
 #include "shared/api/VehicleDriveApi.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/game/Script.h"
@@ -247,6 +248,7 @@ int SetDriveControlOverride(int32_t vehHandle, const drive::ControlOverride* ctr
 
 void ClearDriveControlOverride(int32_t vehHandle) {
     if (vehHandle < 0 || g_driveOverride.handle == vehHandle) {
+        CoopFullSteerCar = nullptr;
         g_driveOverride.active = false;
         g_driveOverride.handle = -1;
     }
@@ -267,6 +269,7 @@ void __cdecl HookSteerAICarWithPhysics(CVehicle* v) {
 // 1.0 US: ProcessAI calls this virtual at 0x6B4CD4. Keep GTA's input processing
 // (including exit/arrest braking) and replace only a consenting local driver's controls.
 void __fastcall HookCarInput(CVehicle* v, void* edx, uint8_t player) {
+    CoopFullSteerCar = nullptr;
     g_origCarInput(v, edx, player);
     if (player != 0 || !g_driveOverride.active || !g_driveOverride.playerDriver ||
         GetVehicleRef(v) != g_driveOverride.handle) return;
@@ -275,7 +278,17 @@ void __fastcall HookCarInput(CVehicle* v, void* edx, uint8_t player) {
         g_driveOverride.active = false;
         return;
     }
-    ApplyDriveControlOverride(v, true);
+    // The same ProcessControl call narrows the steering after this returns.
+    if (ApplyDriveControlOverride(v, true)) CoopFullSteerCar = v;
+}
+
+void InstallPlayerSteering() {
+    if (!mem::Check(kPlayerSteerFactorAt, kPlayerSteerFactorCode, sizeof kPlayerSteerFactorCode))
+        return LOGW("Full steering for driver-seat AI skipped: unexpected bytes at 0x6B2A2E");
+    uint8_t call[6] = {0xE8, 0, 0, 0, 0, 0x90};
+    const int32_t rel = (int32_t)((uintptr_t)&CoopPlayerSteerStub - (kPlayerSteerFactorAt + 5));
+    memcpy(call + 1, &rel, 4);
+    mem::Write(kPlayerSteerFactorAt, call, sizeof call);
 }
 
 // CHeli::HeliSearchLights (0xC1C990) has 4 places and CHeli::AddHeliSearchLight does not check: with the other game's
@@ -303,6 +316,7 @@ void Vehicles::OnInstallHooks() {
     mem::RedirectCallFn(0x42D477, &TrafficPlayerStub, &g_origTrafficPlayer);
     mem::HookFn(0x437C20, &HookSteerAICarWithPhysics, &g_origSteerAI, "CCarCtrl::SteerAICarWithPhysics");
     g_carInputInstalled = mem::HookFn(0x6AD690, &HookCarInput, &g_origCarInput, "CAutomobile::ProcessControlInputs");
+    if (g_carInputInstalled) InstallPlayerSteering();
     mem::HookFn(0x4F61E0, &HookGetHornState, &g_origHornState, "CAEVehicleAudioEntity::GetHornState");
     mem::HookFn(0x6C45B0, &HookAddSearchLight, &g_origAddSearchLight, "CHeli::AddHeliSearchLight");
     Net().SetHandler(proto::G_VEH_CREATE, [](uint8_t from, Reader& r) { Instance().HandleCreate(from, r); });

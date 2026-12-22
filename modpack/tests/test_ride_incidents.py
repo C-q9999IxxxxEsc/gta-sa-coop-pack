@@ -25,6 +25,7 @@ class IncidentTests(unittest.TestCase):
             full, paused, first, second, capped = sorted(logs)
             out, summary = ride_incidents.import_log(full, root)
             self.assertEqual((summary["event"], summary["trigger_frame"], summary["frames"]), ("ride", 0, 46))
+            self.assertEqual(summary["recording_version"], 11)
             rec = Recording(out)
             frames = list(rec.snapshots())
             self.assertEqual((frames[0].game_ms, frames[-1].game_ms), (1000, 10000))

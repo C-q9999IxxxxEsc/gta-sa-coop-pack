@@ -26,7 +26,7 @@ CONFIG = {
 
 
 class Reader:
-    """RIDELOG versions 1–A, written by recorder.cpp on the game thread."""
+    """RIDELOG versions 1–B, written by recorder.cpp on the game thread."""
     def __init__(self, data, run):
         self.data = memoryview(data)
         self.pos = 0
@@ -197,7 +197,7 @@ class Reader:
 
     def read(self):
         magic, trigger_ms, event = self.take("8sII")
-        if magic[:7] != b"RIDELOG" or magic[7:] not in b"123456789A" or event not in TRIGGERS:
+        if magic[:7] != b"RIDELOG" or magic[7:] not in b"123456789AB" or event not in TRIGGERS:
             raise ValueError("unsupported incident file")
         version = self.version = int(magic[-1:], 16)
         worlds, routes, decisions = [], [], []

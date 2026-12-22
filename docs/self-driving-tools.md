@@ -47,7 +47,10 @@ python -m tools.gameplay_tests.ride_physics $case --instance dist/ride-incidents
 ```
 
 `RIDELOGA` (version 10) adds `StaticBufferWeight` and each vehicle's player-driver flag.
-Earlier files use the configured default weight and assume no player drivers. The importer
+`RIDELOGB` (version 11) has the same layout and marks that a player driver's steering command reaches the wheels in full.
+For older files with the player driving, `ride_physics` narrows the recorded commands as GTA did. The simulator steers in
+full unless given `--steering-cut`.
+Files before version 10 use the configured default weight and assume no player drivers. The importer
 can still read versions 1–9. `RIDELOG9` added the handling profile, gear and inertia.
 For older cases, `--instance` reconstructs
 handling from `vehicles.ide` and `handling.cfg`; replay infers an unknown gear from speed and assumes

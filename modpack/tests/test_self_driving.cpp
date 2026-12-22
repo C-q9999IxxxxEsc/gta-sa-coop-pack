@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "vehicle_physics.h"
 #include "waypoint.h"
 #include "world_prediction.h"
+#include "../../src/client/entities/vehicle/PlayerSteering.h"
 #include "../../src/client/shared/api/VehicleDriveApi.h"
 
 namespace {
@@ -245,6 +247,65 @@ void TestAxlePhysics() {
         if (i == 49) assert(std::abs(s.speedMps-17.87) < .3);
     }
     assert(std::abs(std::hypot(s.speedMps, s.rightMps)-13.09) < .7);
+}
+
+void TestPlayerSteeringFactor() {
+    namespace p = selfdrive::planning;
+    const auto model = p::AdmiralAxlePhysics();
+    const double lock = model.vehicle.steeringLockRad;
+    auto at = [](double speed, double right = 0) {
+        p::AxleState s{{0, 0, 0, speed, 0}};
+        s.rightMps = right;
+        return s;
+    };
+    auto factor = [&](double steer, p::AxleState s, bool hand = false) {
+        return p::PlayerSteeringFactor(steer, s, hand, model);
+    };
+    assert(factor(.1, at(0)) == 1 && factor(.1, at(-28)) == 1 && factor(.1, at(14)) == 1);
+    // The same sum in GTA units: tarmac 4.5, traction multiplier .65, speed in m/s / 50.
+    const double traction = .65 * .004 * .25;
+    for (double speed : {18., 22., 28., 34.}) {
+        const double gta = std::asin(std::min(1., 4.5 * traction * 4 * 4 / (speed * speed / 2500))) / lock;
+        assert(gta < 1 && std::abs(factor(.1, at(speed)) - gta) < 1e-9);
+        assert(factor(.01, at(speed)) == factor(-.5, at(speed)));
+    }
+    // Countersteering and the handbrake keep the whole angle; sliding into the turn does not.
+    assert(factor(-.1, at(28, 2.6)) == 1 && factor(.1, at(28, -2.6)) == 1);
+    assert(factor(-.1, at(28, 2.4)) < 1 && factor(.1, at(28, -2.4)) < 1);
+    assert(factor(.1, at(28, 2.6)) < 1 && factor(-.1, at(28, -2.6)) < 1);
+    assert(factor(.1, at(28), true) == 1);
+
+    // Off by default: NPC drivers and our present override. When on, it equals sending the narrowed angle.
+    const auto full = p::SimulateAxles(at(28), {.steerRad=.1}, model, .04);
+    const auto cut = p::SimulateAxles(at(28), {.steerRad=.1, .playerSteeringCut=true}, model, .04);
+    const auto sent = p::SimulateAxles(at(28), {.steerRad=.1*factor(.1, at(28))}, model, .04);
+    assert(cut.yawRateRadS == sent.yawRateRadS && cut.yawRateRadS < full.yawRateRadS);
+}
+
+// Runs the code that replaces GTA's multiplication, with esi and st0 as at 0x6B2A2E.
+float SteerThroughStub(void* car, float factor) {
+    float out{};
+    __asm__ volatile("flds %1\n\tcalll *%2\n\tfstps %0"
+                     : "=m"(out) : "m"(factor), "r"(&CoopPlayerSteerStub), "S"(car)
+                     : "cc", "memory", "st", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)");
+    return out;
+}
+
+void TestPlayerSteeringStub() {
+    assert(coop::kPlayerSteerFactorCode[0] == 0xD8 && coop::kPlayerSteerFactorCode[2] == 0x94);
+    alignas(4) unsigned char ours[0x500]{}, other[0x500]{};
+    const float steer = .2f;
+    std::memcpy(ours + 0x494, &steer, sizeof steer);
+    std::memcpy(other + 0x494, &steer, sizeof steer);
+    // Manual driving: nothing named, GTA's factor stands.
+    CoopFullSteerCar = nullptr;
+    assert(SteerThroughStub(ours, .5f) == .1f);
+    // Another car neither gains the full angle nor uses up our turn.
+    CoopFullSteerCar = ours;
+    assert(SteerThroughStub(other, .5f) == .1f && CoopFullSteerCar == ours);
+    assert(SteerThroughStub(ours, .5f) == steer);
+    // One tick only.
+    assert(!CoopFullSteerCar && SteerThroughStub(ours, .5f) == .1f);
 }
 
 void TestRuntimeHandlingPhysics() {
@@ -2861,6 +2922,8 @@ void TestRoutes() {
 
 int main() {
     TestAxlePhysics();
+    TestPlayerSteeringFactor();
+    TestPlayerSteeringStub();
     TestRuntimeHandlingPhysics();
     TestLocalLattice();
     TestSkipEdgeReturnToHome();

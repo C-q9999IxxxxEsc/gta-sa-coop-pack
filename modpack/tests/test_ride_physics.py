@@ -98,6 +98,31 @@ class PhysicsReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timing"):
             speed()
 
+    @unittest.skipUnless(build.CXX.exists(), "requires repository llvm-mingw")
+    def test_old_player_commands_are_narrowed_once(self):
+        self.rows = [dict(self.rows[0], elapsed_ms=i*40, game_ms=1000+i*40,
+                          ego=dict(self.rows[0]["ego"], vel_mps=[0, 28, 0], steer_rad=.03)) for i in range(6)]
+        accepted = True
+
+        def heading(version, status, steer=.1):
+            (self.directory/"summary.json").write_text(json.dumps(dict(recording_version=version)))
+            for row in self.rows:
+                row["ego"]["status"] = status
+            self.write()
+            (self.directory/"decisions.jsonl").write_text("\n".join(json.dumps(dict(
+                run_id="sample", game_ms=row["game_ms"], ticks=[dict(
+                    game_ms=row["game_ms"], steer_rad=steer, gas=0, brake=0, handbrake=False,
+                    override_accepted=accepted)])) for row in self.rows))
+            samples = list(ride_physics.ticks(self.directory, "sample"))
+            return next(ride_physics.replay(samples, ride_physics.simulator()))[-1][0][2]
+
+        full = heading(11, 0)
+        self.assertLess(heading(10, 0), .6*full)
+        self.assertEqual(heading(10, 3), full)  # an NPC drove
+        # A refused command leaves the angle read back from the car, which GTA had already narrowed.
+        accepted = False
+        self.assertEqual(heading(10, 0), heading(11, 0))
+
     def test_invalid_gear_table(self):
         self.write()
         for profile in (dict(gear_count=6), dict(transmission_gears=[[0, 0, 0]]*5)):

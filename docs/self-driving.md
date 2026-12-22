@@ -91,6 +91,12 @@ The separate `CoopGetPlayerDriveApiV1` export uses the same API layout. GTA 1.0 
 `CAutomobile::ProcessControlInputs` (`0x6AD690`) through the virtual call at `0x6B4CD4`.
 The hook lets GTA process inputs first, then applies the command only while the local player
 remains the driver of the same owned car. Manual input and forced braking take priority.
+
+GTA also narrows a player driver's steering at speed, after that hook: about a third of the angle is left at 28 m/s.
+NPC drivers are exempt. [PlayerSteering.h](../src/client/entities/vehicle/PlayerSteering.h) replaces that one
+multiplication (`0x6B2A2E`) and skips it only on a tick where the hook applied our command, so the wheels get the
+requested angle up to the steering lock, as with an NPC driver. Manual driving keeps GTA's reduction.
+
 Passenger rides and driver-seat AI both need the bridge. Without it the request is refused with a message.
 If the game rejects a command mid-trip, the trip ends.
 

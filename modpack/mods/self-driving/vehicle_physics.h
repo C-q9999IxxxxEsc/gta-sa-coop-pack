@@ -15,6 +15,7 @@ struct ControlInput {
     double steerRad{}, gas{}, brake{}; // applied wheel angle, signed gas, service brake
     bool handbrake{};
     double grade{}; // rise / horizontal distance, positive uphill in the body's forward direction
+    bool playerSteeringCut{}; // steerRad is a command that GTA still narrows for a player driver
 };
 
 struct VehiclePhysics {
@@ -71,6 +72,10 @@ inline double GradeResistance(double grade, double gravity) {
 [[nodiscard]] double MaxForwardAccelerationMps2(double speedMps, const AxlePhysics& physics);
 // Full pedal at this tick's gear and inertia. Leave the rollout state untouched.
 [[nodiscard]] double FullThrottleMps2(AxleState state, const AxlePhysics& physics, bool reverse = false);
+// Share of the commanded wheel angle GTA 1.0 US leaves a player driver (0x6B2928-0x6B2A34).
+// NPC drivers are exempt, and so is our override since recording version 11. For replaying older rides.
+[[nodiscard]] double PlayerSteeringFactor(double steerRad, const AxleState& state, bool handbrake,
+                                          const AxlePhysics& physics);
 // One applied game tick. Longer gaps up to 1 s subdivide at held inputs; an
 // unsupported dt leaves the state unchanged.
 [[nodiscard]] AxleState SimulateAxles(AxleState state, ControlInput input,

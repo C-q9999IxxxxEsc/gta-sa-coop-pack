@@ -7,6 +7,8 @@
 // user's choice): a passenger's radio buttons do nothing while the driver is a remote player. User Track Player audio
 // (and exterior proximity radio for any station) streams live compressed PCM from the driver's CAEStreamingChannel
 // (RadioStream.cpp), falling back to each player's own User Tracks when streaming is disabled or unsupported.
+#include <windows.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -213,6 +215,21 @@ int8_t WrapStation(int raw) {
     while (raw <= 0) raw += 13;
     while (raw > 13) raw -= 13;
     return (int8_t)raw;
+}
+
+std::wstring UserTrackPathToWide(const std::string& path) {
+    if (path.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), (int)path.size(), nullptr, 0);
+    if (n > 0) {
+        std::wstring out(n, L'\0');
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), (int)path.size(), out.data(), n);
+        return out;
+    }
+    n = MultiByteToWideChar(CP_ACP, 0, path.data(), (int)path.size(), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(n, L'\0');
+    MultiByteToWideChar(CP_ACP, 0, path.data(), (int)path.size(), out.data(), n);
+    return out;
 }
 
 void RefreshUserTrackCache(int32_t trackId) {
@@ -434,7 +451,7 @@ void TrackLocalCar() {
             if (g_drivenRadioOffMs) resumeMs += (int32_t)(NowMs() - g_drivenRadioOffMs);
             std::wstring userFile =
                 (g_drivenStation == RADIO_USER_TRACKS && !g_cachedUserTrackPath.empty())
-                    ? Utf8ToWide(g_cachedUserTrackPath)
+                    ? UserTrackPathToWide(g_cachedUserTrackPath)
                     : std::wstring();
             radio_stream::StartParkedCar(oldVeh, g_drivenNetId, g_drivenStation, g_drivenTrack, resumeMs, userFile, false,
                                          radio_stream::CarVolumePct(g_drivenHandle));
@@ -522,7 +539,7 @@ void TrackLocalCar() {
         if (!g_drivenParkedStarted && g_adopt.veh != v && v->Health() > 250.0f && Ref<uint8_t>(0xB5F851) == 0) {
             std::wstring userFile =
                 (g_drivenStation == RADIO_USER_TRACKS && !g_cachedUserTrackPath.empty())
-                    ? Utf8ToWide(g_cachedUserTrackPath)
+                    ? UserTrackPathToWide(g_cachedUserTrackPath)
                     : std::wstring();
             radio_stream::StartParkedCar(v, g_drivenNetId, g_drivenStation, g_drivenTrack, g_drivenPlayTime, userFile, true,
                                          volumePct);

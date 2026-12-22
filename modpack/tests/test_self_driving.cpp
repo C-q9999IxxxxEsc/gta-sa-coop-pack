@@ -911,11 +911,13 @@ void TestTrafficOnGrades() {
 
         p::CandidatePath path;
         path.points={{{0,0,1},0,0,0},{{0,60,1+rise},0,0,60}};
-        auto hasFollow = [&](float z) {
+        auto hasFollow = [&](float z, bool entering=false) {
             p::WorldPrediction prediction;
             auto& actor=prediction.actors.emplace_back();
             actor.bounds={{-1,-2,-1},{1,2,1}};
-            actor.modes.emplace_back().samples.push_back({0,{0,40,z}});
+            auto& samples=actor.modes.emplace_back().samples;
+            samples.push_back({0,{entering ? 10.f : 0.f,40,z}});
+            if (entering) samples.push_back({1.5f,{0,40,z}});
             const auto trajectories=p::GenerateTrajectories(w,prediction,{path},{});
             return std::any_of(trajectories.begin(),trajectories.end(),[](const auto& t) {
                 return t.profile==p::SpeedProfileKind::Follow;
@@ -926,6 +928,8 @@ void TestTrafficOnGrades() {
         path.points.back().position.z=1.f; // steering paths can have flat Z
         assert(hasFollow(ahead.z));
         assert(!hasFollow(1.f));
+        assert(hasFollow(ahead.z,true));
+        assert(!hasFollow(1.f,true));
         path.points.back().position.z=1+rise;
 
         // The first sample used to have post-step XY and half-step Z.
@@ -1060,6 +1064,46 @@ void TestForecastGrades() {
     BuildLiveRoadAhead(w,{{0,0,0},{0,30,6},{20,30,10},{20,10,12},{-20,10,12}},1,1,0,30);
     car.motion.pose.forward.z=0;
     assert(near(z(.8f),3.1f) && near(z(2),3.1f));
+
+    // At a shallow crossing the Z step alone need not expose the branch
+    // change. Both links here run north; their stations are far apart.
+    car.motion.pose.position.x=1;
+    BuildLiveRoadAhead(w,{{0,0,0},{0,30,6},{20,30,6},{20,0,1},{1,7.5f,1.6f},{1,30,1.6f}},1,1,0,30);
+    assert(near(z(2),2.7f)); // last lower-link projection at y=6
+}
+
+void TestDynamicHeightOnly() {
+    namespace p = selfdrive::planning;
+    p::WorldSnapshot w;
+    w.ego.motion.pose.position={0,0,1};
+    BuildLiveRoadAhead(w,{{0,0,0},{0,40,8}},1,1,0,40);
+    p::CandidateTrajectory flat;
+    flat.samples={{0,{0,0,1}},{1,{0,20,1}}};
+    p::WorldPrediction prediction;
+    auto& actor=prediction.actors.emplace_back();
+    actor.bounds={{-1,-2,-1},{1,2,1}};
+    actor.modes.emplace_back().samples={{0,{0,20,10}}};
+    actor.modes.emplace_back().samples={{0,{0,20,8}}};
+    auto seen=[&] {
+        auto plan=p::EvaluateTrajectories(w,prediction,{flat},{});
+        assert(plan.candidates[0].trajectory.samples.back().position.z==1);
+        return plan.candidates[0].feasibility.minDynamicClearanceM<1.f;
+    };
+    assert(seen()); // second mode at exactly 3 m
+    auto& z=actor.modes.back().samples.front().position.z;
+    z=8.01f;
+    assert(!seen());
+    z=5;
+    actor.kind=p::ActorKind::Pedestrian;
+    assert(!seen()); // pedestrians still compare against the original sample
+    z=1;
+    assert(seen());
+    actor.kind=p::ActorKind::Vehicle;
+    assert(!seen());
+    w.road.match->projected.z+=.02f;
+    assert(seen()); // nearest link disagrees with the matched deck
+    w.road.match.reset();
+    assert(seen());
 }
 
 // Collision boxes are approximate, so a stopped car can start inside a margin or touching something.
@@ -1865,6 +1909,16 @@ void TestWorldPrediction() {
         // Same initial height as the trailer, on a separate level at the blocker.
         hill.vehicles.back().motion.pose.position.z=5;
         assert(!(p::PredictWorld(hill,{},cfg).actors[0].modes[0].flags & p::kPredLeadCapped));
+
+        // The trailer only catches up after the ego proxy has climbed or
+        // descended more than 3 m from its initial height.
+        hill.vehicles.pop_back();
+        hill.ego=makeCar(1,2.7f,34,0,0,6,3,true);
+        hill.ego.motion.pose.position.z+=34*grade;
+        BuildLiveRoadAhead(hill,{{0,0,4},{0,60,4+60*grade}},1,1,0,60);
+        auto proxy=cfg;
+        proxy.includeEgoAsLeader=true;
+        assert(p::PredictWorld(hill,{},proxy).actors[0].modes[0].flags & p::kPredLeadCapped);
     }
 
     // 4. InterpolateMode wraps heading across +/-pi cleanly.
@@ -3068,6 +3122,7 @@ int main() {
     TestStaticClearanceGracefulDegradation();
     TestRecordedDecks();
     TestForecastGrades();
+    TestDynamicHeightOnly();
     TestTrafficOnGrades();
     TestStartInsideMargin();
     TestArbiterSensorsAndTransitions();

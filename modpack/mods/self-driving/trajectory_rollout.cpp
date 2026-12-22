@@ -407,8 +407,10 @@ struct LeaderInfo {
 };
 
 LeaderInfo FindPathLeader(const CandidatePath& path, const WorldSnapshot& world,
-                          const WorldPrediction& prediction, const TrajectoryConfig& cfg) {
+                          const WorldPrediction& prediction, const TrajectoryConfig& cfg,
+                          const RoadElevation& elevation, const RoadElevation::Track& start) {
     LeaderInfo best;
+    PathElevation heights(elevation, start);
     float bestS = 1e9f;
     SolidPart egoPart = BoundsToPart(world.ego.profile.bounds.value_or(DefaultEgoBounds()));
     float egoFront = std::max(0.5f, egoPart.center.y + egoPart.half.y);
@@ -435,7 +437,11 @@ LeaderInfo FindPathLeader(const CandidatePath& path, const WorldSnapshot& world,
             auto proj = ProjectOntoPath(path, XY(p.position), HeadingDir(p.headingRad));
             if (!proj.valid || proj.s < 1.5f || proj.absLat > latLimit) continue;
             // Compare against the road at the leader, including on steep approaches.
-            if (std::abs(p.position.z - SamplePathAt(path, proj.s, &proj.segIdx).pos.z) > 3.f) continue;
+            const auto local = SamplePathAt(path, proj.s, &proj.segIdx).pos;
+            const float z = actor.kind == ActorKind::Vehicle && start.trusted
+                ? heights.At(proj.segIdx, local, [&](size_t i) { return path.points[i].position; })
+                : local.z;
+            if (std::abs(p.position.z - z) > 3.f) continue;
             // Same-direction or stationary actor
             if (p.speedMps > 1.0f && proj.cosAlign < 0.35f) continue;
             // Adjust leader station back to t=0 reference if found at future tCheck
@@ -604,6 +610,8 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
     const float vCur = std::max(0.f, Dot(XY(world.ego.motion.velocityMps),
                                          HeadingDir(world.ego.motion.pose.headingRad)));
 
+    const RoadElevation elevation(world.road);
+    const auto startHeight = elevation.Ego(world.ego.motion.pose.position);
     bool addedStop = false;
     for (const auto& path : paths) {
         if (path.points.size() < 2) continue;
@@ -639,7 +647,7 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
         }
 
         // Prediction-coupled Follow profile when a slower/stopped leader shares this path
-        auto leader = FindPathLeader(path, world, prediction, config);
+        auto leader = FindPathLeader(path, world, prediction, config, elevation, startHeight);
         if (leader.found) {
             if (leader.stopDistM >= 0.f) {
                 out.push_back(rollout(path, SpeedProfileKind::Follow, vCruise, config.comfortBrakeMps2,

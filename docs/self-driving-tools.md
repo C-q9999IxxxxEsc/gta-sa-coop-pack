@@ -173,6 +173,31 @@ python -m tools.gameplay_tests.ride_sim build/test-runs/570d7e18c56949a986ef9b1a
 python -m tools.gameplay_tests.ride_world build/test-runs --all --sim-config-json build/my-settings.json --output build/ask-for-ride.html
 ```
 
+### Comparing settings
+
+One full drive is a poor way to compare settings: a tiny change can meet a different gap in
+traffic and move the arrival time by many seconds. `ride_tune` cuts recordings into 15-second
+windows and compares each named set of overrides with the current `SelfDriving.ini` on the
+same windows:
+
+```powershell
+'{"wide": {"trajectory.wLane": 0.3}}' | Set-Content build/settings.json
+python -m tools.gameplay_tests.ride_tune build/test-runs/<run_id> build/test-runs/<other_id> --settings build/settings.json --modes reactive perturbed
+```
+
+`perturbed` removes 20% of grip and thrust, so include it to catch gains that depend on the
+simulated car. Keep some recordings out of the search and use them only to check the winner.
+
+Then confirm it in the game. `--planner-settings` adds `[Planner]` lines to the test's INI
+without changing the shipped one:
+
+```powershell
+"SpeedWeight=5.0" | Set-Content build/faster.ini
+python tools/test.py ask-for-ride/downtown-traffic --game --planner-settings build/faster.ini
+```
+
+Alternate old and new settings over several rides, since live traffic differs each time.
+
 ## Recording the driving environment
 
 Add `--record-world` to either Downtown case or `ask-for-ride/waypoint-ride-and-exit`. This enables the test probe for that request only, including in a reused process. It leaves the driver and the usual timeline in place. Example for the managed Ask for Ride instance:

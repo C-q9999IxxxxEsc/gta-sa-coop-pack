@@ -60,6 +60,8 @@ def main():
                         help="require an active AskForRide planner for waypoint or Downtown rides")
     parser.add_argument("--record-ride", action="store_true",
                         help="capture a continuous .ride log with --planner")
+    parser.add_argument("--planner-settings", type=Path, metavar="FILE",
+                        help="[Planner] lines to put in SelfDriving.ini, to compare settings (cold runs)")
     parser.add_argument("--instance", type=Path)
     parser.add_argument("--save", type=Path, help="load this save instead of the generated clean one")
     binary = parser.add_mutually_exclusive_group()
@@ -73,6 +75,8 @@ def main():
         if not args.game or args.scenario not in RIDE_TIMEOUTS or args.repeat != 1 or args.keep_open:
             parser.error("--benchmark requires a Downtown ride --game without --repeat or --keep-open")
         args.repeat = 5
+    if args.planner_settings and (args.keep_open or args.repeat != 1 or not args.game):
+        parser.error("--planner-settings requires --game without --benchmark, --repeat or --keep-open")
     if args.observer and not args.coop:
         parser.error("--observer requires --coop")
     if args.network and not args.coop:
@@ -321,7 +325,8 @@ def deploy(game, report, suite, mod, hot, planner=False):
             (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
         if suite.plugin in ("AskForRide", "SelfDriving"):
             (game / "scripts/SelfDriving.ini").write_text(
-                f"ConfigVersion=1000\n[Planner]\nDebugLogging={int(planner and report.get('record_ride', False))}\n")
+                f"ConfigVersion=1000\n[Planner]\nDebugLogging={int(planner and report.get('record_ride', False))}\n"
+                + report.get("planner_settings", ""))
     report["sha256"] = {name: sha(game / name) for name in binaries}
 
 
@@ -373,12 +378,13 @@ def run_case(args, suite, build, index):
         command.append("--record-world")
     if args.warm:
         command.append("--keep-open")
-    for key in ("instance", "save", "asi", "timeout"):
+    for key in ("instance", "save", "asi", "timeout", "planner_settings"):
         if getattr(args, key):
             command.extend(["--" + key.replace("_", "-"), str(getattr(args, key))])
     rerun = subprocess.list2cmdline(command)
     report = dict(run_id=run, scenario=args.scenario, trigger=suite.trigger, seed=0, rerun=rerun,
                   record_world=args.record_world, planner=args.planner, record_ride=args.record_ride,
+                  planner_settings=args.planner_settings.read_text(encoding="utf-8") if args.planner_settings else "",
                   iteration=index + 1, warm=args.warm, verdict="SETUP_ERROR", step="inputs",
                   expected="managed game and valid slot")
     try:

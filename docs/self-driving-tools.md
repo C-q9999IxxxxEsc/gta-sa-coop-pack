@@ -186,7 +186,21 @@ python -m tools.gameplay_tests.ride_tune build/test-runs/<run_id> build/test-run
 ```
 
 `perturbed` removes 20% of grip and thrust, so include it to catch gains that depend on the
-simulated car. Keep some recordings out of the search and use them only to check the winner.
+simulated car.
+
+Three columns describe weaving. All of them should be low, but only compare them between settings
+on the same windows:
+
+| Column | Meaning |
+|---|---|
+| `swap` | Quick left-right flips of the wheel per minute |
+| `swing` | Sideways movements of 2 m or more per km, at 1 m/s or faster. An overtake counts as two: out and back. |
+| `jump` | Replans per second that put the planned position 1.5 s ahead more than 1.5 m off the previous plan's path. A change of speed alone does not count. |
+
+`swing` and `jump` leave out bends, turning round and driving off the route. `swing` also leaves out
+lanes that shift or split. Each cached window result lists its swings with start, end and size in metres (+ right).
+
+Keep some recordings out of the search and use them only to check the winner.
 
 Then confirm it in the game. `--planner-settings` adds `[Planner]` lines to the test's INI
 without changing the shipped one:

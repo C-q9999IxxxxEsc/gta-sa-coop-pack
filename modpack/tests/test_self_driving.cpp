@@ -923,6 +923,10 @@ void TestTrafficOnGrades() {
         };
         assert(hasFollow(ahead.z));
         assert(!hasFollow(1.f)); // level with ego but far above/below the path
+        path.points.back().position.z=1.f; // steering paths can have flat Z
+        assert(hasFollow(ahead.z));
+        assert(!hasFollow(1.f));
+        path.points.back().position.z=1+rise;
 
         // The first sample used to have post-step XY and half-step Z.
         // Check a braking rollout at the same clock instant on both slopes.
@@ -943,6 +947,119 @@ void TestTrafficOnGrades() {
         auto follow=p::FollowPlan(w.ego,plan.Output(),0,rise/60.f,{},physics);
         assert((follow.control.brake>.28)==(rise<0));
     }
+}
+
+void TestRecordedDecks() {
+    namespace p = selfdrive::planning;
+    // Keep only the measured poses, local GPS links and one encounter per
+    // recording. Drive the raw predictor to the recorded forecast XY to
+    // isolate the height gate from speed estimation and candidate selection.
+    auto sees = [](int handle, float t, p::Vec3 ego, p::Vec3 end, p::Vec3 car, p::Vec3 forward,
+                   p::Vec2 forecast, const std::vector<RoadPoint>& route, bool bridge) {
+        p::WorldSnapshot w;
+        w.coverage.vehiclesM=70.f;
+        w.ego.motion.pose.position=ego;
+        BuildLiveRoadAhead(w,route,1,1,0,0);
+        assert(w.road.match && LiveVehicleInRange(w,route,car)!=bridge);
+        // Inject even the vehicles excluded by live sampling.
+        auto& v=w.vehicles.emplace_back();
+        v.handle=handle;
+        v.hasDriver=true;
+        v.motion.pose.position=car;
+        v.motion.pose.forward=forward;
+        v.motion.pose.headingRad=std::atan2(-forward.x,forward.y);
+        v.motion.velocityMps={(forecast.x-car.x)/t,(forecast.y-car.y)/t,0};
+        p::PredictionConfig cfg;
+        cfg.model=p::PredictionModel::ConstantVelocityRaw;
+        auto prediction=p::PredictWorld(w,{},cfg);
+        assert(prediction.actors.size()==1);
+        auto& mode=prediction.actors.front().modes.front();
+        assert(mode.samples.front().position.z==car.z);
+        p::CandidateTrajectory candidate;
+        candidate.samples={{0,ego},{t,end}};
+        auto detected=[&] {
+            auto plan=p::EvaluateTrajectories(w,prediction,{candidate},{});
+            return plan.candidates.front().feasibility.minDynamicClearanceM<10.f;
+        };
+        bool seen=detected();
+        if (bridge) {
+            for (auto& sample : mode.samples) sample.position.z=end.z;
+            assert(detected()); // same XY, lowered to our deck
+        }
+        if (seen==bridge) std::fprintf(stderr,"unexpected height rejection/admission for #%d\n",handle);
+        return seen;
+    };
+    // 415e5649 37.474 s and e7216205 2.767 s: forecast across the driven road.
+    assert(!sees(4868,1.4f,{1683.947f,-1438.609f,13.258f},{1643.371f,-1438.729f,13.258f},
+                 {1654.749f,-1453.528f,26.317f},{-.6434f,.7622f,.0714f},{1642.095f,-1436.987f},
+                 {{1684.75f,-1440.75f,12.375f},{1657.75f,-1440.75f,12.375f},{1640.625f,-1440.875f,12.375f}},true));
+    assert(!sees(6658,1.4f,{1858.613f,-1498.204f,3.290f},{1845.666f,-1497.604f,3.671f},
+                 {1846.452f,-1476.883f,13.249f},{-.0133f,-.9999f,-.0025f},{1846.030f,-1497.821f},
+                 {{1864.375f,-1500.375f,2.25f},{1851.75f,-1500.375f,2.5f},{1833.5f,-1500.75f,3.625f}},true));
+
+    // Ride 5, 43.447 + 1.4 s: even correcting traffic alone misses the flat previous tail.
+    const std::vector<RoadPoint> hill{{-1799.125f,-33.75f,14.125f},{-1799,-50.625f,12.625f},
+        {-1799.125f,-65.75f,10.75f},{-1799.125f,-74.25f,9.375f},{-1799.125f,-86.125f,7.5f},
+        {-1799.125f,-96.625f,5.875f},{-1799.125f,-106.25f,4.5f},{-1799.125f,-116.25f,4.5f},
+        {-1799.125f,-134.25f,4.875f}};
+    bool oncoming=sees(14609,1.4f,{-1796.726f,-36.787f,14.940f},{-1796.917f,-67.041f,14.940f},
+                       {-1796.446f,-84.506f,8.565f},{-.00057f,1,.15844f},{-1796.163f,-67.333f},hill,false);
+    // Ride 4, 81.675 + 1.8 s; ride 2, 92.722 + 1.6 s.
+    bool ahead=sees(15623,1.8f,{-1799.183f,-64.793f,11.698f},{-1799.219f,-117.304f,3.809f},
+                    {-1801.451f,-77.380f,9.764f},{-.08425f,-.99644f,-.16729f},{-1801.011f,-118.351f},hill,false);
+    bool passing=sees(11012,1.6f,{-1620.539f,733.026f,14.131f},{-1582.684f,729.293f,7.731f},
+                      {-1603.053f,725.734f,11.075f},{1,-.005f,-.17795f},{-1586.014f,726.071f},
+                      {{-1621.625f,731.125f,13.375f},{-1618.625f,731.125f,13.125f},{-1601.625f,731.25f,10},
+                       {-1592.875f,731.125f,8.5f},{-1577.625f,731.125f,6.125f}},false);
+    assert(oncoming && ahead && passing);
+}
+
+void TestForecastGrades() {
+    namespace p = selfdrive::planning;
+    p::WorldSnapshot w;
+    w.ego.motion.pose.position={0,0,1};
+    auto& car=w.vehicles.emplace_back();
+    car.hasDriver=true;
+    car.motion.pose.position={2,0,1.5f};
+    car.motion.velocityMps.y=10;
+    p::PredictionConfig cfg;
+    cfg.model=p::PredictionModel::ConstantVelocityRaw;
+    auto z=[&](float t) {
+        auto pred=p::PredictWorld(w,{},cfg);
+        return p::InterpolateMode(pred.actors[0].modes[0],t).position.z;
+    };
+    auto near=[](float a,float b) { return std::abs(a-b)<.002f; };
+    for (float rise : {-3.f,3.f}) {
+        w.road={};
+        BuildLiveRoadAhead(w,{{0,0,0},{0,10,rise},{0,20,0}},1,1,0,20);
+        assert(near(z(1),1.5f+rise) && near(z(2),1.5f)); // dip and crest
+    }
+    car.motion.pose.position.z=8;
+    assert(near(z(1),8)); // same XY on a different deck
+    car.motion.pose.position.z=1.5f;
+    car.motion.pose.forward={1,0,.196116f};
+    car.motion.velocityMps={10,0,0};
+    assert(near(z(1),3.5f)); // crossing traffic uses its own pitch
+    car.hasDriver=false;
+    car.motion.velocityMps={};
+    assert(near(z(2),1.5f));
+    w.road={};
+    car.hasDriver=true;
+    car.motion.velocityMps={-10,0,0};
+    assert(near(z(1),-.5f) && near(z(2),-1.5f)); // signed reverse, capped
+    car.motion.pose.forward.z=std::numeric_limits<float>::quiet_NaN();
+    assert(near(z(1),1.5f));
+    car.motion.pose.forward={0,1,.0995037f};
+    car.motion.velocityMps={0,10,0};
+    BuildLiveRoadAhead(w,{{0,0,0},{0,10,3}},1,1,0,10);
+    assert(near(z(2),5.5f)); // last trusted sample + 1 m beyond preview
+
+    // An upper ramp becomes closer in XY at y=10. Never jump to it or
+    // reacquire the lower link after crossing it.
+    w.road={};
+    BuildLiveRoadAhead(w,{{0,0,0},{0,30,6},{20,30,10},{20,10,12},{-20,10,12}},1,1,0,30);
+    car.motion.pose.forward.z=0;
+    assert(near(z(.8f),3.1f) && near(z(2),3.1f));
 }
 
 // Collision boxes are approximate, so a stopped car can start inside a margin or touching something.
@@ -1733,6 +1850,22 @@ void TestWorldPrediction() {
     auto freePred = p::PredictWorld(wQueue, {}, cfg);
     assert((freePred.actors[0].modes[0].flags & p::kPredLeadCapped) == 0);
     assert(freePred.actors[0].modes[0].samples.back().position.y > 40.f);
+
+    for (float grade : {-.25f,.25f}) {
+        p::WorldSnapshot hill;
+        hill.ego=makeCar(1,0,0,0,0,0,3,true);
+        BuildLiveRoadAhead(hill,{{0,0,4},{0,60,4+60*grade}},1,1,0,60);
+        hill.vehicles={trailer,blocker};
+        hill.vehicles.back().motion.pose.position.z+=18*grade;
+        auto capped=p::PredictWorld(hill,{},cfg);
+        const auto& mode=capped.actors[0].modes[0];
+        assert(mode.flags & p::kPredLeadCapped);
+        for (const auto& s : mode.samples)
+            assert(std::abs(s.position.z-5-grade*s.position.y)<.001f);
+        // Same initial height as the trailer, on a separate level at the blocker.
+        hill.vehicles.back().motion.pose.position.z=5;
+        assert(!(p::PredictWorld(hill,{},cfg).actors[0].modes[0].flags & p::kPredLeadCapped));
+    }
 
     // 4. InterpolateMode wraps heading across +/-pi cleanly.
     p::PredictedMode wrapMode;
@@ -2933,6 +3066,8 @@ int main() {
     TestRaisedBarrier();
     TestLatticeNonfiniteInputs();
     TestStaticClearanceGracefulDegradation();
+    TestRecordedDecks();
+    TestForecastGrades();
     TestTrafficOnGrades();
     TestStartInsideMargin();
     TestArbiterSensorsAndTransitions();

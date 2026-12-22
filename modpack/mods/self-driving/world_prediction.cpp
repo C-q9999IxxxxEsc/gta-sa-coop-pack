@@ -13,6 +13,7 @@ constexpr float kTau = 6.28318530717958647692f;
 constexpr float kLaneWidthM = 5.4f;
 constexpr float kHistoryWindowSec = 0.45f;
 constexpr float kMaxFrameGapSec = 0.30f;
+constexpr size_t kLinksPerGroup = 4;
 
 inline Vec2 operator+(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
 inline Vec2 operator-(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
@@ -764,6 +765,7 @@ PredictedMode RolloutCurveVehicle(const VehicleEstimate& est, const SpatialCurve
 
 // Project world point p onto curve; returns (station s, |lateral dist|, tangent alignment).
 struct CurveProjection {
+    Vec2 position;
     float s{};
     float absLat{1e9f};
     float cosAlign{-1.f};
@@ -789,6 +791,7 @@ CurveProjection ProjectOntoCurve(const SpatialCurve& curve, Vec2 p, Vec2 pDir,
         if (dist < best.absLat) {
             float len = std::sqrt(len2);
             Vec2 tang = ab * (1.f / len);
+            best.position = q;
             best.absLat = dist;
             best.s = curve.pts[i].s + frac * len;
             best.cosAlign = Dot(pDir, tang);
@@ -799,7 +802,116 @@ CurveProjection ProjectOntoCurve(const SpatialCurve& curve, Vec2 p, Vec2 pDir,
     return best;
 }
 
+void SetVehicleHeights(PredictedMode& mode, const RoadElevation& road, RoadElevation::Track track) {
+    // Sample zero is the measured pose, even for an unmatched vehicle.
+    for (size_t i = 1; i < mode.samples.size(); ++i) {
+        auto& pos = mode.samples[i].position;
+        pos.z = road.Advance(track, pos);
+    }
+}
+
 } // namespace
+
+RoadElevation::RoadElevation(const RoadAhead& road) {
+    if (!road.match || road.waypoints.size() < 2) return;
+    matchedZ = road.match->projected.z;
+    elevationError = road.match->elevationErrorM;
+    links.reserve(road.waypoints.size() - 1);
+    groups.reserve((road.waypoints.size() - 2) / kLinksPerGroup + 1);
+    float station = 0.f;
+    for (size_t i = 1; i < road.waypoints.size(); ++i) {
+        const auto a = road.waypoints[i-1].position, b = road.waypoints[i].position;
+        const Vec2 delta = XY(b) - XY(a);
+        const float length = Length(delta);
+        if (!(length >= .1f)) continue;
+        if (links.size() % kLinksPerGroup == 0) groups.push_back({XY(a), XY(a)});
+        auto& box = groups.back();
+        box.lo = {std::min({box.lo.x, a.x, b.x}), std::min({box.lo.y, a.y, b.y})};
+        box.hi = {std::max({box.hi.x, a.x, b.x}), std::max({box.hi.y, a.y, b.y})};
+        links.push_back({XY(a), delta * (1.f / length), length, station, a.z, (b.z - a.z) / length});
+        station += length;
+    }
+    // Most queries are near the start. Bound the entire remaining preview
+    // so distant links can be skipped without losing a returning ramp.
+    for (size_t i = groups.size(); i > 1; --i) {
+        const auto& tail = groups[i-1];
+        auto& box = groups[i-2];
+        box.lo = {std::min(box.lo.x, tail.lo.x), std::min(box.lo.y, tail.lo.y)};
+        box.hi = {std::max(box.hi.x, tail.hi.x), std::max(box.hi.y, tail.hi.y)};
+    }
+}
+
+RoadElevation::Projection RoadElevation::Project(Vec2 xy) const {
+    Projection best;
+    float limit = 12.6f * 12.6f;
+    // Keep the first tie, including at a shared endpoint.
+    for (size_t g = 0; g < groups.size(); ++g) {
+        const auto& box = groups[g];
+        const float dx = std::max({box.lo.x - xy.x, xy.x - box.hi.x, 0.f});
+        const float dy = std::max({box.lo.y - xy.y, xy.y - box.hi.y, 0.f});
+        if (dx*dx + dy*dy > limit) break;
+        const size_t end = std::min(links.size(), (g + 1) * kLinksPerGroup);
+        for (size_t i = g * kLinksPerGroup; i < end; ++i) {
+            const auto& link = links[i];
+            const Vec2 delta = xy - link.start;
+            const float raw = Dot(delta, link.tangent);
+            const float along = std::clamp(raw, 0.f, link.length);
+            const Vec2 gap = delta - link.tangent * along;
+            const float d2 = Dot(gap, gap);
+            if (d2 < limit || (!best.valid && d2 == limit)) {
+                limit = d2;
+                best = {link.tangent, link.station + along, link.z + along * link.grade,
+                        std::abs(raw - along), true};
+            }
+        }
+    }
+    best.valid = best.valid && best.overshoot <= 1.f;
+    return best;
+}
+
+RoadElevation::Track RoadElevation::Ego(Vec3 position) const {
+    const auto p = Project(XY(position));
+    return {XY(position), {}, position.z, 0.f, p.station, p.z, position.z - p.z, true,
+            p.valid && std::abs(p.z - matchedZ) <= .01f};
+}
+
+RoadElevation::Track RoadElevation::Traffic(const Pose& pose) const {
+    const auto xy = XY(pose.position);
+    const auto p = Project(xy);
+    const float z = pose.position.z, pitch = pose.forward.z;
+    const auto forward = Unit(XY(pose.forward), {});
+    // Live XY is leveled, while forward.z is still the sine of the pitch.
+    const float grade = std::isfinite(pitch)
+        ? std::clamp(pitch / std::sqrt(std::max(.01f, 1.f - pitch*pitch)), -.35f, .35f) : 0.f;
+    return {xy, forward, z, grade, p.station, p.z, z - p.z, false,
+            p.valid && std::abs(z - p.z - elevationError) <= 3.f &&
+            std::abs(Dot(forward, p.tangent)) >= .70f};
+}
+
+float RoadElevation::Advance(Track& track, Vec3 point) const {
+    const Vec2 step = XY(point) - track.xy;
+    if (track.trusted) {
+        if (step.x == 0.f && step.y == 0.f) return track.z;
+        const auto p = Project(XY(point));
+        const float distance = std::sqrt(Dot(step, step));
+        const bool aligned = track.ego
+            ? distance < .05f || std::abs(Dot(step, p.tangent)) >= .70f * distance
+            : std::abs(Dot(track.forward, p.tangent)) >= .70f;
+        if (p.valid && aligned && std::abs(p.station - track.station) <= 2.f * distance + 1.f &&
+            std::abs(p.z - track.roadZ) <= .35f * distance + .25f) {
+            track.xy = XY(point);
+            track.station = p.station;
+            track.roadZ = p.z;
+            track.z = track.offset + p.z;
+            return track.z;
+        }
+        track.trusted = false;
+    }
+    // Keep the last reliable anchor. The cap applies to total displacement
+    // beyond it, including signed reverse travel, not to individual steps.
+    if (track.ego) return point.z;
+    return track.z + std::clamp(track.grade * Dot(step, track.forward), -3.f, 3.f);
+}
 
 WorldPrediction PredictWorld(const WorldSnapshot& current,
                              std::span<const WorldSnapshot* const> history,
@@ -818,6 +930,7 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
 
     // --- Vehicles ---
     if (config.includeVehicles) {
+        const RoadElevation elevation(current.road);
         struct WorkVehicle {
             const Vehicle* src{};
             VehicleEstimate est;
@@ -864,6 +977,7 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                 mode = RolloutKinematicVehicle(est, numSteps, dt, config, useKinematicTurn);
             }
 
+            SetVehicleHeights(mode, elevation, elevation.Traffic(v.motion.pose));
             actor.modes.push_back(std::move(mode));
             size_t idx = out.actors.size();
             out.actors.push_back(std::move(actor));
@@ -883,6 +997,7 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                 egoEst.vel = XY(current.ego.motion.velocityMps);
                 egoEst.speed = Length(egoEst.vel);
                 egoMode = RolloutKinematicVehicle(egoEst, numSteps, dt, config, false);
+                SetVehicleHeights(egoMode, elevation, elevation.Traffic(current.ego.motion.pose));
             }
 
             for (int iter = 0; iter < 2; ++iter) {
@@ -899,9 +1014,10 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                                              std::numeric_limits<float>::infinity());
                     bool hasLeader = false;
 
+                    const auto start = elevation.Traffic(wi.src->motion.pose);
+                    PathElevation follower(elevation, start);
                     auto considerLeader = [&](const PredictedMode& leadMode, const Bounds& leadBounds,
-                                              float leadZ, Vec2 leadPos0, float leadHdg0) {
-                        if (std::abs(leadZ - wi.est.z) > 3.0f) return;
+                                              Vec2 leadPos0, float leadHdg0) {
                         // Fast broad-phase reject: leader cannot be relevant if behind or beyond horizon reach
                         Vec2 rel0 = leadPos0 - wi.est.pos;
                         float maxReach = wi.est.speed * out.horizonSec + 25.0f;
@@ -918,41 +1034,24 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
 
                         float gapBase = frontI + RearExtent(leadBounds) + config.leadStandstillGapM;
                         size_t curSeg = p0.segIdx;
-                        int lastK = -1;
-                        float lastSafeS = std::numeric_limits<float>::infinity();
-                        const int strideK = (numSteps >= 12) ? 2 : 1;
-                        for (int k = 0; k <= numSteps && k < static_cast<int>(leadMode.samples.size()); k += strideK) {
+                        // Check every sample, including the last odd one. A
+                        // ceiling interpolated across decks can stop a queue.
+                        for (int k = 0; k <= numSteps && k < static_cast<int>(leadMode.samples.size()); ++k) {
                             const auto& ls = leadMode.samples[static_cast<size_t>(k)];
                             size_t lo = (curSeg >= 3) ? (curSeg - 3) : 0;
                             size_t hi = curSeg + 18;
-                            auto pk = ProjectOntoCurve(wi.curve, XY(ls.position), HeadingDir(ls.headingRad), lo, hi);
+                            auto pk = k ? ProjectOntoCurve(wi.curve, XY(ls.position), HeadingDir(ls.headingRad), lo, hi) : p0;
                             if (!pk.valid || pk.absLat > latLimit + 0.15f) break;
                             curSeg = pk.segIdx;
+                            const float z = follower.At(curSeg, {pk.position.x, pk.position.y, 0}, [&](size_t i) {
+                                const auto v = wi.curve.pts[i].pos;
+                                return Vec3{v.x, v.y, 0};
+                            });
+                            if (std::abs(ls.position.z - z) > 3.f) break;
                             float safeS = std::max(0.f, pk.s - (gapBase + config.leadTimeHeadwaySec * ls.speedMps));
                             if (safeS < sCeil[static_cast<size_t>(k)]) {
                                 sCeil[static_cast<size_t>(k)] = safeS;
                                 hasLeader = true;
-                            }
-                            if (lastK >= 0 && strideK == 2 && k - lastK == 2) {
-                                float midS = 0.5f * (lastSafeS + safeS);
-                                if (midS < sCeil[static_cast<size_t>(k - 1)]) {
-                                    sCeil[static_cast<size_t>(k - 1)] = midS;
-                                    hasLeader = true;
-                                }
-                            }
-                            lastK = k;
-                            lastSafeS = safeS;
-                        }
-                        if (strideK == 2 && lastK == numSteps - 1 && numSteps < static_cast<int>(leadMode.samples.size())) {
-                            const auto& ls = leadMode.samples[static_cast<size_t>(numSteps)];
-                            size_t lo = (curSeg >= 3) ? (curSeg - 3) : 0;
-                            auto pk = ProjectOntoCurve(wi.curve, XY(ls.position), HeadingDir(ls.headingRad), lo, curSeg + 18);
-                            if (pk.valid && pk.absLat <= latLimit + 0.15f) {
-                                float safeS = std::max(0.f, pk.s - (gapBase + config.leadTimeHeadwaySec * ls.speedMps));
-                                if (safeS < sCeil[static_cast<size_t>(numSteps)]) {
-                                    sCeil[static_cast<size_t>(numSteps)] = safeS;
-                                    hasLeader = true;
-                                }
                             }
                         }
                     };
@@ -961,14 +1060,15 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                         if (i == j) continue;
                         const auto& wj = work[j];
                         considerLeader(out.actors[wj.actorIndex].modes[0], wj.bounds,
-                                       wj.est.z, wj.est.pos, wj.est.heading);
+                                       wj.est.pos, wj.est.heading);
                     }
                     if (config.includeEgoAsLeader) {
-                        considerLeader(egoMode, egoBounds, egoEst.z, egoEst.pos, egoEst.heading);
+                        considerLeader(egoMode, egoBounds, egoEst.pos, egoEst.heading);
                     }
 
                     if (hasLeader) {
                         nextModes[i] = RolloutCurveVehicle(wi.est, wi.curve, numSteps, dt, config, &sCeil);
+                        SetVehicleHeights(nextModes[i], elevation, start);
                     } else {
                         nextModes[i] = out.actors[wi.actorIndex].modes[0];
                     }

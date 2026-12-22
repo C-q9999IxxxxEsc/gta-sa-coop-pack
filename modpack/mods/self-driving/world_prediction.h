@@ -119,6 +119,60 @@ struct WorldPrediction {
     std::vector<PredictedActor> actors;
 };
 
+// Vehicle comparisons only. Index the trimmed preview once per planning stage.
+// Each forecast starts at its measured origin and owns a copy of the track.
+class RoadElevation {
+public:
+    explicit RoadElevation(const RoadAhead& road);
+    struct Track {
+        Vec2 xy, forward;
+        float z{}, grade{}, station{}, roadZ{}, offset{};
+        bool ego{}, trusted{};
+    };
+    Track Ego(Vec3 position) const;
+    Track Traffic(const Pose& pose) const;
+    float Advance(Track& track, Vec3 point) const;
+
+private:
+    struct Link {
+        Vec2 start, tangent;
+        float length, station, z, grade;
+    };
+    struct Group { Vec2 lo, hi; };
+    struct Projection {
+        Vec2 tangent;
+        float station{}, z{}, overshoot{};
+        bool valid{};
+    };
+    Projection Project(Vec2 xy) const;
+    std::vector<Link> links;
+    std::vector<Group> groups;
+    float matchedZ{}, elevationError{};
+};
+
+// Leaders may be visited in any station order. Cache the continuous prefix
+// at each vertex; finish the partial segment on a copy for each query.
+class PathElevation {
+public:
+    PathElevation(const RoadElevation& road, RoadElevation::Track start) : road(road), start(start) {}
+
+    template<class Vertex>
+    float At(size_t segment, Vec3 point, Vertex vertex) {
+        while (prefix.size() <= segment) {
+            auto track = prefix.empty() ? start : prefix.back();
+            road.Advance(track, vertex(prefix.size()));
+            prefix.push_back(track);
+        }
+        auto track = prefix[segment];
+        return road.Advance(track, point);
+    }
+
+private:
+    const RoadElevation& road;
+    RoadElevation::Track start;
+    std::vector<RoadElevation::Track> prefix;
+};
+
 // Pure: history holds chronologically ordered prior snapshots (elapsedMs < current.elapsedMs).
 [[nodiscard]] WorldPrediction PredictWorld(
     const WorldSnapshot& current,

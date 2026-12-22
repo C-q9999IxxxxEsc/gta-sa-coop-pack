@@ -12,6 +12,125 @@ it does not execute the planner's minimum-violation fallback or switch to anothe
 
 [Settings](self-driving.md#settings) are in `scripts/SelfDriving.ini`.
 
+## Planner architecture
+
+### One control tick
+
+[StepPlanner](../modpack/mods/self-driving/planner_runtime.cpp) runs synchronously. On a
+tick between replans it can use the current car pose and the last snapshot's obstacle
+boxes to detect a mode change. Only a replan samples the whole scene. The default
+replan interval is 75 ms.
+
+```mermaid
+flowchart TD
+    Live["NPC ride or driver-seat AI<br/>TickLivePlannerDriver"] --> Adapter["StepLivePlanner<br/>Read car state, supply GPS route and world sampler"]
+    Adapter --> Due{"StepPlanner<br/>Replan now?"}
+    Due -->|Yes · 75 ms or earlier| Sample["SampleWorld<br/>Road, vehicles, people and solids"]
+    Sample --> Observe["DrivingSupervisor.Observe<br/>Track actors and update obstacles"]
+    Observe --> Predict["PredictWorld<br/>Forecast vehicles and pedestrians"]
+    History[("Up to 5 past snapshots")] --> Predict
+    Predict --> Plan["DrivingSupervisor.Plan<br/>Choose a maneuver and trajectory"]
+    Plan -->|Replace| Cache[("DrivingPlan")]
+    Due -->|No · reuse| Cache
+    Cache --> Valid{"Output valid?"}
+    Valid -->|Yes| Follow["FollowPlan<br/>Track the path or brake if expired"]
+    Valid -->|No| Brake["Hold brakes<br/>Clear follower state"]
+    Follow --> Apply["setControlOverride<br/>Steering, gas, brake and handbrake"]
+    Brake --> Apply
+    classDef fresh fill:#ddf4ef,stroke:#167565,color:#103e36
+    classDef retained fill:#e5edff,stroke:#4068ae,color:#183a72
+    classDef stop fill:#ffede1,stroke:#aa5021,color:#73330f
+    class Sample,Observe,Predict,Plan fresh
+    class History,Cache retained
+    class Brake stop
+```
+
+The first tick, a forced refresh, a route or pace change, a clock reset, or a transition
+detected by `NeedsReplan` can trigger a fresh plan. Committing a new route resets the
+supervisor (including jam timers), prediction history and follower in both live driving and
+replay. Trimming a preview keeps the current route revision. [The live driver](../modpack/mods/self-driving/planner_driver.cpp)
+applies the controls while the AI drives. During a recorded player takeover, it keeps
+planning for comparison and records the player's inputs without applying the override.
+
+### What the supervisor uses to choose a plan
+
+[StepPlanner](../modpack/mods/self-driving/planner_runtime.cpp) passes six inputs to
+`DrivingSupervisor::Plan`: the world snapshot, traffic prediction, path settings,
+trajectory settings, vehicle physics and an optional previous plan. The supervisor
+also remembers the current mode, recent progress and recovery attempts across ticks.
+
+```mermaid
+flowchart TD
+    World["WorldSnapshot<br/>Pose, speed, throttle, time<br/>Route, obstacles and actors"] --> Supervisor["DrivingSupervisor.Plan"]
+    Forecast["WorldPrediction<br/>Forecast positions of<br/>vehicles and pedestrians"] --> Supervisor
+    Setup["Path and trajectory settings<br/>Vehicle physics<br/>Previous plan if reusable"] --> Supervisor
+    Memory[("Current mode, lost motion<br/>Jam time and retreat history")] --> Supervisor
+    Supervisor --> Sense["ArbiterSensors<br/>Motion and vehicle gap<br/>Front and rear clearance<br/>Reverse permission"]
+    Sense --> Jam{"Persistent jam?"}
+    Jam -->|Yes| Push["PlanPush<br/>Try either gear"]
+    Jam -->|No| Trials["Run forward trials as needed"]
+    Push -->|No valid push| Trials
+    Trials --> Flow["FlowDiagnostics<br/>Viable path and heading error"]
+    Trials --> Crawl["ThreadDiagnostics<br/>Clear arc length and side exit"]
+    Flow --> Mode["DrivingArbiter.Update<br/>Select FLOW, THREAD or UNSTICK"]
+    Crawl --> Mode
+    Sense --> Mode
+    Mode -->|Plan for selected mode| Output["DrivingPlan"]
+    Push -->|Valid push takes priority| Output
+    classDef evidence fill:#ddf4ef,stroke:#167565,color:#103e36
+    classDef retained fill:#e5edff,stroke:#4068ae,color:#183a72
+    classDef priority fill:#ffede1,stroke:#aa5021,color:#73330f
+    class Sense,Flow,Crawl evidence
+    class Memory,Output retained
+    class Jam,Push priority
+```
+
+The arrows show data dependencies. The [supervisor](../modpack/mods/self-driving/driving_arbiter.cpp)
+checks for a push first. If it returns a valid push, it skips the normal mode decision.
+These [signals](../modpack/mods/self-driving/arbiter_sensors.h) guide the decision:
+
+| Signal | How it affects the choice |
+| --- | --- |
+| Motion and time | Compare measured speed with expected creep from throttle. Below 0.8 m/s, more than 0.8 m of missed forward travel can trigger UNSTICK. |
+| [Nearby obstacles](../modpack/mods/self-driving/arbiter_sensors.cpp) | Fixed objects and parked cars limit forward clearance. Rear clearance also includes moving vehicles and pedestrians. A gap under 0.3 m to a vehicle counts as contact for the jam check. |
+| FLOW trial | Any feasible non-stop candidate traveling over 12 m and ending above 0.25 m/s establishes viability. Returning from THREAD also requires over 18 m clear and less than 25° of heading error. |
+| Forward escape | Seven steering probes test for an arc beyond 2.5 m and a way around an angled car. A simulated crawl can overturn the geometric result. Waiting for moving traffic alone does not establish a fixed blockage. |
+| Recovery state | The supervisor tracks time near one spot and retreat count. The arbiter tracks missed travel, reverse distance and whether space has opened since a blocked attempt. Reverse requires complete obstacle data and enabled static checks and recovery. |
+
+For example, at 3 m/s with 10 m clear, the supervisor can skip the FLOW trial and
+choose THREAD. With 20 m clear, THREAD still needs a fresh viable FLOW trial and
+good alignment before handing back. Trajectory costs rank options within a trial;
+the supervisor does not pick the lowest cost across all modes.
+
+### How a replan produces a trajectory
+
+The [supervisor](../modpack/mods/self-driving/driving_arbiter.cpp) can try several maneuvers
+in one replan. It uses the results of forward trials to decide which mode to commit to.
+
+```mermaid
+flowchart TD
+    Inputs["World snapshot + prediction<br/>Vehicle handling and nearby clearance"]
+    Inputs --> Flow["FLOW · PlanDriving<br/>Local paths × speed profiles<br/>Previous inputs or steering fan"]
+    Inputs --> Thread["THREAD · PlanThread<br/>Slow paths, steering fan<br/>or short forward moves"]
+    Inputs --> Recovery["UNSTICK or push override<br/>PlanUnstick or PlanPush<br/>Reverse arcs or short pushes"]
+    Flow --> Roll["Simulate each candidate with the two-axle model"]
+    Thread --> Roll
+    Recovery --> Roll
+    Roll --> Check["EvaluateTrajectories<br/>Check feasibility and score each rollout"]
+    Check --> Select["Select by rank and cost<br/>Recovery can reselect for open space"]
+    Select --> Result["DrivingPlan<br/>Candidates, selected index, status and gear"]
+    classDef mode fill:#ddf4ef,stroke:#167565,color:#103e36
+    classDef result fill:#e5edff,stroke:#4068ae,color:#183a72
+    class Flow,Thread,Recovery mode
+    class Result result
+```
+
+[Evaluation](../modpack/mods/self-driving/trajectory_planning.cpp) can retain a minimum-violation
+candidate for diagnostics. [DrivingPlan::Output](../modpack/mods/self-driving/trajectory_planning.h)
+requires both `FeasibleOptimal` status and a selected candidate that passes the hard checks.
+
+### Scoring
+
 Both cutoff modes score tracking error and skidding independently of `ComfortWeight`. The tracking
 cost adds 0.05 times the squared peak error in metres up to the cutoff and 3 times the fraction
 of axle substeps spent skidding or locked above 0.5 m/s. For example, 2 m of error costs 0.20
@@ -25,6 +144,24 @@ ego pose and throttle each tick and reuses the latest snapshot's collision boxes
 A mode change requests a fresh world and plan immediately. A stationary car without a driver
 counts as a fixed obstacle. So does one with a driver that stays within 0.5 m of its anchor for 1.5 s, or 5 s if
 it faces our way and may be queueing. Leaving the snapshot discards its track.
+
+```mermaid
+flowchart TD
+    Flow(["FLOW · Follow the route"]) -->|Slow and blocked| Crawl(["THREAD · Crawl at up to 5 m/s"])
+    Crawl -->|Clear, aligned and viable| Flow
+    Flow -->|Stuck below 0.8 m/s| Reverse(["UNSTICK · Back out"])
+    Crawl -->|Stuck below 0.8 m/s| Reverse
+    Reverse -->|Retreat ends| Crawl
+    classDef forward fill:#ddf4ef,stroke:#167565,color:#103e36
+    classDef retreat fill:#ffede1,stroke:#aa5021,color:#73330f
+    class Flow,Crawl forward
+    class Reverse retreat
+```
+
+`DrivingArbiter` owns these three modes. `DrivingSupervisor` checks for a persistent jam
+before normal mode selection. A valid [PlanPush](../modpack/mods/self-driving/unstick_planner.cpp)
+can temporarily take priority in any mode. When pushing ends, the arbiter resumes from
+its retained mode.
 
 - **FLOW** runs the forward lattice. If that only offers stopping, it also tries the steering fan, as long as
   the turn stays near the route or the car is already across it. Below 5 m/s a blocked plan or less than 12 m of clear

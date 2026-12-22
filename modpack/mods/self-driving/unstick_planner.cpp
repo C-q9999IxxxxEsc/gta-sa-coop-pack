@@ -68,9 +68,39 @@ CandidateTrajectory EscapeArc(const Vehicle& ego, const AxlePhysics& physics, in
 
 } // namespace
 
+void UnstickState::UpdateTarget(const WorldSnapshot& world, const ArbiterSensors& sensors,
+                                const AxlePhysics& physics, const NearField& field) {
+    if (!committedTurn) {
+        // A car across our nose needs room to pass around its end. Try a
+        // car length; the swept checks can shorten it to the available gap.
+        if (sensors.obliqueNpcLock) {
+            const auto body = BoundsToPart(world.ego.profile.bounds.value_or(DefaultEgoBounds()));
+            targetReverseDistM = std::max(targetReverseDistM, std::min(6.f,2.f*body.half.y));
+        }
+        // Use the GPS off-route threshold. In a blind alley a short
+        // retreat would send us straight back to the same wall.
+        if (world.road.match && world.road.match->distanceXYM > 22.f && sensors.clearAheadM < 2.5f &&
+            field.WallBeside(world.ego,physics,-1) && field.WallBeside(world.ego,physics,1)) {
+            const auto road = XY(world.road.match->projected)-sensors.egoPos;
+            alleyExitSide = Dot(road, RightOf(HeadingDir(sensors.headingRad))) > 0.f ? 1 : -1;
+        }
+    }
+    // Extend only a few metres at a time, checking through a full stop.
+    constexpr float kMaxAlleyM = 60.f;
+    if (!alleyExitSide || targetReverseDistM-reversedDistM >= 1.5f || targetReverseDistM >= kMaxAlleyM) return;
+    targetReverseDistM = std::min(kMaxAlleyM,targetReverseDistM + 3.f);
+    if (!field.WallBeside(world.ego,physics,alleyExitSide)) {
+        // Swing the nose toward the road. This lock still has to be safe.
+        preferredSide = alleyExitSide;
+        committedTurn = 3*alleyExitSide;
+        alleyExitSide = 0;
+    }
+}
+
 DrivingPlan PlanUnstick(const WorldSnapshot& world, const WorldPrediction& prediction, TrajectoryConfig cfg,
                         const AxlePhysics& physics, const NearField& field,
                         UnstickState& state) {
+    if (field.RearOccupied(world.ego)) return {};
     cfg.hardPredictedCollisions = true;
     cfg.hardParkedVehicles = true;
     cfg.hardPedMarginM = std::max(0.f, cfg.hardPedMarginM);
@@ -96,17 +126,16 @@ DrivingPlan PlanUnstick(const WorldSnapshot& world, const WorldPrediction& predi
             const int turn = c.trajectory.pathId.maneuver;
             const float open = field.OpenRoad(end.position,end.headingRad);
             const float rotation = WrapAngle(end.headingRad-samples.front().headingRad);
-            // Reward a nose pointed at free space. Retain the chosen lock
-            // unless another arc gains meaningful clearance or it is unsafe.
-            const float change = state.committedTurn && *state.committedTurn != turn ? 1.5f : 0.f;
             const float bias = -.3f * state.preferredSide * turn;
             auto& score = c.score;
             score.progressCost = -end.distanceM - .65f*open;
-            score.laneCost = .35f*std::abs(rotation) + change + bias;
+            score.laneCost = .35f*std::abs(rotation) + bias;
             score.speedCost = score.comfortCost = score.previousTailCost = 0.f;
             score.totalCost = score.progressCost + score.laneCost + score.dynamicRiskCost +
                               score.staticBufferCost + score.trackingCost;
-            if (score.totalCost >= best) continue;
+            // Hold the selected lock while its entire braking tail is safe.
+            if (plan.Selected() && plan.Selected()->trajectory.pathId.maneuver == state.committedTurn) continue;
+            if (turn != state.committedTurn && score.totalCost >= best) continue;
             best = score.totalCost;
             plan.status = PlanStatus::FeasibleOptimal;
             plan.selectedIndex = int(i);
@@ -116,21 +145,34 @@ DrivingPlan PlanUnstick(const WorldSnapshot& world, const WorldPrediction& predi
 
     if (!state.wiggleStartMs) {
         const float remaining = state.targetReverseDistM - state.reversedDistM;
-        // Without room for the full retreat, back up to whatever is behind and stop short of it.
-        const float room = field.Sense(world.ego,0.f).clearBehindM - .35f;
-        for (float distance : {remaining, room}) {
-            if (distance == room && (room < .1f || room >= remaining)) break;
-            std::vector<CandidateTrajectory> arcs;
-            arcs.reserve(7);
-            for (int turn : {0, 1, -1, 2, -2, 3, -3})
-                arcs.push_back(EscapeArc(world.ego,physics,turn,distance,cfg.steerRateRadS));
-            auto plan = evaluate(std::move(arcs));
+        std::vector<CandidateTrajectory> arcs;
+        arcs.reserve(7);
+        for (int turn : {0, 1, -1, 2, -2, 3, -3})
+            arcs.push_back(EscapeArc(world.ego,physics,turn,remaining,cfg.steerRateRadS));
+        auto plan = evaluate(std::move(arcs));
+        if (!plan.Selected()) {
+            // Estimate room on each curve from its first conflict, then check
+            // the shortened rollout again: braking changes the traffic timing.
+            std::vector<CandidateTrajectory> shorter;
+            for (const auto& c : plan.candidates) {
+                const auto& f = c.feasibility;
+                for (const auto& s : c.trajectory.samples) {
+                    if ((f.firstStaticCollisionS < 0.f || s.tSec < f.firstStaticCollisionS) &&
+                        (f.firstDynamicCollisionS < 0.f || s.tSec < f.firstDynamicCollisionS)) continue;
+                    const float room = s.distanceM - .35f;
+                    if (room >= .6f && room < remaining)
+                        shorter.push_back(EscapeArc(world.ego,physics,c.trajectory.pathId.maneuver,room,cfg.steerRateRadS));
+                    break;
+                }
+            }
+            if (!shorter.empty()) plan = evaluate(std::move(shorter));
             if (plan.Selected()) {
-                state.committedTurn = plan.Selected()->trajectory.pathId.maneuver;
-                return plan;
+                state.alleyExitSide = 0;
+                state.targetReverseDistM = state.reversedDistM + plan.Selected()->trajectory.samples.back().distanceM;
             }
         }
-        state.wiggleStartMs = world.gameMs;
+        if (plan.Selected()) state.committedTurn = plan.Selected()->trajectory.pathId.maneuver;
+        return plan;
     }
 
     // Both mirrored full-lock wiggles get the same traffic and swept-solid
@@ -147,9 +189,12 @@ DrivingPlan PlanUnstick(const WorldSnapshot& world, const WorldPrediction& predi
 
 DrivingPlan PlanPush(const WorldSnapshot& world, const WorldPrediction& prediction, TrajectoryConfig cfg,
                      const AxlePhysics& physics, const NearField& field, PushState& state) {
-    cfg.hardPredictedCollisions = cfg.hardParkedVehicles = false;
+    if (!state.forward && field.RearOccupied(world.ego)) return {};
+    cfg.hardPredictedCollisions = !state.forward;
+    cfg.hardParkedVehicles = false;
     cfg.hardPeople = true;
     cfg.hardPedMarginM = std::max(0.f, cfg.hardPedMarginM);
+    if (!state.forward) cfg.hardVehicleMarginM = std::max(.10f, cfg.hardVehicleMarginM);
     cfg.desiredSpeedMps = 3.2f;
     cfg.wProgress = cfg.wLane = cfg.wOpposingLane = 0.f;
     std::vector<CandidateTrajectory> arcs;
@@ -158,7 +203,9 @@ DrivingPlan PlanPush(const WorldSnapshot& world, const WorldPrediction& predicti
     auto plan = EvaluateTrajectories(world, prediction, std::move(arcs), cfg);
     plan.gear = state.forward ? Gear::Forward : Gear::Reverse;
     plan.speedCapMps = 3.2f;
-    plan.minThrottle = std::min(1.f, .4f + .4e-3f*float(world.gameMs-state.startMs));
+    // A pedal floor overrides braking in the follower. Never apply it to
+    // a reverse leg whose clearance depends on the checked braking tail.
+    if (state.forward) plan.minThrottle = std::min(1.f, .4f + .4e-3f*float(world.gameMs-state.startMs));
     plan.status = PlanStatus::NoCandidates;
     plan.selectedIndex = -1;
     float best = 1e6f, rotation = 0.f;

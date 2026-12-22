@@ -8,8 +8,6 @@ DrivingMode DrivingArbiter::Update(ArbiterSensors& s, const FlowDiagnostics& flo
     const auto delta = s.egoPos - lastPos_.value_or(s.egoPos);
     lastPos_ = s.egoPos;
     const float deficit = std::max(0.f, s.expectedSpeedMps-s.egoSpeedMps)*s.dt;
-    const bool opening = (thread.bestArcLenM > 6.f && (!s.obliqueNpcLock || thread.hasLateralBypass)) ||
-                         (s.clearAheadM > 18.f && flow.hasViableForwardPath);
     if (mode_ == DrivingMode::Unstick) {
         auto& u = unstick_;
         u.reversedDistM = std::max(0.f, u.reversedDistM - Dot(delta,HeadingDir(s.headingRad)));
@@ -17,22 +15,16 @@ DrivingMode DrivingArbiter::Update(ArbiterSensors& s, const FlowDiagnostics& flo
         else if (s.commandedThrottle < -.25f) reverseMissedM_ += deficit;
         if (reverseMissedM_ > .8f && !u.wiggleStartMs) u.wiggleStartMs = nowMs;
         const bool wiggleDone = u.wiggleStartMs && nowMs - *u.wiggleStartMs >= 1000;
-        const bool blocked = s.clearBehindM < .45f && s.egoSpeedMps < .2f;
-        // A curved witness alone can require steering faster than the wheels
-        // can unwind. Wait for room to launch before committing to that turn.
-        const bool early = opening && s.clearAheadM > 2.5f &&
-                           (!enteredWithOpening_ || u.reversedDistM > 1.5f);
-        const bool done = u.reversedDistM >= u.targetReverseDistM-.025f;
-        if (!s.allowUnstick || early || done || wiggleDone || blocked) {
-            // Don't alternate gears at a completely boxed-in pose. Re-arm
-            // after a change in rear space, displacement or a new drive snag.
-            if (blocked || (wiggleDone && u.reversedDistM < .6f)) {
-                blockedPos_ = s.egoPos;
-                blockedRearM_ = s.clearBehindM;
-                reverseFutile_ = reverseMissedM_ > .8f;
-            }
+        // Only a fresh swept rollout can veto a committed retreat. The
+        // straight sensor can read zero even while we are turning clear.
+        const float tolerance = s.egoSpeedMps < .2f ? .15f : .025f;
+        const bool done = u.reversedDistM >= u.targetReverseDistM-tolerance;
+        if (!s.allowUnstick || done || wiggleDone) {
+            // A safe arc that cannot move the car is a physical snag.
+            if (wiggleDone && u.reversedDistM < .6f) blockedPos_ = s.egoPos;
             exitPos_ = s.egoPos;
             exitHeading_ = s.headingRad;
+            exitMs_ = nowMs;
             missedDistM_ = reverseMissedM_ = 0.f;
             mode_ = DrivingMode::Thread;
         }
@@ -45,29 +37,31 @@ DrivingMode DrivingArbiter::Update(ArbiterSensors& s, const FlowDiagnostics& flo
         exitPos_.reset();
         unstick_.attempt = 0;
     }
-    if (blockedPos_ && (Length(s.egoPos-*blockedPos_) > .6f || s.clearBehindM > blockedRearM_+.5f))
+    if (blockedPos_ && Length(s.egoPos-*blockedPos_) > .6f)
         blockedPos_.reset();
     const bool deadlock = s.egoSpeedMps < .8f &&
         (!thread.hasArcOver2_5m || (s.obliqueNpcLock && !thread.hasLateralBypass));
     const bool snag = missedDistM_ > .8f && s.egoSpeedMps < .8f;
     if (s.allowUnstick && ((deadlock && !blockedPos_) || snag)) {
-        const auto attempt = exitPos_ ? unstick_.attempt + 1 : 0;
-        const int lastTurn = unstick_.committedTurn.value_or(unstick_.preferredSide);
-        unstick_ = {};
-        unstick_.attempt = attempt;
-        if (attempt) unstick_.preferredSide = lastTurn < 0 ? 1 : -1;
-        unstick_.targetReverseDistM = 3.f + std::min(3u, attempt);
-        enteredWithOpening_ = opening;
+        if (!clearChecksNeeded_) {
+            const auto attempt = exitPos_ ? unstick_.attempt + (unstick_.reversedDistM >= .6f) : 0;
+            const int lastTurn = unstick_.committedTurn.value_or(unstick_.preferredSide);
+            unstick_ = {};
+            unstick_.attempt = attempt;
+            if (attempt) unstick_.preferredSide = lastTurn;
+            unstick_.targetReverseDistM = 3.f + std::min(3u, attempt);
+        }
         blockedPos_.reset();
         missedDistM_ = 0.f;
         mode_ = DrivingMode::Unstick;
-    } else if (mode_ == DrivingMode::Flow) {
+        return mode_;
+    }
+    clearChecksNeeded_ = 0;
+    if (mode_ == DrivingMode::Flow) {
         if (s.egoSpeedMps < 5.f && (!flow.hasViableForwardPath || s.clearAheadM < 12.f))
             mode_ = DrivingMode::Thread;
     } else if (s.clearAheadM > 18.f && flow.hasViableForwardPath && std::abs(flow.headingErrorDeg) < 25.f) {
         mode_ = DrivingMode::Flow;
-        exitPos_.reset();
-        unstick_.attempt = 0;
     }
     return mode_;
 }
@@ -78,13 +72,21 @@ void DrivingSupervisor::Observe(WorldSnapshot& world) {
     field_.Refresh(world);
 }
 
+bool DrivingSupervisor::Retreating(const Vehicle& ego) const {
+    // A reverse request can be overtaken by a forward departure before
+    // the gear changes. Do not pull a car already driving away back into it.
+    const auto forward = HeadingDir(ego.motion.pose.headingRad);
+    return Mode() == DrivingMode::Unstick && Dot(XY(ego.motion.velocityMps),forward) < .8f;
+}
+
 void DrivingSupervisor::Sense(const Vehicle& ego, uint32_t now, const TrajectoryConfig& cfg,
                               const AxlePhysics& physics) {
     const float dt = lastTickMs_ ? std::min(.25f, float(now-*lastTickMs_)*.001f) : 0.f;
     sensors_ = field_.Sense(ego,dt);
     sensors_.allowUnstick &= cfg.reverseOnStaticStall && cfg.hardStaticObstacles;
+    if (Mode() == DrivingMode::Unstick && !Retreating(ego)) sensors_.allowUnstick = false;
     thread_ = {};
-    if (sensors_.allowUnstick && (sensors_.egoSpeedMps < .8f || Mode() == DrivingMode::Unstick))
+    if (sensors_.allowUnstick && sensors_.egoSpeedMps < .8f && Mode() != DrivingMode::Unstick)
         thread_ = field_.ProbeForward(ego, physics, cfg.hardStaticMarginM);
 }
 
@@ -107,7 +109,8 @@ void DrivingSupervisor::WatchJam(uint32_t now) {
             return;
         }
         push_ = PushState{now, sensors_.egoPos, push_->legs + 1, !push_->forward, push_->side, {}};
-    } else if (sensors_.allowUnstick && now - jamMs_ >= kJamMs && (touching || retreats_ >= 2)) {
+    } else if (Mode() != DrivingMode::Unstick && sensors_.allowUnstick &&
+               now - jamMs_ >= kJamMs && (touching || retreats_ >= 2)) {
         // A queue keeps its distance and does not make the car back up, so it is waited for.
         push_ = PushState{now, sensors_.egoPos};
     }
@@ -117,7 +120,7 @@ bool DrivingSupervisor::NeedsReplan(const Vehicle& ego, uint32_t now, const Traj
                                     const AxlePhysics& physics) {
     if (!lastTickMs_ || now < *lastTickMs_) return true;
     Sense(ego,now,cfg,physics);
-    if (push_) {
+    if (push_ || arbiter_.clearChecksNeeded_) {
         lastTickMs_ = now;
         return false;
     }
@@ -205,27 +208,37 @@ DrivingPlan DrivingSupervisor::Plan(const WorldSnapshot& world, const WorldPredi
                 else if (f.violations & kInfeasibleDynamic) waiting = true;
             }
         }
-        if (!open && (tight || (fixed && !waiting))) thread_.hasArcOver2_5m = false;
+        // After backing clear, a short stop for crossing traffic is not a
+        // failed departure if there is still a way around the obstruction.
+        const bool bypass = arbiter_.exitPos_ && world.gameMs - arbiter_.exitMs_ < 1500 &&
+                            thread_.hasLateralBypass && thread_.bestArcLenM > 6.f;
+        if (!open && !bypass && (tight || (fixed && !waiting))) thread_.hasArcOver2_5m = false;
     }
     switch (arbiter_.Update(sensors_,flow_,thread_,world.gameMs)) {
     case DrivingMode::Flow:
         lastFailedProbe_.reset();
         return flowPlan;
-    case DrivingMode::Thread: {
-        auto plan = crawl ? std::move(*crawl) : PlanThread(world,prediction,paths,cfg,physics,&field_);
-        // The latch watches the space straight behind. Someone beside the car
-        // can veto every arc too, so also re-arm once one of them is safe.
-        if (arbiter_.blockedPos_ && !arbiter_.reverseFutile_ && sensors_.allowUnstick && sensors_.egoSpeedMps < .2f &&
-            (!plan.Output().valid || plan.Selected()->trajectory.samples.back().distanceM < .1f)) {
-            UnstickState trial;
-            const auto retreat = PlanUnstick(world,prediction,cfg,physics,field_,trial);
-            if (retreat.Selected() && !trial.wiggleStartMs) arbiter_.blockedPos_.reset();
+    case DrivingMode::Thread:
+        return crawl ? std::move(*crawl) : PlanThread(world,prediction,paths,cfg,physics,&field_);
+    case DrivingMode::Unstick: {
+        // After a veto, require two clear forecasts before applying gas.
+        // A single missing actor must not launch another reverse pulse.
+        auto trial = arbiter_.unstick_;
+        trial.UpdateTarget(world,sensors_,physics,field_);
+        auto plan = PlanUnstick(world,prediction,cfg,physics,field_,trial);
+        auto& checks = arbiter_.clearChecksNeeded_;
+        if (!plan.Output().valid) checks = 2;
+        else if (checks) --checks;
+        if (checks) {
+            arbiter_.mode_ = DrivingMode::Thread;
+            plan.status = PlanStatus::NoCandidates;
+            plan.selectedIndex = -1;
+            return plan;
         }
+        retreats_ += !arbiter_.unstick_.committedTurn;
+        arbiter_.unstick_ = trial;
         return plan;
     }
-    case DrivingMode::Unstick:
-        retreats_ += before != DrivingMode::Unstick;
-        return PlanUnstick(world,prediction,cfg,physics,field_,arbiter_.unstick_);
     }
     return {};
 }

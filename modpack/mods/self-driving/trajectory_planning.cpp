@@ -245,6 +245,8 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
     std::vector<int> ranks;
     ranks.reserve(candidates.size());
     plan.candidates.reserve(candidates.size());
+    const RoadElevation elevation(world.road);
+    const auto startHeight = dynActors.empty() ? RoadElevation::Track{} : elevation.Ego(origin);
     for (auto& cand : candidates) {
         FeasibilityReport feas;
         DesirabilityScore score;
@@ -303,6 +305,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                 nearBoxes.push_back(i);
         }
 
+        auto height = startHeight;
         for (size_t k = 0; k < samples.size(); ++k) {
             const auto& sk = samples[k];
             Vec2 posRel = XY(sk.position) - XY(origin);
@@ -353,12 +356,13 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
             float stepSoftRisk = 0.f;
             const float timeDiscount = std::exp(-sk.tSec / std::max(0.2f, config.riskTimeDecaySec));
             const auto& actorBoxes = actorsAt(k, sk.tSec);
+            const float vehicleZ = height.trusted ? elevation.Advance(height, sk.position) : sk.position.z;
             size_t slot = 0;
             for (size_t actorIndex = 0; actorIndex < dynActors.size(); ++actorIndex) {
                 const auto& da = dynActors[actorIndex];
                 for (const auto& mode : da.actor->modes) {
                     const auto& [p, nomBox, hardBox, softBox, softPadLat, softPadLong] = actorBoxes[slot++];
-                    float dz = (p.position.z - origin.z) - zRel;
+                    float dz = da.isPed ? (p.position.z - origin.z) - zRel : p.position.z - vehicleZ;
                     if (std::abs(dz) > 3.0f) continue;
                     Vec2 actRel = XY(p.position) - XY(origin);
 

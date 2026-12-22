@@ -9,15 +9,17 @@ struct UnstickState {
     int preferredSide{};
     float targetReverseDistM = 3.f;
     float reversedDistM{};
+    int alleyExitSide{};
     std::optional<int> committedTurn;
     std::optional<uint32_t> wiggleStartMs;
+    void UpdateTarget(const WorldSnapshot&, const ArbiterSensors&, const AxlePhysics&, const NearField&);
 };
 
 DrivingPlan PlanUnstick(const WorldSnapshot&, const WorldPrediction&, TrajectoryConfig,
                         const AxlePhysics&, const NearField&, UnstickState&);
 
-// Last resort for a jam: short legs forward and back at full lock, straight through vehicles if need be,
-// but never through a person or a player's vehicle.
+// Last resort for a jam: only a forward leg may push another vehicle.
+// People and player vehicles remain protected in either direction.
 struct PushState {
     uint32_t startMs{};
     Vec2 startPos;

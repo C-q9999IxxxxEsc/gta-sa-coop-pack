@@ -57,9 +57,6 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
     }
 
     const bool routeChanged = routeVersion != state.routeVersion;
-    // A committed route starts a new supervisor, including jam and retreat timers.
-    // Live CommitRoute also resets before the first sample; replay enters here directly.
-    if (routeChanged && state.hasPlan) ResetLivePlanner(state);
     const bool modeChanged = state.haveMode && state.lastModeHurry != hurry;
     const bool intervalElapsed = nowMs < state.lastPlanMs ||
         (nowMs - state.lastPlanMs) >= config.replanIntervalMs;
@@ -67,11 +64,20 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
     const bool replan = forceReplan || routeChanged || modeChanged || !state.hasPlan || intervalElapsed ||
                         state.supervisor.NeedsReplan(ego, nowMs, config.trajectory, physics);
     if (replan) {
+        auto world = sampleWorld();
+        if (routeChanged && state.hasPlan) {
+            // Off-route GPS revisions can arrive faster than a single retreat.
+            // Always discard the old path; keep recovery only for the same trip.
+            if (!state.supervisor.Retreating(ego) || state.history.empty() ||
+                state.history.back().ego.handle != ego.handle ||
+                state.history.back().road.target.x != world.road.target.x ||
+                state.history.back().road.target.y != world.road.target.y)
+                ResetLivePlanner(state);
+        }
         const bool changedContext = routeChanged || modeChanged || forceReplan || nowMs < state.lastPlanMs;
         const bool keepPreviousPlan = state.hasPlan && !changedContext;
         if (nowMs < state.lastPlanMs) state.history.clear();
         if (changedContext) state.follow = {};
-        auto world = sampleWorld();
         state.frame = world.frame;
         state.supervisor.Observe(world);
         std::vector<const p::WorldSnapshot*> history;

@@ -37,6 +37,8 @@ public:
     void Refresh(const WorldSnapshot&);
     ArbiterSensors Sense(const Vehicle&, float dt) const;
     ThreadDiagnostics ProbeForward(const Vehicle&, const AxlePhysics&, float margin) const;
+    bool WallBeside(const Vehicle&, const AxlePhysics&, int side) const;
+    bool RearOccupied(const Vehicle&) const;
     float OpenRoad(Vec3 position, float heading) const;
 };
 

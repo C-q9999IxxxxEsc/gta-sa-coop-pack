@@ -39,6 +39,7 @@ protected:
     bool FreeRoam() const;
     bool Finished() const { return !verdict.empty(); }
     const std::string& RunId() const { return run; }
+    const std::string& Args() const { return args; }  // from this request, not the environment: GTA outlives it
     bool Paired() const { return !role.empty(); }
     bool Observer() const { return role == "observer"; }
     int peer = -1;
@@ -54,7 +55,7 @@ private:
     };
     std::vector<Step> steps;
     size_t index = 0;
-    std::string id, run, verdict, actual, shadow, role;
+    std::string id, run, verdict, actual, shadow, role, args;
     std::ofstream trace;
     uint32_t start = 0, since = 0, arranged = 0;
 

@@ -1,0 +1,10 @@
+[
+  {"name": "west-coast", "cars": [560, 507], "start": [-2262.27, 698.58, 49.0], "heading": 168.2, "pin": [-2594.96, -196.6]},
+  {"name": "north-to-south", "cars": [560, 507], "start": [-1583.07, 1021.9, 6.75], "heading": 19.3, "pin": [-1692, -572]},
+  {"name": "east-to-south", "cars": [560, 507], "start": [-1596.32, 731.72, 9.98], "heading": -119.3, "pin": [-1692, -572]},
+  {"name": "steep-down", "cars": [560], "start": [-2265.0, 898.38, 65.38], "heading": 180, "pin": [-2020.4, 565.8]},
+  {"name": "steep-up", "cars": [507], "start": [-2020.38, 567.85, 34], "heading": 90, "pin": [-2261, 898.4]},
+  {"name": "bridge-under", "cars": [560], "start": [-2004.78, -88.56, 34.25], "heading": 1.7, "pin": [-1799.1, -106.2]},
+  {"name": "bridge-over", "cars": [507], "start": [-2257.97, -243.25, 37], "heading": 180, "pin": [-2220.2, -428.8]},
+  {"name": "bridge-freeway", "cars": [560], "start": [-1892, 141.5, 37.12], "heading": 172.5, "pin": [-1897, -642.1]}
+]

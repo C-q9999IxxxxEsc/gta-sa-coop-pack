@@ -10,12 +10,10 @@ import statistics
 import struct
 import subprocess
 
+from .ride_packet import RidePacket
+from .ride_planner import FAMILIES, MODES, PROFILES, STATUSES, build_planner, config_schedule, write_schedule
 from .ride_predict import MODELS as PRED_MODELS, build_ground_truth_segments, interpolate_gt
 from .ride_snapshot import Recording
-
-FAMILIES = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")
-PROFILES = ("cruise", "moderate", "slow", "follow", "comfort_stop", "emergency_stop", "prev_tail")
-STATUSES = ("feasible", "fallback", "none")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,132 +63,22 @@ class FramePlan:
     status: int
     selected: int
     candidates: tuple[EvalCand, ...]
+    mode: str = "FLOW"
 
 
 def planner_exe():
-    from . import native
-    mod = native.ROOT / "modpack/mods/self-driving"
-    return native.compile_cached(
-        "ride_trajectories",
-        [
-            native.HERE / "ride_trajectories.cpp",
-            mod / "planner_config.cpp",
-            mod / "trajectory_planning.cpp",
-            mod / "trajectory_rollout.cpp",
-            mod / "world_prediction.cpp",
-            mod / "local_paths.cpp",
-            mod / "path_generation.cpp",
-            mod / "vehicle_physics.cpp",
-        ],
-        [mod],
-        optimized=True,
-    )
+    return build_planner("ride_trajectories")
 
 
-def encode_batch(snapshots, *, pred_model="road", desired_speed_mps=0.0, use_prev_plan=False, stride=1):
-    buf = bytearray()
-
-    def put(fmt, *args):
-        buf.extend(struct.pack("<" + fmt, *args))
-
-    def opt(val, fmt):
-        put("?", val is not None)
-        if val is not None:
-            put(fmt, *(val if isinstance(val, tuple) else (val,)))
-
-    def text(val):
-        raw = (val or "").encode()
-        put("I", len(raw))
-        buf.extend(raw)
-
-    def shape(m):
-        put("i", m.model_id)
-        text(m.name)
-        opt((*m.bounds.minimum, *m.bounds.maximum) if m.bounds else None, "6f")
-
-    def pose(p):
-        put("13f", *p.position, p.heading_rad, *p.right, *p.forward, *p.up)
-
-    def motion(m):
-        pose(m.pose)
-        put("6f", *m.velocity_mps, *m.angular_velocity_rad_s)
-
-    def car(v):
-        put("i", v.handle)
-        p = v.profile
-        shape(p)
-        put("if", p.subclass, p.mass_kg)
-        for val in (p.wheelbase_m, p.steering_lock_rad, p.estimated_radius_m, p.max_braking_mps2,
-                    p.max_lateral_mps2, p.traction_multiplier, p.traction_loss, p.traction_bias,
-                    p.brake_coefficient, p.brake_bias, p.rear_axle_y_m):
-            opt(val, "f")
-        for val, fmt in ((p.drag_multiplier, "f"), (p.engine_acceleration, "f"), (p.engine_inertia, "f"),
-                         (p.max_velocity_mps, "f"), (p.max_reverse_velocity_mps, "f"),
-                         (p.drive_type, "i"), (p.gear_count, "i"), (p.boost_multiplier, "i")):
-            opt(val, fmt)
-        gears = p.transmission_gears or ((0., 0., 0.),) * 6
-        for gear in gears:
-            put("3f", *gear)
-        motion(v.motion)
-        put("4f??i", v.steer_rad, v.gas, v.brake, v.health, v.has_driver, v.siren, v.status)
-        put("iffI", v.gear, v.transmission_inertia_ratio, v.transmission_accel_smooth, len(v.autopilot_hints))
-        for h in v.autopilot_hints:
-            put("ii", h.link, h.lane)
-            opt(h.anchor_xy, "2f")
-            opt(h.direction_xy, "2f")
-            put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
-
-    put("IBf?II", 3, PRED_MODELS[pred_model][0], desired_speed_mps, use_prev_plan, max(1, int(stride)), len(snapshots))
-
+def encode_batch(snapshots, *, pred_model="road", desired_speed_mps=0.0, use_prev_plan=True, stride=1,
+                 config_overrides=None, recording=None):
+    packet = RidePacket()
+    packet.put("IBf?II", 4, PRED_MODELS[pred_model][0], desired_speed_mps, use_prev_plan,
+               max(1, int(stride)), len(snapshots))
+    write_schedule(packet, config_schedule(recording, snapshots, config_overrides))
     for s in snapshots:
-        put("III", s.frame, s.game_ms, s.elapsed_ms)
-        opt(s.delta_ms, "I")
-        car(s.ego)
-        r, m = s.road, s.road.match
-        put("II3f?", r.route_version, r.revision, *r.target_xy, r.reach, m is not None)
-        if m:
-            put("I7f", m.segment_index, *m.projected, m.fraction, m.distance_xy_m, m.lateral_m, m.elevation_error_m)
-        put("I", len(r.waypoints))
-        for node in r.waypoints:
-            put("I3fI", node.node_id, *node.position, node.asset_flags)
-            text(node.class_hint)
-            put("i", node.traffic_level)
-            opt(node.width_m, "f")
-            opt(node.speed_limit_mps, "f")
-            put("I", len(node.exits))
-            for link in node.exits:
-                put("I3fif", link.destination_id, *link.end, link.link_id, link.length_m)
-                opt(link.direction_xy, "2f")
-                put("?", link.lanes is not None)
-                if link.lanes is not None:
-                    put("I", len(link.lanes))
-                    for lane in link.lanes:
-                        put("ii3f", lane.index, lane.direction, *lane.anchor_xy, lane.offset_m)
-        put("?", r.truncated)
-        opt(r.available_m, "f")
-        put("I", len(s.vehicles))
-        for v in s.vehicles:
-            car(v)
-        put("I", len(s.pedestrians))
-        for p in s.pedestrians:
-            put("i", p.handle)
-            shape(p.model)
-            motion(p.motion)
-            put("?", p.is_player)
-        # Only transmit collision-enabled objects
-        objs = [o for o in s.objects if o.collision_enabled]
-        put("I", len(objs))
-        for o in objs:
-            shape(o.model)
-            pose(o.pose)
-            put("i?", o.entity_type, o.collision_enabled)
-            opt(o.velocity_mps, "3f")
-            put("?", o.solids is not None)
-            if o.solids is not None:
-                put("I", len(o.solids))
-                for part in o.solids:
-                    put("7f", *part)
-    return struct.pack("<I", len(buf)) + buf
+        packet.world(s)
+    return packet.finish()
 
 
 def run_batch(snapshots, *, exe=None, **kwargs):
@@ -213,7 +101,7 @@ def run_batch(snapshots, *, exe=None, **kwargs):
     cand_fmt = "iiB3fiI5fiB8fI"
     cand_sz = struct.calcsize("<" + cand_fmt)
     for _ in range(expected):
-        frame, pred_us, plan_us, status, selected, count = take("I2fBiI")
+        frame, pred_us, plan_us, mode, status, selected, count = take("I2fBBiI")
         cands = []
         for _ in range(count):
             *fields, n_samp = struct.unpack_from("<" + cand_fmt, mv, pos)
@@ -221,7 +109,7 @@ def run_batch(snapshots, *, exe=None, **kwargs):
             samples = bytes(mv[pos:pos + 48 * n_samp])
             pos += 48 * n_samp
             cands.append(EvalCand(*fields, samples))
-        out.append(FramePlan(frame, pred_us, plan_us, status, selected, tuple(cands)))
+        out.append(FramePlan(frame, pred_us, plan_us, status, selected, tuple(cands), MODES[mode]))
     if pos != len(raw):
         raise RuntimeError(f"unconsumed trajectory bytes: {len(raw) - pos}")
     return out
@@ -307,16 +195,14 @@ def audit_against_ground_truth(snap, plan, gt_lookup, profiles, check_horizons=(
 def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=0.0, exe=None):
     rec = Recording(directory)
     snaps = list(rec.snapshots(waypoints=20))
-    # Pass up to 20 frames of history before frame_idx
-    start = max(0, frame_idx - 20)
-    window = snaps[start:frame_idx + 1]
-    plans = run_batch(window, exe=exe, pred_model=pred_model,
-                      desired_speed_mps=desired_speed, stride=1)
+    # Replay from the beginning so recovery latches agree with the viewer.
+    plans = run_batch(snaps[:frame_idx + 1], exe=exe, pred_model=pred_model, recording=rec,
+                      desired_speed_mps=desired_speed, stride=max(1, frame_idx))
     fp = plans[-1]
     snap = snaps[frame_idx]
     print(f"\n=== {rec.run_id[:8]} frame {frame_idx} (t={snap.elapsed_ms/1000:.2f}s, ego v={snap.ego.motion.speed_mps:.1f} m/s) "
           f"[{pred_model}] ===")
-    print(f"Status={STATUSES[fp.status]}  selected={fp.selected}  cands={len(fp.candidates)}  "
+    print(f"Mode={fp.mode}  status={STATUSES[fp.status]}  selected={fp.selected}  cands={len(fp.candidates)}  "
           f"time: pred={fp.pred_us:.0f}us plan={fp.plan_us:.0f}us "
           f"(total={fp.pred_us+fp.plan_us:.0f}us)")
     for i, c in enumerate(fp.candidates):
@@ -338,7 +224,7 @@ def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=0.0,
 
 
 def evaluate_corpus(directories, *, pred_model="road", desired_speed=0.0,
-                    use_prev_plan=False, stride=5, exe=None):
+                    use_prev_plan=True, stride=5, exe=None):
     exe = exe or planner_exe()
     statuses = Counter()
     chosen_profiles = Counter()
@@ -356,7 +242,7 @@ def evaluate_corpus(directories, *, pred_model="road", desired_speed=0.0,
         rec = Recording(directory)
         snaps = list(rec.snapshots(waypoints=20))
         gt_lookup = build_ground_truth_segments(snaps)
-        plans = run_batch(snaps, exe=exe, pred_model=pred_model,
+        plans = run_batch(snaps, exe=exe, pred_model=pred_model, recording=rec,
                           desired_speed_mps=desired_speed, use_prev_plan=use_prev_plan, stride=stride)
         prev_choice = None
         for fp in plans:
@@ -426,7 +312,7 @@ def trajectory_overlay(directory, frames, *, pred_model="road", desired_speed=0.
     summary = {"models": {"offline": "Offline planner"}, "pred_model": pred_model,
                "desired_speed": desired_speed, "stats": {}}
 
-    plans = run_batch(snaps, exe=exe, pred_model=pred_model,
+    plans = run_batch(snaps, exe=exe, pred_model=pred_model, recording=rec,
                       desired_speed_mps=desired_speed,
                       use_prev_plan=True, stride=1)
     tot_us = []
@@ -497,7 +383,7 @@ def trajectory_overlay(directory, frames, *, pred_model="road", desired_speed=0.
                  round(c.cost_comfort, 2), round(c.cost_static_buf, 2), round(c.cost_dyn_risk, 2)],
                 b64encode(xyhs).decode("ascii"),
             ])
-        frames[fp.frame].setdefault("traj", {})["offline"] = [fp.status, packed]
+        frames[fp.frame].setdefault("traj", {})["offline"] = [fp.status, packed, fp.mode]
 
     summary["stats"]["offline"] = dict(
         feasible=feas_n,

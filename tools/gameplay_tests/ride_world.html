@@ -365,7 +365,7 @@ function simPaths(f){
     `Tracking error ${f.tracking.toFixed(2)} m · Plan p95 ${(k.plan_p95_us/1000).toFixed(1)} ms`;
   const paths=[];
   if(f.plan.length) paths.push({points:f.plan,color:"#ff99dc",selected:true,comparison:true});
-  const past=frames.slice(Math.max(0,+slider.value-75),+slider.value+1);
+  const past=frames.slice(timeIndex(frames,Math.max(0,f.ms-3000)),+slider.value+1);
   const trace=(list,color,dashed)=>({
     points:list.map(({ego})=>[ego[2]-f.ego[2],ego[3]-f.ego[3],ego[5]]),
     color,dashed,comparison:true,selected:true,trail:true
@@ -389,7 +389,9 @@ function simDetails(f){
   $("segment").textContent=f.flags?"Contact: "+contactLabel(f.flags):f.status===2?
     (sim.modes[simMode.value].kpis.arrived?"Goal braking":"No candidates"):sim.statuses[f.status];
   $("lanes").textContent=f.status===2?"":`${sim.families[f.family]} · ${sim.profiles[f.profile]}${issues.length?" · "+issues.join(", "):""}`;
-  $("offset").textContent=`Link ${f.segment+1}/${sim.route.length-1} · ${Math.hypot(f.ego[2]-sim.target[0],f.ego[3]-sim.target[1]).toFixed(1)} m to pin`;
+  const {nodes,target}=sim.routes[f.routeIndex];
+  const link=f.matched?`Link ${f.segment+1}/${nodes.length-1}`:"No road match";
+  $("offset").textContent=`${link} · ${Math.hypot(f.ego[2]-target[0],f.ego[3]-target[1]).toFixed(1)} m to pin`;
   $("preview").textContent=`${f.vehicles.length} vehicles · ${f.peds.length} people`;
   $("info").textContent="Pink: active plan · Green: simulated motion · Dashed blue: recorded motion · Hover for details";
 }
@@ -557,7 +559,8 @@ function draw() {
   for(let i=X(5*Math.floor((x-cx/s)/5));i<w;i+=5*s){c.moveTo(i,0);c.lineTo(i,h)}
   for(let i=Y(5*Math.ceil((y+cy/s)/5));i<h;i+=5*s){c.moveTo(0,i);c.lineTo(w,i)}
   c.stroke();
-  const route=sim?sim.route.slice(Math.max(0,f.segment-3),f.segment+21):f.route, drawn=new Set();
+  const gpsRoute=sim && sim.routes[f.routeIndex];
+  const route=sim?gpsRoute.nodes.slice(Math.max(0,f.segment-3),f.segment+21):f.route, drawn=new Set();
   for(const id of route) {
     const node=data.roads[id], [a,b]=node.position;
     for(const exit of node.exits) {
@@ -577,12 +580,14 @@ function draw() {
     for(const id of route) { const [a,b]=data.roads[id].position; c.lineTo(X(a),Y(b)) }
     c.stroke();
     if(sim){
-      const [a,b]=data.roads[sim.route[f.segment]].position;
-      const [u,v]=data.roads[sim.route[f.segment+1]].position;
-      c.beginPath();c.strokeStyle="#70dae8";c.lineWidth=4;
-      c.moveTo(X(a),Y(b));c.lineTo(X(u),Y(v));c.stroke();
+      if(f.matched){
+        const [a,b]=data.roads[gpsRoute.nodes[f.segment]].position;
+        const [u,v]=data.roads[gpsRoute.nodes[f.segment+1]].position;
+        c.beginPath();c.strokeStyle="#70dae8";c.lineWidth=4;
+        c.moveTo(X(a),Y(b));c.lineTo(X(u),Y(v));c.stroke();
+      }
       c.save();c.beginPath();c.setLineDash([6,5]);c.lineWidth=1.5;
-      c.arc(X(sim.target[0]),Y(sim.target[1]),(sim.modes[simMode.value].kpis.arrival_radius_m ?? 15)*s,0,Math.PI*2);
+      c.arc(X(gpsRoute.target[0]),Y(gpsRoute.target[1]),(sim.modes[simMode.value].kpis.arrival_radius_m ?? 15)*s,0,Math.PI*2);
       c.stroke();c.restore();
     }
   }
@@ -802,11 +807,11 @@ function draw() {
     if(algorithm.value!=="trajectories" || !f.traj || !data.trajectories) return;
     const m=trajModel.value, rep=data.trajectories, entry=f.traj[m];
     if(!entry) return;
-    const [status, cands]=entry;
+    const [status, cands, mode]=entry;
     const stInfo=rep.stats?.[m];
     $("trajFallback").disabled=!stInfo || stInfo.fallback_frame<0;
     const stNames=["Feasible optimal","Fallback (min violation)","No candidates"];
-    $("physicsInfo").textContent=`${rep.models?.[m]||m} · ${stNames[status]||status}`+
+    $("physicsInfo").textContent=`${rep.models?.[m]||m}${mode?" · "+mode:""} · ${stNames[status]||status}`+
       (stInfo && m!=="live"?` · Run: ${stInfo.feasible} feasible, ${stInfo.fallback} fallback · ${stInfo.total_us_med} µs/frame`:"");
     if(m==="live") $("physicsInfo").textContent+=` · ${f.command.reason} · ${cands.length} candidates`;
 
@@ -938,7 +943,7 @@ function draw() {
     const [[,,bottom],[,,top]]=data.models[f.ego[0]].bounds ?? [[0,0,-.99],[0,0,.87]];
     const solids=[];
     for(const [a,b,u,v,angle,lo,hi,model] of sim.solids){
-      if(lo>z+top || hi<z+bottom+.3 || Math.abs(X(a)-w/2)>w/2+(u+v)*s || Math.abs(Y(b)-h/2)>h/2+(u+v)*s) continue;
+      if(lo>z+top || hi<z+bottom+.45 || Math.abs(X(a)-w/2)>w/2+(u+v)*s || Math.abs(Y(b)-h/2)>h/2+(u+v)*s) continue;
       solids.push([a-x,b-y,u,v,angle]);
       hits.push({px:X(a),py:Y(b),label:`${data.models[model].name} · model ${model} · solid ${(2*u).toFixed(2)} × ${(2*v).toFixed(2)} m`});
     }

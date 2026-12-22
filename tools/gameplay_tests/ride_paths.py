@@ -8,6 +8,7 @@ import struct
 import subprocess
 
 from .ride_model import WorldSnapshot
+from .ride_packet import RidePacket
 
 
 @dataclass(frozen=True)
@@ -45,104 +46,12 @@ class Overrides:
 
 
 def encode(s: WorldSnapshot, config=Overrides(), *, local=False):
-    """Version 5 packet. Keep this field order in sync with Reader in ride_paths.cpp."""
-    data = bytearray()
-
-    def put(fmt, *args):
-        data.extend(struct.pack("<" + fmt, *args))
-
-    def optional(value, fmt):
-        put("?", value is not None)
-        if value is not None:
-            put(fmt, *(value if isinstance(value, tuple) else (value,)))
-
-    def text(value):
-        raw = (value or "").encode()
-        put("I", len(raw))
-        data.extend(raw)
-
-    def shape(m):
-        put("i", m.model_id)
-        text(m.name)
-        optional((*m.bounds.minimum, *m.bounds.maximum) if m.bounds else None, "6f")
-
-    def pose(p):
-        put("13f", *p.position, p.heading_rad, *p.right, *p.forward, *p.up)
-
-    def motion(m):
-        pose(m.pose)
-        put("6f", *m.velocity_mps, *m.angular_velocity_rad_s)
-
-    def car(v):
-        put("i", v.handle)
-        p = v.profile
-        shape(p)
-        put("if", p.subclass, p.mass_kg)
-        for value in (p.wheelbase_m, p.steering_lock_rad, p.estimated_radius_m, p.max_braking_mps2,
-                      p.max_lateral_mps2, p.traction_multiplier, p.traction_loss, p.traction_bias,
-                      p.brake_coefficient, p.brake_bias, p.rear_axle_y_m):
-            optional(value, "f")
-        motion(v.motion)
-        put("4f??iI", v.steer_rad, v.gas, v.brake, v.health, v.has_driver, v.siren, v.status, len(v.autopilot_hints))
-        for h in v.autopilot_hints:
-            put("ii", h.link, h.lane)
-            optional(h.anchor_xy, "2f")
-            optional(h.direction_xy, "2f")
-            put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
-
-    put("IB", 5, int(local))
+    packet = RidePacket()
+    packet.put("I?", 6, local)
     for value in config.values():
-        optional(value, "f")
-    text(s.run_id)
-    put("III", s.frame, s.game_ms, s.elapsed_ms)
-    optional(s.delta_ms, "I")
-    car(s.ego)
-    r, m = s.road, s.road.match
-    put("II3f?", r.route_version, r.revision, *r.target_xy, r.reach, m is not None)
-    if m:
-        put("I7f", m.segment_index, *m.projected, m.fraction, m.distance_xy_m, m.lateral_m, m.elevation_error_m)
-    put("I", len(r.waypoints))
-    for node in r.waypoints:
-        put("I3fI", node.node_id, *node.position, node.asset_flags)
-        text(node.class_hint)
-        put("i", node.traffic_level)
-        optional(node.width_m, "f")
-        optional(node.speed_limit_mps, "f")
-        put("I", len(node.exits))
-        for link in node.exits:
-            put("I3fif", link.destination_id, *link.end, link.link_id, link.length_m)
-            optional(link.direction_xy, "2f")
-            put("?", link.lanes is not None)
-            if link.lanes is not None:
-                put("I", len(link.lanes))
-                for lane in link.lanes:
-                    put("ii3f", lane.index, lane.direction, *lane.anchor_xy, lane.offset_m)
-    put("?", r.truncated)
-    optional(r.available_m, "f")
-    put("I", len(s.vehicles))
-    for v in s.vehicles:
-        car(v)
-    put("I", len(s.pedestrians))
-    for ped in s.pedestrians:
-        put("i", ped.handle)
-        shape(ped.model)
-        motion(ped.motion)
-        put("?", ped.is_player)
-    put("I", len(s.objects))
-    for obj in s.objects:
-        shape(obj.model)
-        pose(obj.pose)
-        put("i?", obj.entity_type, obj.collision_enabled)
-        optional(obj.velocity_mps, "3f")
-        put("?", local and obj.solids is not None)
-        if local and obj.solids is not None:
-            put("I", len(obj.solids))
-            for part in obj.solids:
-                put("7f", *part)
-    optional(s.rays_m, "7f")
-    c = s.coverage
-    put("3f?", c.vehicles_m, c.pedestrians_m, c.objects_m, c.objects_at_capacity)
-    return struct.pack("<I", len(data)) + data
+        packet.optional(value, "f")
+    packet.world(s, solids=local)
+    return packet.finish()
 
 
 @dataclass(frozen=True)

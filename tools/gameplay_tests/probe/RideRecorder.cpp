@@ -184,7 +184,9 @@ void RideRecorder::Vehicle(CVehicle* v) {
     Number(world, v->MoveSpeed().Length2D() * 50.f);
     world << ",\"health\":";
     Number(world, v->Health());
-    world << ",\"driver\":" << int(v->Driver() != nullptr) << ",\"siren\":" << int(v->SirenOn())
+    world << ",\"driver\":" << int(v->Driver() != nullptr)
+          << ",\"player_driven\":" << int(v->Driver() && v->Driver()->IsPlayer())
+          << ",\"siren\":" << int(v->SirenOn())
           << ",\"steer_rad\":";
     Number(world, v->SteerAngle());
     world << ",\"gas\":";

@@ -34,6 +34,8 @@ class IncidentTests(unittest.TestCase):
             self.assertAlmostEqual(frames[0].ego.profile.brake_coefficient, .00364, places=6)
             self.assertAlmostEqual(frames[0].ego.profile.brake_bias, .60, places=6)
             self.assertAlmostEqual(frames[0].vehicles[0].profile.brake_bias, .5)
+            self.assertTrue(frames[0].vehicles[0].player_driven)
+            self.assertFalse(frames[0].ego.player_driven)
             self.assertAlmostEqual(frames[0].ego.profile.engine_acceleration, .00152, places=7)
             self.assertAlmostEqual(frames[0].ego.profile.max_braking_mps2, 36.4, places=4)
             self.assertEqual(frames[0].ego.profile.drive_type, ord("F"))
@@ -45,6 +47,7 @@ class IncidentTests(unittest.TestCase):
             self.assertEqual([t["game_ms"] for row in rows for t in row["ticks"]], list(range(1000, 10200, 100)))
             trigger = rows[25]
             self.assertEqual(trigger["config"]["trajectory"]["wSpeed"], 4)
+            self.assertEqual(trigger["config"]["trajectory"]["wStaticBuffer"], 7.25)
             self.assertEqual(trigger["reason"], "no feasible trajectory: brake (fallback withheld)")
             self.assertEqual({t["guard"] for row in rows for t in row["ticks"]}, {"none"})
             self.assertEqual(len(trigger["ticks"]), 2)
@@ -56,6 +59,9 @@ class IncidentTests(unittest.TestCase):
             result = ride_sim.run_simulation(rec)
             # Imported rides simulate with the settings they were recorded with.
             self.assertEqual(result.kpis["config_overrides"]["trajectory"]["wSpeed"], 4)
+            self.assertEqual(result.kpis["config_overrides"]["trajectory"]["wStaticBuffer"], 7.25)
+            self.assertEqual(result.kpis["median_step_ms"], 100)
+            self.assertEqual([round(s.t_sec * 1000) for s in result.steps], list(range(0, 9001, 100)))
             self.assertEqual(result.kpis["duration_sec"], 9)
             self.assertEqual(result.kpis["unrecorded_sec"], 0)
             out, summary = ride_incidents.import_log(paused, root)
@@ -80,7 +86,7 @@ class IncidentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ride_incidents.Reader(full.read_bytes()[:-10], "truncated").read()
 
-            # Legacy RIDELOG9 clips use the same snapshot payload without a
+            # Triggered clips use the same snapshot payload without a
             # trailing command block and may start well before the trigger.
             raw = full.read_bytes()
             pos = 16

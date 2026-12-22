@@ -10,7 +10,7 @@ using namespace planning;
 
 constexpr uint32_t kContinuousRide = 4;
 
-// RIDELOG9: little-endian, length-prefixed replans. The Python importer owns
+// RIDELOGA (version 10): little-endian, length-prefixed replans. The Python importer owns
 // formatting and analysis. Only plain numeric arrays go through block copies.
 struct Writer {
     std::vector<char>& data;
@@ -46,7 +46,7 @@ struct Writer {
             p.driveType.value_or(0), p.gearCount.value_or(0), p.boostMultiplier.value_or(0));
         for (const auto& gear : p.transmissionGears)
             Put(gear.maxVelocityMps, gear.changeUpMps, gear.changeDownMps);
-        Put(v.gear, v.transmissionInertiaRatio, v.transmissionAccelSmooth);
+        Put(v.gear, v.transmissionInertiaRatio, v.transmissionAccelSmooth, v.playerDriven);
     }
     void World(const WorldSnapshot& w) {
         static_assert(sizeof(Motion) == 76 && sizeof(Pose) == 52 && sizeof(SolidPart) == 28);
@@ -101,7 +101,7 @@ struct Writer {
             s.followCrossTrackGain, s.followHeadingGain, s.followSpeedKp, t.hardPredictedCollisions,
             t.hardStaticObstacles,
             t.hardTrackingCutoff, t.maxTrackingErrorM, t.previousTailPenalty, t.wLane,
-            t.softDynamicBufferM, t.wDynamicRisk, t.wComfort, t.wSpeed, 0.f /* retired clearance budget */);
+            t.softDynamicBufferM, t.wDynamicRisk, t.wComfort, t.wSpeed, t.wStaticBuffer);
         static_assert(sizeof(PredictedPose) == 36 && sizeof(TrajectorySample) == 48);
         Count(out.recordedPrediction.actors);
         for (const auto& actor : out.recordedPrediction.actors) {
@@ -239,7 +239,7 @@ void RideRecorder::Observe(uint32_t now, float speed, const Config& settings,
     frame.reserve(128 * 1024);
     Writer w{frame};
     if (file.empty()) {
-        w.Block("RIDELOG9", 8);
+        w.Block("RIDELOGA", 8);
         w.Put(now, kContinuousRide);
     }
     const size_t header = frame.size();

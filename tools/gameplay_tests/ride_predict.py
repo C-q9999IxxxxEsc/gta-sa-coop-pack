@@ -10,6 +10,7 @@ import statistics
 import struct
 import subprocess
 
+from .ride_packet import RidePacket
 from .ride_snapshot import Recording
 
 MODELS = {
@@ -71,57 +72,16 @@ def predictor():
 
 def encode_batch(snapshots, model_names, *, horizon_sec=5.0, dt_sec=0.2, max_range_m=100.0,
                  include_ego_as_leader=False, uncertainty_tuple=None, stride=1):
-    buf = bytearray()
-
-    def put(fmt, *args):
-        buf.extend(struct.pack("<" + fmt, *args))
-
-    def opt(val, fmt):
-        put("?", val is not None)
-        if val is not None:
-            put(fmt, *(val if isinstance(val, tuple) else (val,)))
-
-    def motion(m):
-        p = m.pose
-        put("19f", *p.position, p.heading_rad, *p.right, *p.forward, *p.up,
-            *m.velocity_mps, *m.angular_velocity_rad_s)
-
-    def vehicle(v):
-        put("ii", v.handle, v.profile.model_id)
-        opt((*v.profile.bounds.minimum, *v.profile.bounds.maximum) if v.profile.bounds else None, "6f")
-        opt(v.profile.wheelbase_m, "f")
-        motion(v.motion)
-        put("4f??iI", v.steer_rad, v.gas, v.brake, v.health, v.has_driver, v.siren, v.status, len(v.autopilot_hints))
-        for h in v.autopilot_hints:
-            put("ii", h.link, h.lane)
-            opt(h.anchor_xy, "2f")
-            opt(h.direction_xy, "2f")
-            put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
-
+    packet = RidePacket()
     model_ids = [MODELS[m][0] for m in model_names]
-    put("IB", 1, len(model_ids))
-    buf.extend(bytes(model_ids))
-    put("3f?", horizon_sec, dt_sec, max_range_m, include_ego_as_leader)
-    put("?", uncertainty_tuple is not None)
+    packet.put(f"IB{len(model_ids)}B", 2, len(model_ids), *model_ids)
+    packet.put("3f??", horizon_sec, dt_sec, max_range_m, include_ego_as_leader, uncertainty_tuple is not None)
     if uncertainty_tuple is not None:
-        put(f"{len(uncertainty_tuple)}f", *uncertainty_tuple)
-    put("II", max(1, int(stride)), len(snapshots))
-
+        packet.put(f"{len(uncertainty_tuple)}f", *uncertainty_tuple)
+    packet.put("II", max(1, int(stride)), len(snapshots))
     for s in snapshots:
-        put("III", s.frame, s.game_ms, s.elapsed_ms)
-        opt(s.delta_ms, "I")
-        vehicle(s.ego)
-        put("I", len(s.vehicles))
-        for v in s.vehicles:
-            vehicle(v)
-        put("I", len(s.pedestrians))
-        for p in s.pedestrians:
-            put("ii", p.handle, p.model.model_id)
-            opt((*p.model.bounds.minimum, *p.model.bounds.maximum) if p.model.bounds else None, "6f")
-            motion(p.motion)
-            put("?", p.is_player)
-
-    return struct.pack("<I", len(buf)) + buf
+        packet.world(s, traffic_only=True)
+    return packet.finish()
 
 
 def run_batch(snapshots, model_names, *, exe=None, horizon_sec=5.0, dt_sec=0.2, max_range_m=100.0,

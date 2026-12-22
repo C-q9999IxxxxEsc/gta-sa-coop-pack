@@ -9,8 +9,11 @@ import statistics
 import struct
 import subprocess
 
+from .ride_packet import RidePacket
+from .ride_planner import (FAMILIES, PROFILES, STATUSES, build_planner, config_schedule,
+                           merge_config_overrides, write_schedule)
 from .ride_predict import MODELS as PRED_MODELS
-from .ride_snapshot import Recording
+from .ride_snapshot import GPS_LANE_WIDTH_M, Recording
 
 TRAFFIC_MODES = {
     "raw": (0, "Raw log-replay traffic"),
@@ -24,85 +27,6 @@ SIM_MODES = {
 }
 DEADLINES = {"ask-for-ride/downtown-junction": 35, "ask-for-ride/downtown-traffic": 120}
 ARRIVAL_RADIUS_M = 18.0  # ArrivalRadius
-
-FAMILIES = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")
-PROFILES = ("cruise", "moderate", "slow", "follow", "comfort_stop", "emergency_stop", "prev_tail", "reverse_escape")
-STATUSES = ("feasible", "fallback", "none")
-
-_FLOAT_CONFIG_KEYS = {
-    "path": {
-        "previewSeconds", "minPreviewM", "maxPreviewM", "spacingM", "clearanceM",
-        "roadsideM", "roadsideCandidateOffsetM", "localPreviewM",
-    },
-    "prediction": {
-        "horizonSec", "dtSec", "maxRangeM", "statusSimpleSpeedScale", "yawDecaySec",
-        "maxKinematicTurnRad", "accelDecaySec", "maxAccelMps2", "maxBrakeMps2",
-        "maxVehicleSpeedMps", "cornerLatAccelMps2", "hintMaxLateralM", "hintMaxAngleRad",
-        "leadStandstillGapM", "leadTimeHeadwaySec",
-        *(f"uncertainty.{name}" for name in (
-            "vehLaneLong0", "vehLaneLong1", "vehLaneLong2", "vehLaneLongMax",
-            "vehLaneLat0", "vehLaneLat1", "vehLaneLatMax", "vehTurnLongScale",
-            "vehTurnLat0", "vehTurnLat1", "vehTurnLatMax", "vehQueuedLong0",
-            "vehQueuedLong1", "vehQueuedLong2", "vehQueuedLongMax", "vehQueuedLatMax",
-            "vehParkedSigma", "pedWalkLong0", "pedWalkLong1", "pedWalkLongMax",
-            "pedWalkLat0", "pedWalkLat1", "pedWalkLatMax", "pedStat0", "pedStat1",
-            "pedStatMax", "headingRateRadS", "headingTurnRateRadS", "headingMaxRad",
-        )),
-    },
-    "trajectory": {
-        "horizonSec", "dtSec", "desiredSpeedMps", "comfortLatAccelMps2", "maxLatAccelMps2",
-        "comfortBrakeMps2", "cornerBrakeMps2", "emergencyBrakeMps2", "maxAccelMps2", "steerRateRadS",
-        "followStandstillGapM", "followTimeHeadwaySec", "hardStaticMarginM",
-        "hardVehicleMarginM", "hardPedMarginM", "hardUncSigmaScale", "hardPedUncertaintyScale",
-        "hardUncMaxLongM", "hardUncMaxLatM", "maxTrackingErrorM", "softStaticBufferM",
-        "softDynamicBufferM", "softUncSigmaScale", "softUncMaxLongM", "softUncMaxLatM",
-        "riskTimeDecaySec", "huberLaneDeltaM", "wProgress", "wSpeed", "wLane", "wStuck",
-        "wOpposingLane", "wComfort", "wTracking", "wSkid", "wStaticBuffer", "wDynamicRisk",
-        "pedestrianRiskScale", "previousTailPenalty",
-    },
-    "follow": {
-        "crossTrackGain", "headingGain", "steerRateRadS", "speedKp", "disturbanceKi",
-        "maxDisturbanceMps2", "maxBrakeMps2", "stopSpeedEpsMps", "steerThrottleAtten",
-        "expiredGraceSec",
-    },
-}
-_BOOL_CONFIG_KEYS = {
-    "path": {"allowOccupiedBypass"},
-    "prediction": {"includeVehicles", "includePedestrians", "includeEgoAsLeader"},
-    "trajectory": {"checkTerminalStop", "reverseOnStaticStall", "hardPredictedCollisions",
-                   "hardStaticObstacles", "hardTrackingCutoff"},
-    "follow": set(),
-}
-
-
-RETIRED_CONFIG_KEYS = {"clearanceRecoveryM"}  # still present in older imported rides
-
-
-def merge_config_overrides(base, extra=None):
-    result = {section: {key: value for key, value in values.items() if key not in RETIRED_CONFIG_KEYS}
-              for section, values in base.items()}
-    if extra is not None and not isinstance(extra, dict):
-        raise ValueError("driving config overrides must be a JSON object")
-    for section, values in (extra or {}).items():
-        if section not in _FLOAT_CONFIG_KEYS:
-            raise ValueError(f"unknown driving config section: {section}")
-        if not isinstance(values, dict):
-            raise ValueError(f"config section {section} must be an object")
-        for key, value in values.items():
-            if key not in _FLOAT_CONFIG_KEYS[section] and key not in _BOOL_CONFIG_KEYS[section]:
-                raise ValueError(f"unknown driving config field: {section}.{key}")
-            if key in _BOOL_CONFIG_KEYS[section]:
-                if not isinstance(value, bool):
-                    raise ValueError(f"{section}.{key} must be true or false")
-            elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-                raise ValueError(f"{section}.{key} must be a finite number")
-            result.setdefault(section, {})[key] = value
-    return result
-
-
-def flatten_config_overrides(config):
-    return [(f"{section}.{key}", float(value))
-            for section, values in config.items() for key, value in sorted(values.items())]
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +57,8 @@ class SimStep:
     lane_offset_m: float = 0.0
     vehicles: tuple = ()
     pedestrians: tuple = ()
+    route_index: int = 0
+    road_matched: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,30 +76,7 @@ class SimResult:
 
 
 def sim_exe():
-    from . import native
-    mod = native.ROOT / "modpack/mods/self-driving"
-    return native.compile_cached(
-        "ride_sim",
-        [
-            native.HERE / "ride_sim.cpp",
-            mod / "planner_config.cpp",
-            mod / "planner_runtime.cpp",
-            mod / "plan_follower.cpp",
-            mod / "trajectory_planning.cpp",
-            mod / "trajectory_rollout.cpp",
-            mod / "actor_tracker.cpp",
-            mod / "arbiter_sensors.cpp",
-            mod / "driving_arbiter.cpp",
-            mod / "thread_planner.cpp",
-            mod / "unstick_planner.cpp",
-            mod / "world_prediction.cpp",
-            mod / "local_paths.cpp",
-            mod / "path_generation.cpp",
-            mod / "vehicle_physics.cpp",
-        ],
-        [mod],
-        optimized=True,
-    )
+    return build_planner("ride_sim")
 
 
 def select_primary_route(recording, snap0):
@@ -213,62 +116,59 @@ def collect_static_objects(snapshots):
     return list(seen.values())
 
 
+def route_schedule(recording, snapshots, initial):
+    """Keep the full approach across preview trims. Switch on a new locked route or loss of GPS."""
+    revision = snapshots[0].road.revision
+    changes = [(0, revision, initial)]
+    for i, snap in enumerate(snapshots[1:], 1):
+        road = snap.road
+        previous = changes[-1][2]
+        available = len(road.waypoints) >= 2
+        # Downtown logs the raw GPS list. It can trim down to one point or
+        # clear on arrival without the live driver committing another route.
+        if not available and not getattr(recording, "incident", None):
+            continue
+        if road.revision != revision or available != bool(previous.nodes):
+            revision = road.revision
+            route = (recording.routes[road.route_version] if available else
+                     replace(previous, nodes=(), target_xy=road.target_xy, reach=road.reach))
+            changes.append((i, revision, route))
+    return changes
+
+
+def recorded_clock(recording, snapshots, timeout):
+    """Milliseconds relative to the selected start. Keep replans and intervening controls."""
+    first = snapshots[0]
+    incident = getattr(recording, "incident", None)
+    controls = getattr(recording, "control_times", {}) if incident else {}
+    if incident and not any(controls.get(s.frame) for s in snapshots):
+        return []
+    times = {s.elapsed_ms - first.elapsed_ms for s in snapshots}
+    for s in snapshots:
+        times.update(ms - first.game_ms for ms in controls.get(s.frame, ()))
+    limit = round(timeout * 1000)
+    times = sorted(t for t in times if 0 <= t <= snapshots[-1].elapsed_ms - first.elapsed_ms)
+    intervals = [b - a for a, b in zip(times, times[1:]) if b - a <= 100]
+    nominal = max(10, round(statistics.median(intervals))) if intervals else 40
+    clock = [0]
+    for t in times[1:]:
+        if t > limit:
+            break
+        # A pause or missing block must never become one giant physics step.
+        if t - clock[-1] > 100:
+            clock.extend(range(clock[-1] + nominal, t, nominal))
+        clock.append(t)
+    clock.extend(range(clock[-1] + nominal, limit, nominal))
+    if clock[-1] < limit:
+        clock.append(limit)
+    return clock
+
+
 def encode_sim_packet(recording, snapshots, route, *, pred_model="road", traffic_mode="reactive",
-                      hurry=False, sim_dt_sec=0.04, replan_ms=0, max_sim_sec=None, arrival_radius_m=ARRIVAL_RADIUS_M,
-                      grip_scale=1.0, thrust_scale=1.0, brake_scale=1.0, config_overrides=None):
-    buf = bytearray()
-
-    def put(fmt, *args):
-        buf.extend(struct.pack("<" + fmt, *args))
-
-    def opt(val, fmt):
-        put("?", val is not None)
-        if val is not None:
-            put(fmt, *(val if isinstance(val, tuple) else (val,)))
-
-    def text(val):
-        raw = (val or "").encode()
-        put("I", len(raw))
-        buf.extend(raw)
-
-    def shape(m):
-        put("i", m.model_id)
-        text(m.name)
-        opt((*m.bounds.minimum, *m.bounds.maximum) if m.bounds else None, "6f")
-
-    def pose(p):
-        put("13f", *p.position, p.heading_rad, *p.right, *p.forward, *p.up)
-
-    def motion(m):
-        pose(m.pose)
-        put("6f", *m.velocity_mps, *m.angular_velocity_rad_s)
-
-    def car(v):
-        put("i", v.handle)
-        p = v.profile
-        shape(p)
-        put("if", p.subclass, p.mass_kg)
-        for val in (p.wheelbase_m, p.steering_lock_rad, p.estimated_radius_m, p.max_braking_mps2,
-                    p.max_lateral_mps2, p.traction_multiplier, p.traction_loss, p.traction_bias,
-                    p.brake_coefficient, p.brake_bias, p.rear_axle_y_m):
-            opt(val, "f")
-        for val, fmt in ((p.drag_multiplier, "f"), (p.engine_acceleration, "f"), (p.engine_inertia, "f"),
-                         (p.max_velocity_mps, "f"), (p.max_reverse_velocity_mps, "f"),
-                         (p.drive_type, "i"), (p.gear_count, "i"), (p.boost_multiplier, "i")):
-            opt(val, fmt)
-        gears = p.transmission_gears or ((0., 0., 0.),) * 6
-        for gear in gears:
-            put("3f", *gear)
-        motion(v.motion)
-        put("4f??i", v.steer_rad, v.gas, v.brake, v.health, v.has_driver, v.siren, v.status)
-        put("iffI", v.gear, v.transmission_inertia_ratio, v.transmission_accel_smooth, len(v.autopilot_hints))
-        for h in v.autopilot_hints:
-            put("ii", h.link, h.lane)
-            opt(h.anchor_xy, "2f")
-            opt(h.direction_xy, "2f")
-            put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
-
-    if not (.01 <= sim_dt_sec <= .10 and replan_ms >= 0 and arrival_radius_m > 0):
+                      hurry=False, sim_dt_sec=None, replan_ms=0, max_sim_sec=None, arrival_radius_m=ARRIVAL_RADIUS_M,
+                      grip_scale=1.0, thrust_scale=1.0, brake_scale=1.0, config_overrides=None, schedule=None,
+                      routes=None):
+    if not ((sim_dt_sec is None or .01 <= sim_dt_sec <= .10) and replan_ms >= 0 and arrival_radius_m > 0):
         raise ValueError("invalid simulation step, replan interval or radius")
     rec_dur = max(1.0, (snapshots[-1].elapsed_ms - snapshots[0].elapsed_ms) * 1e-3)
     if max_sim_sec is None:
@@ -276,65 +176,24 @@ def encode_sim_packet(recording, snapshots, route, *, pred_model="road", traffic
     if not 0 < max_sim_sec <= 3600:
         raise ValueError("expected a positive simulation timeout of at most one hour")
 
-    put("IBB?I6f", 3 if getattr(recording, "incident", None) else 2,
-        PRED_MODELS[pred_model][0], TRAFFIC_MODES[traffic_mode][0],
-        hurry, int(replan_ms), sim_dt_sec, max_sim_sec, arrival_radius_m, grip_scale, thrust_scale, brake_scale)
-    overrides = flatten_config_overrides(config_overrides or {})
-    put("I", len(overrides))
-    for name, value in overrides:
-        text(name)
-        put("f", value)
-
-    # Frame 0 ego template
-    car(snapshots[0].ego)
-
-    # Full route
-    put("3fI", *route.target_xy, route.reach, len(route.nodes))
-    for node in route.nodes:
-        put("I3fI", node.node_id, *node.position, node.asset_flags)
-        text(node.class_hint)
-        put("i", node.traffic_level)
-        opt(node.width_m, "f")
-        opt(node.speed_limit_mps, "f")
-        put("I", len(node.exits))
-        for link in node.exits:
-            put("I3fif", link.destination_id, *link.end, link.link_id, link.length_m)
-            opt(link.direction_xy, "2f")
-            put("?", link.lanes is not None)
-            if link.lanes is not None:
-                put("I", len(link.lanes))
-                for lane in link.lanes:
-                    put("ii3f", lane.index, lane.direction, *lane.anchor_xy, lane.offset_m)
-
-    # Global deduplicated static objects
-    static_objs = collect_static_objects(snapshots)
-    put("I", len(static_objs))
-    for o in static_objs:
-        shape(o.model)
-        pose(o.pose)
-        put("i?", o.entity_type, o.collision_enabled)
-        opt(o.velocity_mps, "3f")
-        put("?", o.solids is not None)
-        if o.solids is not None:
-            put("I", len(o.solids))
-            for part in o.solids:
-                put("7f", *part)
-
-    # Recorded traffic & pedestrian timeline
-    put("I", len(snapshots))
+    packet = RidePacket()
+    packet.put("I?BBI6f", 5, bool(getattr(recording, "incident", None)),
+               PRED_MODELS[pred_model][0], TRAFFIC_MODES[traffic_mode][0],
+               int(replan_ms), sim_dt_sec or .04, max_sim_sec, arrival_radius_m, grip_scale, thrust_scale, brake_scale)
+    clock = recorded_clock(recording, snapshots, max_sim_sec) if sim_dt_sec is None else []
+    packet.put(f"I{len(clock)}I", len(clock), *clock)
+    write_schedule(packet, schedule if schedule is not None else config_schedule(recording, snapshots, config_overrides, hurry))
+    packet.car(snapshots[0].ego)
+    routes = routes or route_schedule(recording, snapshots, route)
+    packet.put("I", len(routes))
+    for index, revision, current in routes:
+        packet.put("II3f", index, revision, *current.target_xy, current.reach)
+        packet.nodes(current.nodes)
+    packet.objects(collect_static_objects(snapshots))
+    packet.put("I", len(snapshots))
     for s in snapshots:
-        put("III", s.frame, s.game_ms, s.elapsed_ms)
-        put("I", len(s.vehicles))
-        for v in s.vehicles:
-            car(v)
-        put("I", len(s.pedestrians))
-        for p in s.pedestrians:
-            put("i", p.handle)
-            shape(p.model)
-            motion(p.motion)
-            put("?", p.is_player)
-
-    return struct.pack("<I", len(buf)) + buf
+        packet.traffic(s)
+    return packet.finish()
 
 
 def _count_events(flags_seq, mask):
@@ -348,13 +207,14 @@ def _count_events(flags_seq, mask):
     return events
 
 
-def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_dist_goal_m, sim_dt_sec):
+def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_dist_goal_m):
     # Include braking after entering the goal radius. Contacts still count.
     active = steps
 
     speeds = [st.speed_mps for st in active]
-    accels = [(active[i].speed_mps - active[i - 1].speed_mps) / sim_dt_sec for i in range(1, len(active))]
-    jerks = [(accels[i] - accels[i - 1]) / sim_dt_sec for i in range(1, len(accels))]
+    dt = [b.t_sec - a.t_sec for a, b in zip(active, active[1:])]
+    accels = [(b - a) / t for a, b, t in zip(speeds, speeds[1:], dt)]
+    jerks = [2 * (b - a) / (dt[i] + dt[i+1]) for i, (a, b) in enumerate(zip(accels, accels[1:]))]
     trk_errs = [st.tracking_err_m for st in active]
     plan_us = [st.plan_us for st in active if st.plan_us > 0.0]
     follow_us = [st.follow_us for st in active if st.follow_us > 0.0]
@@ -379,6 +239,8 @@ def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_di
         "route_dist_m": round(route_dist_m, 1),
         "final_dist_goal_m": round(final_dist_goal_m, 2),
         "sim_steps": len(active),
+        "median_step_ms": round(statistics.median(dt) * 1000, 2) if dt else None,
+        "route_unmatched_sec": round(sum(t for st, t in zip(active, dt) if not st.road_matched), 3),
         "duration_sec": round(active[-1].t_sec, 2),
         "unrecorded_sec": round(max(0., active[-1].t_sec - legacy_sec), 2),
         "collision_events": _count_events(flags, 7),
@@ -399,7 +261,8 @@ def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_di
         "rms_tracking_err_m": round(math.sqrt(statistics.mean(e * e for e in trk_errs)), 3) if trk_errs else 0.0,
         "p95_tracking_err_m": round(pct(trk_errs, 0.95), 3),
         "p95_lane_offset_m": round(pct([abs(st.lane_offset_m) for st in active], .95), 2),
-        "out_of_lane_sec": round(sum(abs(st.lane_offset_m) > 2.7 for st in active) * sim_dt_sec, 2),
+        "out_of_lane_sec": round(sum(t for st, t in zip(active, dt)
+                                     if abs(st.lane_offset_m) > GPS_LANE_WIDTH_M / 2), 2),
         "max_disturbance_mps2": round(max(abs(st.disturbance_mps2) for st in active), 3),
         "reverse_steps": rev_steps,
         "fallback_pct": round(100.0 * fb_steps / max(1, len(active)), 1),
@@ -411,11 +274,10 @@ def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_di
 
 
 def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_model="road",
-                   traffic_mode=None, hurry=False, sim_dt_sec=0.04, replan_ms=0, max_sim_sec=None,
+                   traffic_mode=None, hurry=False, sim_dt_sec=None, replan_ms=0, max_sim_sec=None,
                    arrival_radius_m=ARRIVAL_RADIUS_M, grip_scale=None, thrust_scale=None, brake_scale=1.0,
                    config_overrides=None, exe=None):
     traffic, grip, thrust, _ = SIM_MODES[mode_name]
-    recorded_config = {}
     snapshots = list(recording.snapshots()) if snapshots is None else snapshots
     if len(snapshots) < 2:
         return None
@@ -424,21 +286,20 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
         return None
     incident = getattr(recording, "incident", None)
     if incident:
-        recorded_config = incident["config"]
         replan_ms = incident["replan_ms"]
         arrival_radius_m = incident["arrival_m"]
         if max_sim_sec is None:
             max_sim_sec = (snapshots[-1].elapsed_ms - snapshots[0].elapsed_ms) / 1000
-    resolved_overrides = merge_config_overrides(recorded_config, config_overrides)
+    schedule = config_schedule(recording, snapshots, config_overrides, hurry)
+    routes = route_schedule(recording, snapshots, route)
 
     exe = exe or sim_exe()
     packet = encode_sim_packet(
         recording, snapshots, route,
         pred_model=pred_model, traffic_mode=traffic_mode or traffic,
-        hurry=hurry, sim_dt_sec=sim_dt_sec, replan_ms=replan_ms, max_sim_sec=max_sim_sec,
+        schedule=schedule, routes=routes, sim_dt_sec=sim_dt_sec, replan_ms=replan_ms, max_sim_sec=max_sim_sec,
         arrival_radius_m=arrival_radius_m, grip_scale=grip if grip_scale is None else grip_scale,
         thrust_scale=thrust if thrust_scale is None else thrust_scale, brake_scale=brake_scale,
-        config_overrides=resolved_overrides,
     )
     raw = subprocess.check_output([exe], input=packet, timeout=240)
     mv = memoryview(raw)
@@ -472,31 +333,36 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
     deferred, = struct.unpack_from("<I", mv, pos)
     pos += 4
     for i, step in enumerate(steps):
-        segment, mask, lane_offset = struct.unpack_from("<IIf", mv, pos)
-        pos += 12
+        segment, mask, lane_offset, route_index, matched = struct.unpack_from("<IIfI?", mv, pos)
+        pos += struct.calcsize("<IIfI?")
         steps[i] = replace(step, segment=segment, violations=mask, lane_offset_m=lane_offset,
+                           route_index=route_index, road_matched=matched,
                            vehicles=read_list("<ii6f"), pedestrians=read_list("<ii6f"))
     solids = read_list("<7fi")
     if pos != len(raw):
         raise RuntimeError(f"unconsumed sim bytes: {len(raw) - pos}")
 
     legacy_sec = (snapshots[-1].elapsed_ms - snapshots[0].elapsed_ms) * 1e-3
-    kpis = compute_kpis(steps, bool(arrived_u8), arrival_sec, legacy_sec, route_dist_m, final_dist_goal_m, sim_dt_sec)
+    kpis = compute_kpis(steps, bool(arrived_u8), arrival_sec, legacy_sec, route_dist_m, final_dist_goal_m)
+    kpis["route_changes"] = [snapshots[i].frame
+                             for j, (i, rev, _) in enumerate(routes[:steps[-1].route_index+1])
+                             if j and rev != routes[j-1][1]]
     if incident:
-        goal = route.target_xy
+        goal = routes[steps[-1].route_index][2].target_xy
         kpis.update(trigger_frame=incident["trigger_frame"],
                     start_frame=snapshots[0].frame,
                     goal_progress_m=round(math.dist(snapshots[0].ego.motion.pose.position[:2], goal)
                                           - final_dist_goal_m, 2),
                     observed_goal_progress_m=round(math.dist(snapshots[0].ego.motion.pose.position[:2], goal)
                                                    - math.dist(snapshots[-1].ego.motion.pose.position[:2], goal), 2),
-                    stopped_sec=round(sum(abs(s.speed_mps) < .5 for s in steps[:-1])*sim_dt_sec, 2))
+                    stopped_sec=round(sum(b.t_sec-a.t_sec for a, b in zip(steps, steps[1:])
+                                          if abs(a.speed_mps) < .5), 2))
     deadline = DEADLINES.get(recording.scenario)
     # Coverage is relative to the recorded driver. Time alignment alone does
     # not imply that any actors near the simulated car were observable.
     outside = [0, 0]
     i = 0
-    for st in steps:
+    for st, following in zip(steps, steps[1:]):
         ms = snapshots[0].elapsed_ms + round(st.t_sec * 1000)
         if ms > snapshots[-1].elapsed_ms:
             break
@@ -504,13 +370,18 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
             i += 1
         snap = snapshots[i]
         separation = math.dist((st.x, st.y), snap.ego.motion.pose.position[:2])
-        outside[0] += separation > snap.coverage.vehicles_m
-        outside[1] += separation > snap.coverage.pedestrians_m
+        dt = max(0., min(following.t_sec, legacy_sec) - st.t_sec)
+        if separation > snap.coverage.vehicles_m:
+            outside[0] += dt
+        if separation > snap.coverage.pedestrians_m:
+            outside[1] += dt
     kpis.update(deadline_sec=deadline, deferred_spawns=deferred, arrival_radius_m=arrival_radius_m,
                 prediction_model=pred_model,
-                config_overrides=resolved_overrides,
-                outside_vehicle_radius_sec=round(outside[0]*sim_dt_sec, 2),
-                outside_pedestrian_radius_sec=round(outside[1]*sim_dt_sec, 2),
+                config_overrides=schedule[0][2],
+                config_changes=[dict(frame=snapshots[i].frame, hurry=pace, config=values)
+                                for i, pace, values in schedule[1:]],
+                outside_vehicle_radius_sec=round(outside[0], 2),
+                outside_pedestrian_radius_sec=round(outside[1], 2),
                 clean_on_time=bool(arrived_u8 and kpis["collision_free"] and
                                    (deadline is None or arrival_sec <= deadline)))
     return SimResult(
@@ -559,7 +430,8 @@ def sim_overlay(recording, snapshots, *, modes=tuple(SIM_MODES),
                    st.x, st.y, st.z, st.heading_rad,
                    -math.sin(st.heading_rad)*st.speed_mps, math.cos(st.heading_rad)*st.speed_mps]
             frames.append(dict(
-                ms=ms, source=fi, segment=st.segment, ego=ego, v=st.speed_mps,
+                ms=ms, source=fi, segment=st.segment, routeIndex=st.route_index, matched=st.road_matched,
+                ego=ego, v=st.speed_mps,
                 gas=st.gas, steer=st.steer_rad, brake=st.brake, hand=st.handbrake,
                 status=st.plan_status, profile=st.selected_profile, family=st.selected_family,
                 flags=st.collision_flags, violations=st.violations, tracking=st.tracking_err_m,
@@ -577,8 +449,8 @@ def sim_overlay(recording, snapshots, *, modes=tuple(SIM_MODES),
         return None
     return {
         "modes": out_modes,
-        "route": [n.node_id for n in route.nodes],
-        "target": route.target_xy,
+        "routes": [dict(nodes=[n.node_id for n in r.nodes], target=r.target_xy)
+                   for _, _, r in route_schedule(recording, snapshots, route)],
         "solids": res.solids,
         "coverage": [snapshots[0].coverage.vehicles_m, snapshots[0].coverage.pedestrians_m],
         "profiles": list(PROFILES),
@@ -592,6 +464,8 @@ def main():
     parser.add_argument("runs", nargs="+", type=Path, help="recording directories to simulate")
     parser.add_argument("--modes", nargs="+", default=list(SIM_MODES), choices=list(SIM_MODES))
     parser.add_argument("--speed", type=float, help="override trajectory desired speed (m/s)")
+    parser.add_argument("--step-ms", type=int, choices=range(10, 101), metavar="10..100",
+                        help="force a fixed step in milliseconds (default: recorded tick times)")
     parser.add_argument("--hurry", action="store_true", help="use HurrySpeedMps for captures without recorded settings")
     parser.add_argument("--start-frame", type=int, default=0, help="start an incident replay at this recorded replan")
     parser.add_argument("--prediction-model", choices=list(PRED_MODELS), default="road")
@@ -619,6 +493,9 @@ def main():
         print(f"\n=== Run {rec.run_id} ({len(snaps)} frames, recorded={(snaps[-1].elapsed_ms - snaps[0].elapsed_ms)*1e-3:.1f}s) ===")
         if rec.incident:
             print(f"Local replay: {rec.incident['actual']} (recorded window only)")
+            if rec.incident.get("recording_version", 0) < 10:
+                print("Legacy ride: StaticBufferWeight and player-driven flags were not recorded. "
+                      "Using the configured weight and assuming no player drivers.")
         header = (f"{'Mode':<11} {'Arr':<4} {'Time':>7} {'Dist':>6} {'AvgV':>5} "
                   f"{'StCol':>5} {'DyFr':>5} {'DyRr':>5} {'MinSt':>6} {'MinDy':>6} "
                   f"{'Trk95':>6} {'Rev':>4} {'PlanUs':>7} {'FolUs':>6}")
@@ -626,6 +503,7 @@ def main():
         print("-" * len(header))
         for m in args.modes:
             res = run_simulation(rec, snaps, mode_name=m, pred_model=args.prediction_model,
+                                 sim_dt_sec=args.step_ms / 1000 if args.step_ms else None,
                                  hurry=args.hurry, config_overrides=config_overrides, exe=exe)
             if res is None:
                 print(f"{m:<11} (skipped: no GPS route)")

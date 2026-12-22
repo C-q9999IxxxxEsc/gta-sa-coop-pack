@@ -131,6 +131,16 @@ class SnapshotReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no such frame"):
             replay.replay(self.folder, frame=3)
 
+    def test_probe_uses_planner_lane_offsets(self):
+        route = json.loads((self.folder / "routes.jsonl").read_text())
+        for opposite, expected in ((0, [-2.1, 2.1]), (1, [2.1, 6.3, -2.1])):
+            route["nodes"][0].update(gps_forward=2, gps_opposite=opposite, gps_offset_m=2.1)
+            self.write("routes.jsonl", [route])
+            snap = next(replay.Recording(self.folder).snapshots())
+            lanes = snap.road.segments[0].lanes
+            self.assertEqual([round(l.offset_m, 2) for l in lanes], expected)
+            self.assertEqual([round(l.anchor_xy[0], 2) for l in lanes], expected)
+
     def test_native_generator_round_trip_and_overlay(self):
         from tools import build
         if not build.CXX.exists():

@@ -1,6 +1,7 @@
 """Replay a recorded Downtown ride as immutable snapshots, optionally exporting one frame."""
 import argparse
 from dataclasses import asdict, replace
+from functools import cached_property
 import json
 import math
 from pathlib import Path
@@ -98,6 +99,34 @@ def waypoint(row):
                     row["road_width_m"], row["speed_limit_mps"], tuple(map(road_link, row["exits"])))
 
 
+GPS_LANE_WIDTH_M = 4.2
+
+
+def gps_link(start, end, gps):
+    """Rebuild the planner's directed lanes from the probe's outgoing RoadPoint."""
+    dx, dy, _ = end.position - start.position
+    length = math.hypot(dx, dy)
+    if length <= .01:
+        return start
+    dx, dy = dx / length, dy / length
+    forward, opposite = gps["gps_forward"], gps["gps_opposite"]
+    base = gps["gps_offset_m"]
+    if not opposite:
+        base -= (forward // 2) * GPS_LANE_WIDTH_M
+    lanes = []
+    if forward:
+        for direction, count in ((1, forward), (-1, opposite)):
+            for i in range(count):
+                offset = direction * (base + i * GPS_LANE_WIDTH_M)
+                lanes.append(Lane(i, direction, (start.position.x + dy * offset,
+                                                 start.position.y - dx * offset), offset))
+    old = start.link_to(end)
+    link = RoadLink(end.node_id, end.position, old.link_id if old else -1, length,
+                    (dx, dy), tuple(lanes) or None)
+    exits = tuple(link if e is old else e for e in start.exits) if old else start.exits + (link,)
+    return replace(start, exits=exits)
+
+
 def routes(rows, nodes):
     """Keep the plan identity through prefix trims. Compare IDs, never float positions."""
     result = {}
@@ -156,7 +185,16 @@ class Recording:
         with (self.directory / "roads.jsonl").open(encoding="utf-8") as stream:
             nodes = [waypoint(json.loads(line, parse_constant=reject_nonfinite)) for line in stream]
         self.nodes = {n.node_id: n for n in nodes}
-        self.routes = routes(records(self.directory, "routes.jsonl", self.run_id), self.nodes)
+        route_rows = records(self.directory, "routes.jsonl", self.run_id)
+        if not self.incident:
+            # Keep native traffic anchors on side streets. GPS links use live planner
+            # geometry, including for previously extracted Downtown captures.
+            route_rows = list(route_rows)
+            for row in route_rows:
+                for a, b in zip(row["nodes"], row["nodes"][1:]):
+                    if "gps_offset_m" in a:
+                        self.nodes[a["id"]] = gps_link(self.nodes[a["id"]], self.nodes[b["id"]], a)
+        self.routes = routes(route_rows, self.nodes)
 
     def vehicle(self, row):
         profile = model(row["profile"]) if "profile" in row else self.profiles[row["model"]]
@@ -171,7 +209,7 @@ class Recording:
         return Vehicle(row["id"], profile, motion(row), row["steer_rad"], row["gas"], row["brake"],
                        row["health"], bool(row["driver"]), bool(row["siren"]), row["status"], tuple(hints),
                        row.get("gear", -1), row.get("transmission_inertia_ratio", 0.0),
-                        row.get("transmission_accel_smooth", 1.0))
+                       row.get("transmission_accel_smooth", 1.0), bool(row.get("player_driven", False)))
 
     def snapshot(self, row, delta_ms=None, waypoints=20) -> WorldSnapshot:
         if row["version"] != 1 or row["run_id"] != self.run_id:
@@ -201,14 +239,43 @@ class Recording:
             Coverage(coverage["vehicles_m"], coverage["pedestrians_m"], coverage["objects_m"],
                      bool(coverage["objects_at_capacity"])))
 
+    @cached_property
+    def _planner_timeline(self):
+        """Read the large decision records once, retaining settings and tick times."""
+        settings, ticks = {}, {}
+        if not self.incident or not (self.directory / "decisions.jsonl").exists():
+            return settings, ticks
+        for row in records(self.directory, "decisions.jsonl", self.run_id):
+            settings[row["frame"]] = row["hurry"], row["config"]
+            ticks[row["frame"]] = tuple(t["game_ms"] for t in row.get("ticks", ()))
+        return settings, ticks
+
+    @property
+    def planner_settings(self):
+        return self._planner_timeline[0]
+
+    @property
+    def control_times(self):
+        return self._planner_timeline[1]
+
     def observations(self, waypoints=20):
         """Pair each snapshot with the old driver's command for the diagnostic viewer only."""
         previous = None
+        last_road = None
         for i, row in enumerate(records(self.directory, "world.jsonl", self.run_id)):
             t = row["elapsed_ms"]
             if row["frame"] != i or (previous is not None and t <= previous):
                 raise ValueError(f"out-of-order sample at frame {i}")
-            yield self.snapshot(row, None if previous is None else t - previous, waypoints), row["command"]
+            snapshot = self.snapshot(row, None if previous is None else t - previous, waypoints)
+            # Before RIDELOGA a failed projection zeroed the route metadata.
+            # Preserve the last lock so losing the deck doesn't look like a new route.
+            road = snapshot.road
+            if self.incident and not road.waypoints and not road.revision and last_road:
+                road = replace(road, revision=last_road.revision, target_xy=last_road.target_xy,
+                               reach=last_road.reach)
+                snapshot = replace(snapshot, road=road)
+            last_road = road
+            yield snapshot, row["command"]
             previous = t
 
     def snapshots(self, waypoints=20):

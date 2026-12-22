@@ -1,13 +1,9 @@
-// Offline native 32-bit harness for full PredictWorld -> PlanDriving, using the shipped configuration.
-#include "planner_runtime.h"
+// Open-loop replay: evaluate the live planner at each recorded pose.
+#include "ride_planner.h"
 
-#include <chrono>
 #include <cstdio>
-#include <cstring>
-#include <deque>
 #include <fcntl.h>
 #include <io.h>
-#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -15,166 +11,49 @@
 namespace {
 using namespace selfdrive::planning;
 
-struct Reader {
-    const char* data;
-    size_t left;
-
-    template<class T> T Get() {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (left < sizeof(T)) throw std::runtime_error("short trajectory packet");
-        T value;
-        std::memcpy(&value, data, sizeof(T));
-        data += sizeof(T);
-        left -= sizeof(T);
-        return value;
-    }
-
-    template<class T> std::optional<T> Optional() {
-        if (Get<uint8_t>()) return Get<T>();
-        return {};
-    }
-
-    std::string Text() {
-        auto n = Get<uint32_t>();
-        if (n > left) throw std::runtime_error("short string");
-        std::string s(data, n);
-        data += n;
-        left -= n;
-        return s;
-    }
-
-    template<class T, class F> std::vector<T> List(F read) {
-        auto n = Get<uint32_t>();
-        if (n > 65536 || n > left) throw std::runtime_error("bad list length");
-        std::vector<T> result;
-        result.reserve(n);
-        while (n--) result.push_back(read());
-        return result;
-    }
-
-    Model Shape() { return {Get<int32_t>(), Text(), Optional<Bounds>()}; }
-
-    Vehicle Car() {
-        Vehicle v;
-        v.handle = Get<int32_t>();
-        auto& p = v.profile;
-        static_cast<Model&>(p) = Shape();
-        p.subclass = Get<int32_t>();
-        p.massKg = Get<float>();
-        for (auto* field : {&p.wheelbaseM, &p.steeringLockRad, &p.estimatedRadiusM, &p.maxBrakingMps2,
-                            &p.maxLateralMps2, &p.tractionMultiplier, &p.tractionLoss, &p.tractionBias,
-                            &p.brakeCoefficient, &p.brakeBias, &p.rearAxleYM}) *field = Optional<float>();
-        p.dragMultiplier = Optional<float>();
-        p.engineAcceleration = Optional<float>();
-        p.engineInertia = Optional<float>();
-        p.maxVelocityMps = Optional<float>();
-        p.maxReverseVelocityMps = Optional<float>();
-        p.driveType = Optional<int32_t>();
-        p.gearCount = Optional<int32_t>();
-        p.boostMultiplier = Optional<int32_t>();
-        for (auto& gear : p.transmissionGears) gear = Get<TransmissionGear>();
-        v.motion = Get<Motion>();
-        v.steerRad = Get<float>();
-        v.gas = Get<float>();
-        v.brake = Get<float>();
-        v.health = Get<float>();
-        v.hasDriver = Get<uint8_t>() != 0;
-        v.siren = Get<uint8_t>() != 0;
-        v.status = Get<int32_t>();
-        v.gear = Get<int32_t>();
-        v.transmissionInertiaRatio = Get<float>();
-        v.transmissionAccelSmooth = Get<float>();
-        v.autopilotHints = List<NavigationHint>([&] {
-            return NavigationHint{Get<int32_t>(), Get<int32_t>(), Optional<Vec2>(), Optional<Vec2>(),
-                                  Get<int32_t>(), Get<int32_t>(), Get<float>()};
-        });
-        return v;
-    }
-
-    RoadLink Link() {
-        RoadLink link{Get<uint32_t>(), Get<Vec3>(), Get<int32_t>(), Get<float>(), Optional<Vec2>(), {}};
-        if (Get<uint8_t>()) link.lanes = List<Lane>([&] { return Get<Lane>(); });
-        return link;
-    }
-
-    WorldSnapshot ReadSnapshot() {
-        static_assert(sizeof(Motion) == 19 * 4 && sizeof(Pose) == 13 * 4 && sizeof(RoadMatch) == 8 * 4 &&
-                      sizeof(Lane) == 5 * 4 && sizeof(Bounds) == 6 * 4 && sizeof(SolidPart) == 7 * 4);
-        WorldSnapshot w;
-        w.frame = Get<uint32_t>();
-        w.gameMs = Get<uint32_t>();
-        w.elapsedMs = Get<uint32_t>();
-        w.deltaMs = Optional<uint32_t>();
-        w.ego = Car();
-        auto& road = w.road;
-        road.routeVersion = Get<uint32_t>();
-        road.revision = Get<uint32_t>();
-        road.target = Get<Vec2>();
-        road.reach = Get<float>();
-        road.match = Optional<RoadMatch>();
-        road.waypoints = List<Waypoint>([&] {
-            return Waypoint{Get<uint32_t>(), Get<Vec3>(), Get<uint32_t>(), Text(), Get<int32_t>(),
-                            Optional<float>(), Optional<float>(), List<RoadLink>([&] { return Link(); })};
-        });
-        road.truncated = Get<uint8_t>() != 0;
-        road.availableM = Optional<float>();
-        w.vehicles = List<Vehicle>([&] { return Car(); });
-        w.pedestrians = List<Pedestrian>([&] {
-            return Pedestrian{Get<int32_t>(), Shape(), Get<Motion>(), Get<uint8_t>() != 0};
-        });
-        w.objects = List<WorldObject>([&] {
-            WorldObject o{Shape(), Get<Pose>(), Get<int32_t>(), Get<uint8_t>() != 0, Optional<Vec3>()};
-            if (Get<uint8_t>()) o.solids = List<SolidPart>([&] { return Get<SolidPart>(); });
-            return o;
-        });
-        return w;
-    }
-};
-
 template<class T> void Write(const T& v) {
     static_assert(std::is_trivially_copyable_v<T>);
     std::fwrite(&v, sizeof(T), 1, stdout);
 }
 
-void RunBatch(Reader in) {
-    if (in.Get<uint32_t>() != 3) throw std::runtime_error("unsupported trajectory packet version");
+void RunBatch(RideReader in) {
+    if (in.Get<uint32_t>() != 4) throw std::runtime_error("unsupported trajectory packet version");
     uint8_t predModelRaw = in.Get<uint8_t>();
     const float desiredSpeedMps = in.Get<float>(); // zero keeps the shipped speed
     bool usePrevPlan = in.Get<uint8_t>() != 0;
     uint32_t stride = std::max<uint32_t>(1, in.Get<uint32_t>());
     uint32_t frameCount = in.Get<uint32_t>();
 
-    auto config = selfdrive::MakePlannerConfig();
-    config.prediction.model = static_cast<PredictionModel>(predModelRaw);
-    if (desiredSpeedMps > 0.f) config.trajectory.desiredSpeedMps = desiredSpeedMps;
+    auto schedule = selfdrive::ReadSchedule(in, static_cast<PredictionModel>(predModelRaw));
+    // Each input is a planning observation. An elapsed interval keeps the previous
+    // tail eligible; forcing a refresh disables it for the comparison benchmark.
+    for (auto& entry : schedule) {
+        if (desiredSpeedMps > 0.f) entry.config.trajectory.desiredSpeedMps = desiredSpeedMps;
+        entry.config.replanIntervalMs = 0;
+    }
+    auto settings = schedule.begin();
 
     static_assert(sizeof(TrajectorySample) == 12 * 4);
 
-    std::deque<WorldSnapshot> historyStorage;
-    std::vector<const WorldSnapshot*> historyPtrs;
-    std::optional<DrivingPlan> prevPlan;
-
+    selfdrive::PlannerRuntimeState state;
     for (uint32_t fi = 0; fi < frameCount; ++fi) {
-        WorldSnapshot cur = in.ReadSnapshot();
+        if (settings + 1 != schedule.end() && (settings + 1)->index == fi) ++settings;
+        auto cur = in.World();
+        const auto frame = cur.frame;
+        const auto ego = cur.ego;
+        selfdrive::PlannerTiming timing;
+        // The revision is stable across trimmed previews of the same route.
+        const auto tick = selfdrive::StepPlanner(ego, [&] { return std::move(cur); }, cur.road.revision,
+                                                settings->hurry, settings->config, state, cur.gameMs,
+                                                !usePrevPlan, false, &timing);
+        if (!tick.replanned) throw std::runtime_error("invalid ego in trajectory packet");
+        // Stride only limits output. Skipping observations would change the supervisor's state.
         if (fi % stride == 0) {
-            const AxlePhysics physics = WithVehicleProfile(AdmiralAxlePhysics(), cur.ego.profile);
-            historyPtrs.clear();
-            for (const auto& h : historyStorage) historyPtrs.push_back(&h);
-
-            auto t0 = std::chrono::steady_clock::now();
-            auto pred = PredictWorld(cur, historyPtrs, config.prediction);
-            auto t1 = std::chrono::steady_clock::now();
-            const DrivingPlan* prevPtr = (usePrevPlan && prevPlan) ? &(*prevPlan) : nullptr;
-            auto plan = PlanDriving(cur, pred, config.path, config.trajectory, physics, prevPtr);
-            auto t2 = std::chrono::steady_clock::now();
-
-            auto us = [](auto a, auto b) {
-                return std::chrono::duration<float, std::micro>(b - a).count();
-            };
-
-            Write(cur.frame);
-            Write(us(t0, t1));
-            Write(us(t1, t2));
+            const auto& plan = state.plan;
+            Write(frame);
+            Write(timing.predictionUs);
+            Write(timing.planningUs);
+            Write(static_cast<uint8_t>(state.supervisor.Mode()));
             Write(static_cast<uint8_t>(plan.status));
             Write(static_cast<int32_t>(plan.selectedIndex));
             Write(static_cast<uint32_t>(plan.candidates.size()));
@@ -209,14 +88,7 @@ void RunBatch(Reader in) {
                 Write(static_cast<uint32_t>(tr.samples.size()));
                 std::fwrite(tr.samples.data(), sizeof(TrajectorySample), tr.samples.size(), stdout);
             }
-            if (usePrevPlan) prevPlan = std::move(plan);
         }
-        // Only keep vehicles/pedestrians/ego in history (no heavy static objects needed for PredictWorld!)
-        cur.objects.clear();
-        cur.objects.shrink_to_fit();
-        cur.road.waypoints.clear();
-        historyStorage.push_back(std::move(cur));
-        while (historyStorage.size() > selfdrive::kPlannerHistory) historyStorage.pop_front();
     }
     if (in.left != 0) throw std::runtime_error("trailing bytes in trajectory packet");
     std::fflush(stdout);

@@ -129,6 +129,7 @@ class Vehicle:
     gear: int = -1
     transmission_inertia_ratio: float = 0.0
     transmission_accel_smooth: float = 1.0
+    player_driven: bool = False
 
 
 @dataclass(frozen=True, slots=True)

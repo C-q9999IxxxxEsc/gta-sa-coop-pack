@@ -1,6 +1,7 @@
 # Self-driving tools
 
-Record rides, replay them offline and inspect the planner. See the [planner](self-driving-planner.md) for how decisions are made.
+Record rides, replay them offline and inspect the planner. See the [simulator architecture](self-driving-sim.md)
+for the replay loop and the [planner](self-driving-planner.md) for how decisions are made.
 
 ## Capture and replay rides
 
@@ -45,7 +46,10 @@ python -m tools.gameplay_tests.ride_physics $case --instance dist/ride-incidents
 python -m tools.gameplay_tests.ride_physics $case --instance dist/ride-incidents/instance --route-grade
 ```
 
-`RIDELOG9` records the handling profile, gear and inertia. For older cases, `--instance` reconstructs
+`RIDELOGA` (version 10) adds `StaticBufferWeight` and each vehicle's player-driver flag.
+Earlier files use the configured default weight and assume no player drivers. The importer
+can still read versions 1–9. `RIDELOG9` added the handling profile, gear and inertia.
+For older cases, `--instance` reconstructs
 handling from `vehicles.ide` and `handling.cfg`; replay infers an unknown gear from speed and assumes
 settled acceleration smoothing. On GTA 1.0 US, `0x6D0460` computes forward gear thresholds with a
 zeroed reverse slot, then fills reverse at `0x6D0518`. A shift skips inertia updates for that tick
@@ -71,12 +75,24 @@ the GPS preview available at each rollout's start. Neither mode simulates collis
   Conflict errors require a continuous same-model track through the forecast time.
 - **Closed-loop sim** starts from the first observation. Use `--start-frame N` in `ride_sim` to
   start closer to a problem, `--config-json` to override weights, or `--prediction-model` to compare
-  predictors. Incident simulations use the trigger settings, captured replan times rounded to plant
-  ticks, and the initial GPS preview, even for distant destinations. Compare reduction in straight-line
+   predictors. Incident simulations use recorded settings, control ticks, replans and route revisions.
+   `--step-ms 40` forces a fixed clock and rounds replans to the nearest tick. Compare reduction in straight-line
   distance to the pin, seconds stopped and contacts within the clip. Missing initial GPS geometry
   prevents closed-loop simulation. The simulator starts without earlier plan history and cannot resample
-  GTA wall sensors, subsequent route changes or the full GTA physics response. Use the recorded
+   GTA wall sensors, compute new GPS routes or reproduce the full GTA physics response. Use the recorded
   decision view to establish what actually happened.
+
+## Inspecting a trajectory
+
+`python -m tools.gameplay_tests.ride_trajectories <case> --frame 30` replays the
+observations through frame 30. Like **Trajectory planning → Offline planner** in
+the viewer, it calls `StepPlanner` once per recorded snapshot and shows the
+supervisor mode (FLOW, THREAD or UNSTICK). The next pose comes from the recording.
+For imported rides both replay tools follow setting and pace changes in
+`decisions.jsonl`, falling back to the trigger settings if that file is missing.
+`--speed` overrides the desired speed throughout the replay.
+In a corpus comparison, `--stride` samples the results while
+every observation still updates the supervisor and prediction history.
 
 ## Closed-loop offline driving
 
@@ -107,8 +123,10 @@ python -m tools.gameplay_tests.ride_world build/test-runs --all --output build/a
 python -m tools.gameplay_tests.ride_sim build/test-runs/4419256403aa4ebc8f70fe3e850eea7d build/test-runs/570d7e18c56949a986ef9b1a45cc11f8 build/test-runs/fd55b3f6a9a14480bb3d4b299f279f5a --output build/ride-sim-eval.json
 ```
 
-The simulator starts at the first observation. GPS node elevations describe the road deck. The
-model origin is above the deck by the negated lower Z bound. An incomplete route can be extended
+The simulator starts at the recorded position and integrates height changes along the GPS slope.
+It rejects a deck more than 3.5 m above or below the car. Recorded gaps in road geometry
+also remove the preview. The simulator cannot reproduce a fall from a bridge.
+An incomplete route can be extended
 with a complete GPS revision to the same pin at a shared directed link. Static COL geometry is
 pooled across the recording. A model with zero upright parts contributes no obstacle; only missing
 COL data falls back to aggregate bounds.
@@ -119,10 +137,15 @@ the brakes without a plan. The simulator supplies the world, `SimulateAxles` mov
 the game is not involved.
 
 Full-tick captures use the shipped settings. Imported rides use the settings and replan times they were
-recorded with. `--hurry`, `--speed` and JSON settings are explicit overrides.
+recorded with. `--hurry` selects the fast pace for full-tick captures. `--speed`
+and JSON overrides apply across recorded changes. The benchmark JSON lists the
+initial settings under `config_overrides` and later changes under `config_changes`.
+`median_step_ms`, `route_changes` (frame numbers) and `route_unmatched_sec` describe
+the replay clock and GPS coverage.
 
 Arrival is first entry within 18 m of the actual pin, followed by braking. The audit includes
-braking through rest and counts overlaps deeper than 5 cm. `collision_events` combines consecutive
+braking through rest and counts overlaps deeper than 5 cm. Static obstacles must reach at least
+45 cm above the vehicle bottom, matching the planner. `collision_events` combines consecutive
 overlapping ticks, including rear contacts even if their classification changes. `clean_on_time`
 requires arrival within 35 s for the junction or 120 s for Downtown traffic and zero audited
 contacts. Diagnostic playback allows another 25 s before timeout. This offline measure differs
@@ -141,7 +164,9 @@ The simulator accepts scalar numeric and boolean JSON overrides for `GenerationC
 `PredictionConfig` (`prediction`), `TrajectoryConfig` (`trajectory`) and `FollowConfig` (`follow`).
 Select the discrete prediction model with `--prediction-model` in the simulator CLI or
 `--sim-prediction-model` when exporting the viewer. Custom keys are checked against the C++ config fields, and effective overrides are stored
-in the benchmark JSON:
+in the benchmark JSON. The native tools and Python validator share the
+[scalar field list](../tools/gameplay_tests/ride_config.inc). Use dotted keys
+such as `uncertainty.vehParkedSigma` inside `prediction`.
 
 ```powershell
 python -m tools.gameplay_tests.ride_sim build/test-runs/570d7e18c56949a986ef9b1a45cc11f8 --modes reactive --config-json build/my-settings.json
@@ -173,7 +198,12 @@ The probe samples every distinct game tick and saves `dt_s` (`game::TimeStep()/5
 
 `summary.json` includes `world_capture` counts and timing, missing GPS or bounds, full object buffers and disagreements between live GPS lane counts and asset geometry. The runner reads the managed instance's `gta3.img` and IDE files after the ride. `--refresh` on the viewer command rebuilds that metadata using the same instance path. The default viewer uses the extracted data offline.
 
-Native traffic uses 5.4 m spacing when placing lane anchors (1.0 US `0x44DB00`, `0x42EA0D`–`0x42EAF9`); the existing driver uses its own recommended GPS offset. Physical road widths and speed limits remain unknown. Object queries cover streamed entities by origin and may miss parts of large structures. A bounding box can include empty space, road surface or an overhead lamp arm. Keep the driver's `rays_m` as additional clearance observations.
+Downtown replay builds the driven route's lane centers from `gps_offset_m`, `gps_forward`
+and `gps_opposite` using the live planner's 4.2 m spacing. This works on existing captures
+with those fields. F6 previews already contain the planner's lanes. Native traffic hints
+and off-route asset links retain GTA's 5.4 m spacing (1.0 US `0x44DB00`, `0x42EA0D`–`0x42EAF9`).
+Physical road widths and speed limits remain unknown. A bounding box can include empty space,
+road surface or an overhead lamp arm. Keep the driver's `rays_m` as additional clearance observations.
 
 ## Offline world snapshots
 

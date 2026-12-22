@@ -43,10 +43,13 @@ int main() {
     w.road.waypoints[0].exits.push_back({2, {0,100,0}, 12, 100, Vec2{0,1}});
     w.vehicles.push_back(w.ego);
     w.vehicles[0].handle = 22;
+    w.vehicles[0].hasDriver = true;
+    w.vehicles[0].playerDriven = true;
     w.vehicles[0].profile.brakeBias = .5f;
     w.vehicles[0].motion.pose.position.y = 25;
     PlannerRuntimeOutput out;
     out.recordedTrajectory.wSpeed = 4.f;
+    out.recordedTrajectory.wStaticBuffer = 7.25f;
     PredictedActor actor;
     actor.handle = 22;
     actor.modelId = 445;

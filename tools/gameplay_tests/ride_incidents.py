@@ -26,7 +26,7 @@ CONFIG = {
 
 
 class Reader:
-    """RIDELOG versions 1–9, written by recorder.cpp on the game thread."""
+    """RIDELOG versions 1–A, written by recorder.cpp on the game thread."""
     def __init__(self, data, run):
         self.data = memoryview(data)
         self.pos = 0
@@ -101,6 +101,8 @@ class Reader:
                 profile["transmission_gears"] = gears
             car.update(gear=gear, transmission_inertia_ratio=inertia_ratio,
                        transmission_accel_smooth=inertia_smooth)
+        if self.version >= 10:
+            car["player_driven"], = self.take("?")
         if "subclass" not in self.models.get(mid, {}):
             self.models[mid] = profile
         elif self.models[mid] != profile:
@@ -195,9 +197,9 @@ class Reader:
 
     def read(self):
         magic, trigger_ms, event = self.take("8sII")
-        if magic[:7] != b"RIDELOG" or magic[7:] not in b"123456789" or event not in TRIGGERS:
+        if magic[:7] != b"RIDELOG" or magic[7:] not in b"123456789A" or event not in TRIGGERS:
             raise ValueError("unsupported incident file")
-        version = self.version = int(magic[-1:])
+        version = self.version = int(magic[-1:], 16)
         worlds, routes, decisions = [], [], []
         segment = 0
         while self.pos < len(self.data):
@@ -249,7 +251,9 @@ class Reader:
                 config["trajectory"]["wComfort"] = self.take("f")[0]
             if version >= 6:
                 config["trajectory"]["wSpeed"] = self.take("f")[0]
-            if version >= 8:
+            if version >= 10:
+                config["trajectory"]["wStaticBuffer"], = self.take("f")
+            elif version >= 8:
                 self.take("f")  # retired clearance budget
             predictions = [self.prediction() for _ in range(self.count())]
             status, selected, count = self.take("BiI")
@@ -344,7 +348,7 @@ def import_log(path, root):
                 f.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
     scenario = "ask-for-ride/ride" if event == "ride" else "ask-for-ride/slowdown"
-    summary = dict(run_id=run, scenario=scenario, verdict="CAPTURE",
+    summary = dict(run_id=run, scenario=scenario, verdict="CAPTURE", recording_version=reader.version,
                    event=event, trigger_frame=trigger["frame"], frames=len(worlds),
                    replan_ms=trigger["replan_ms"], arrival_m=trigger["arrival_m"], config=trigger["config"])
     write("profiles.json", reader.models)

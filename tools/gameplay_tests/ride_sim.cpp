@@ -1,16 +1,14 @@
 // Offline native 32-bit closed-loop driving simulator on recorded GTA SA runs.
-// Runs PredictWorld -> DrivingSupervisor -> FollowPlan -> V2 SimulateAxles at 25 Hz against
+// Runs PredictWorld -> DrivingSupervisor -> FollowPlan -> V2 SimulateAxles against
 // global deduplicated static solids and either raw or yielding log-replay traffic.
 #include "path_geometry.h"
-#include "planner_runtime.h"
-#include "trajectory_planning.h"
+#include "ride_planner.h"
+#include "route_projection.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
-#include <deque>
 #include <fcntl.h>
 #include <io.h>
 #include <limits>
@@ -76,252 +74,6 @@ Box2D MakeFootprint(const SolidPart& part, Vec2 pos, float headingRad, float z) 
             z + part.center.z - part.half.z, z + part.center.z + part.half.z};
 }
 
-struct Reader {
-    const char* data;
-    size_t left;
-
-    template<class T> T Get() {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (left < sizeof(T)) throw std::runtime_error("short sim packet");
-        T value;
-        std::memcpy(&value, data, sizeof(T));
-        data += sizeof(T);
-        left -= sizeof(T);
-        return value;
-    }
-
-    template<class T> std::optional<T> Optional() {
-        if (Get<uint8_t>()) return Get<T>();
-        return {};
-    }
-
-    std::string Text() {
-        auto n = Get<uint32_t>();
-        if (n > left) throw std::runtime_error("short string");
-        std::string s(data, n);
-        data += n;
-        left -= n;
-        return s;
-    }
-
-    template<class T, class F> std::vector<T> List(F read) {
-        auto n = Get<uint32_t>();
-        if (n > 200000 || n > left) throw std::runtime_error("bad list length");
-        std::vector<T> result;
-        result.reserve(n);
-        while (n--) result.push_back(read());
-        return result;
-    }
-
-    Model Shape() { return {Get<int32_t>(), Text(), Optional<Bounds>()}; }
-
-    Vehicle Car() {
-        Vehicle v;
-        v.handle = Get<int32_t>();
-        auto& p = v.profile;
-        static_cast<Model&>(p) = Shape();
-        p.subclass = Get<int32_t>();
-        p.massKg = Get<float>();
-        for (auto* field : {&p.wheelbaseM, &p.steeringLockRad, &p.estimatedRadiusM, &p.maxBrakingMps2,
-                            &p.maxLateralMps2, &p.tractionMultiplier, &p.tractionLoss, &p.tractionBias,
-                            &p.brakeCoefficient, &p.brakeBias, &p.rearAxleYM}) *field = Optional<float>();
-        p.dragMultiplier = Optional<float>();
-        p.engineAcceleration = Optional<float>();
-        p.engineInertia = Optional<float>();
-        p.maxVelocityMps = Optional<float>();
-        p.maxReverseVelocityMps = Optional<float>();
-        p.driveType = Optional<int32_t>();
-        p.gearCount = Optional<int32_t>();
-        p.boostMultiplier = Optional<int32_t>();
-        for (auto& gear : p.transmissionGears) gear = Get<TransmissionGear>();
-        v.motion = Get<Motion>();
-        v.steerRad = Get<float>();
-        v.gas = Get<float>();
-        v.brake = Get<float>();
-        v.health = Get<float>();
-        v.hasDriver = Get<uint8_t>() != 0;
-        v.siren = Get<uint8_t>() != 0;
-        v.status = Get<int32_t>();
-        v.gear = Get<int32_t>();
-        v.transmissionInertiaRatio = Get<float>();
-        v.transmissionAccelSmooth = Get<float>();
-        v.autopilotHints = List<NavigationHint>([&] {
-            return NavigationHint{Get<int32_t>(), Get<int32_t>(), Optional<Vec2>(), Optional<Vec2>(),
-                                  Get<int32_t>(), Get<int32_t>(), Get<float>()};
-        });
-        return v;
-    }
-
-    RoadLink Link() {
-        RoadLink link{Get<uint32_t>(), Get<Vec3>(), Get<int32_t>(), Get<float>(), Optional<Vec2>(), {}};
-        if (Get<uint8_t>()) link.lanes = List<Lane>([&] { return Get<Lane>(); });
-        return link;
-    }
-
-    Waypoint Node() {
-        return Waypoint{Get<uint32_t>(), Get<Vec3>(), Get<uint32_t>(), Text(), Get<int32_t>(),
-                        Optional<float>(), Optional<float>(), List<RoadLink>([&] { return Link(); })};
-    }
-
-    WorldObject Object() {
-        WorldObject o{Shape(), Get<Pose>(), Get<int32_t>(), Get<uint8_t>() != 0, Optional<Vec3>()};
-        if (Get<uint8_t>()) o.solids = List<SolidPart>([&] { return Get<SolidPart>(); });
-        return o;
-    }
-};
-
-using ConfigOverride = std::pair<std::string, float>;
-
-std::vector<ConfigOverride> ReadConfigOverrides(Reader& in) {
-    uint32_t count = in.Get<uint32_t>();
-    if (count > 256) throw std::runtime_error("too many simulation config overrides");
-    std::vector<ConfigOverride> values;
-    values.reserve(count);
-    while (count--) {
-        std::string key = in.Text();
-        float value = in.Get<float>();
-        values.emplace_back(std::move(key), value);
-    }
-    return values;
-}
-
-void ApplyConfigOverrides(const std::vector<ConfigOverride>& values,
-                          GenerationConfig& path, PredictionConfig& prediction,
-                          TrajectoryConfig& trajectory, FollowConfig& follow) {
-    std::unordered_map<std::string, float*> numbers;
-    std::unordered_map<std::string, bool*> booleans;
-    auto add = [&](const char* key, float& field) { numbers.emplace(key, &field); };
-    auto addBool = [&](const char* key, bool& field) { booleans.emplace(key, &field); };
-
-    add("path.previewSeconds", path.previewSeconds);
-    add("path.minPreviewM", path.minPreviewM);
-    add("path.maxPreviewM", path.maxPreviewM);
-    add("path.spacingM", path.spacingM);
-    add("path.clearanceM", path.clearanceM);
-    add("path.roadsideM", path.roadsideM);
-    add("path.roadsideCandidateOffsetM", path.roadsideCandidateOffsetM);
-    add("path.localPreviewM", path.localPreviewM);
-    addBool("path.allowOccupiedBypass", path.allowOccupiedBypass);
-
-    add("prediction.horizonSec", prediction.horizonSec);
-    add("prediction.dtSec", prediction.dtSec);
-    add("prediction.maxRangeM", prediction.maxRangeM);
-    add("prediction.statusSimpleSpeedScale", prediction.statusSimpleSpeedScale);
-    add("prediction.yawDecaySec", prediction.yawDecaySec);
-    add("prediction.maxKinematicTurnRad", prediction.maxKinematicTurnRad);
-    add("prediction.accelDecaySec", prediction.accelDecaySec);
-    add("prediction.maxAccelMps2", prediction.maxAccelMps2);
-    add("prediction.maxBrakeMps2", prediction.maxBrakeMps2);
-    add("prediction.maxVehicleSpeedMps", prediction.maxVehicleSpeedMps);
-    add("prediction.cornerLatAccelMps2", prediction.cornerLatAccelMps2);
-    add("prediction.hintMaxLateralM", prediction.hintMaxLateralM);
-    add("prediction.hintMaxAngleRad", prediction.hintMaxAngleRad);
-    add("prediction.leadStandstillGapM", prediction.leadStandstillGapM);
-    add("prediction.leadTimeHeadwaySec", prediction.leadTimeHeadwaySec);
-    addBool("prediction.includeVehicles", prediction.includeVehicles);
-    addBool("prediction.includePedestrians", prediction.includePedestrians);
-    addBool("prediction.includeEgoAsLeader", prediction.includeEgoAsLeader);
-
-    auto& u = prediction.uncertainty;
-    add("prediction.uncertainty.vehLaneLong0", u.vehLaneLong0);
-    add("prediction.uncertainty.vehLaneLong1", u.vehLaneLong1);
-    add("prediction.uncertainty.vehLaneLong2", u.vehLaneLong2);
-    add("prediction.uncertainty.vehLaneLongMax", u.vehLaneLongMax);
-    add("prediction.uncertainty.vehLaneLat0", u.vehLaneLat0);
-    add("prediction.uncertainty.vehLaneLat1", u.vehLaneLat1);
-    add("prediction.uncertainty.vehLaneLatMax", u.vehLaneLatMax);
-    add("prediction.uncertainty.vehTurnLongScale", u.vehTurnLongScale);
-    add("prediction.uncertainty.vehTurnLat0", u.vehTurnLat0);
-    add("prediction.uncertainty.vehTurnLat1", u.vehTurnLat1);
-    add("prediction.uncertainty.vehTurnLatMax", u.vehTurnLatMax);
-    add("prediction.uncertainty.vehQueuedLong0", u.vehQueuedLong0);
-    add("prediction.uncertainty.vehQueuedLong1", u.vehQueuedLong1);
-    add("prediction.uncertainty.vehQueuedLong2", u.vehQueuedLong2);
-    add("prediction.uncertainty.vehQueuedLongMax", u.vehQueuedLongMax);
-    add("prediction.uncertainty.vehQueuedLatMax", u.vehQueuedLatMax);
-    add("prediction.uncertainty.vehParkedSigma", u.vehParkedSigma);
-    add("prediction.uncertainty.pedWalkLong0", u.pedWalkLong0);
-    add("prediction.uncertainty.pedWalkLong1", u.pedWalkLong1);
-    add("prediction.uncertainty.pedWalkLongMax", u.pedWalkLongMax);
-    add("prediction.uncertainty.pedWalkLat0", u.pedWalkLat0);
-    add("prediction.uncertainty.pedWalkLat1", u.pedWalkLat1);
-    add("prediction.uncertainty.pedWalkLatMax", u.pedWalkLatMax);
-    add("prediction.uncertainty.pedStat0", u.pedStat0);
-    add("prediction.uncertainty.pedStat1", u.pedStat1);
-    add("prediction.uncertainty.pedStatMax", u.pedStatMax);
-    add("prediction.uncertainty.headingRateRadS", u.headingRateRadS);
-    add("prediction.uncertainty.headingTurnRateRadS", u.headingTurnRateRadS);
-    add("prediction.uncertainty.headingMaxRad", u.headingMaxRad);
-
-    add("trajectory.horizonSec", trajectory.horizonSec);
-    add("trajectory.dtSec", trajectory.dtSec);
-    add("trajectory.desiredSpeedMps", trajectory.desiredSpeedMps);
-    add("trajectory.comfortLatAccelMps2", trajectory.comfortLatAccelMps2);
-    add("trajectory.maxLatAccelMps2", trajectory.maxLatAccelMps2);
-    add("trajectory.comfortBrakeMps2", trajectory.comfortBrakeMps2);
-    add("trajectory.cornerBrakeMps2", trajectory.cornerBrakeMps2);
-    add("trajectory.emergencyBrakeMps2", trajectory.emergencyBrakeMps2);
-    add("trajectory.maxAccelMps2", trajectory.maxAccelMps2);
-    add("trajectory.steerRateRadS", trajectory.steerRateRadS);
-    add("trajectory.followStandstillGapM", trajectory.followStandstillGapM);
-    add("trajectory.followTimeHeadwaySec", trajectory.followTimeHeadwaySec);
-    add("trajectory.hardStaticMarginM", trajectory.hardStaticMarginM);
-    add("trajectory.hardVehicleMarginM", trajectory.hardVehicleMarginM);
-    add("trajectory.hardPedMarginM", trajectory.hardPedMarginM);
-    add("trajectory.hardUncSigmaScale", trajectory.hardUncSigmaScale);
-    add("trajectory.hardPedUncertaintyScale", trajectory.hardPedUncertaintyScale);
-    add("trajectory.hardUncMaxLongM", trajectory.hardUncMaxLongM);
-    add("trajectory.hardUncMaxLatM", trajectory.hardUncMaxLatM);
-    add("trajectory.maxTrackingErrorM", trajectory.maxTrackingErrorM);
-    addBool("trajectory.checkTerminalStop", trajectory.checkTerminalStop);
-    addBool("trajectory.hardPredictedCollisions", trajectory.hardPredictedCollisions);
-    addBool("trajectory.hardStaticObstacles", trajectory.hardStaticObstacles);
-    addBool("trajectory.hardTrackingCutoff", trajectory.hardTrackingCutoff);
-    addBool("trajectory.reverseOnStaticStall", trajectory.reverseOnStaticStall);
-    add("trajectory.softStaticBufferM", trajectory.softStaticBufferM);
-    add("trajectory.softDynamicBufferM", trajectory.softDynamicBufferM);
-    add("trajectory.softUncSigmaScale", trajectory.softUncSigmaScale);
-    add("trajectory.softUncMaxLongM", trajectory.softUncMaxLongM);
-    add("trajectory.softUncMaxLatM", trajectory.softUncMaxLatM);
-    add("trajectory.riskTimeDecaySec", trajectory.riskTimeDecaySec);
-    add("trajectory.huberLaneDeltaM", trajectory.huberLaneDeltaM);
-    add("trajectory.wProgress", trajectory.wProgress);
-    add("trajectory.wSpeed", trajectory.wSpeed);
-    add("trajectory.wLane", trajectory.wLane);
-    add("trajectory.wStuck", trajectory.wStuck);
-    add("trajectory.wOpposingLane", trajectory.wOpposingLane);
-    add("trajectory.wComfort", trajectory.wComfort);
-    add("trajectory.wTracking", trajectory.wTracking);
-    add("trajectory.wSkid", trajectory.wSkid);
-    add("trajectory.wStaticBuffer", trajectory.wStaticBuffer);
-    add("trajectory.wDynamicRisk", trajectory.wDynamicRisk);
-    add("trajectory.previousTailPenalty", trajectory.previousTailPenalty);
-    add("trajectory.pedestrianRiskScale", trajectory.pedestrianRiskScale);
-
-    add("follow.crossTrackGain", follow.crossTrackGain);
-    add("follow.headingGain", follow.headingGain);
-    add("follow.steerRateRadS", follow.steerRateRadS);
-    add("follow.speedKp", follow.speedKp);
-    add("follow.disturbanceKi", follow.disturbanceKi);
-    add("follow.maxDisturbanceMps2", follow.maxDisturbanceMps2);
-    add("follow.maxBrakeMps2", follow.maxBrakeMps2);
-    add("follow.stopSpeedEpsMps", follow.stopSpeedEpsMps);
-    add("follow.steerThrottleAtten", follow.steerThrottleAtten);
-    add("follow.expiredGraceSec", follow.expiredGraceSec);
-
-    for (const auto& [key, value] : values) {
-        if (!std::isfinite(value)) throw std::runtime_error("non-finite config override: " + key);
-        if (auto it = numbers.find(key); it != numbers.end()) {
-            *it->second = value;
-        } else if (auto bit = booleans.find(key); bit != booleans.end()) {
-            if (value != 0.f && value != 1.f) throw std::runtime_error("boolean config override must be 0 or 1: " + key);
-            *bit->second = value != 0.f;
-        } else {
-            throw std::runtime_error("unknown simulation config override: " + key);
-        }
-    }
-}
-
 template<class T> void Write(const T& v) {
     static_assert(std::is_trivially_copyable_v<T>);
     std::fwrite(&v, sizeof(T), 1, stdout);
@@ -331,6 +83,7 @@ struct RecordedFrame {
     uint32_t frame{};
     uint32_t gameMs{};
     uint32_t elapsedMs{};
+    Coverage coverage;
     std::vector<Vehicle> vehicles;
     std::vector<Pedestrian> pedestrians;
 };
@@ -362,67 +115,28 @@ PrebuiltStatic BuildStatic(WorldObject obj) {
     return ps;
 }
 
-struct RouteProjection {
-    RoadAhead road;
-    size_t segIndex{};
-    float groundZ{};
-    float segSlope{};
-    Vec2 segDir{0.f, 1.f};
-    bool matched{};
+struct RecordedRoute {
+    uint32_t index, revision;
+    Vec2 target;
+    float reach;
+    std::vector<Waypoint> nodes;
 };
 
-RouteProjection ProjectFullRoute(const std::vector<Waypoint>& fullNodes, Vec2 target, float reach,
-                                 size_t cursor, Vec3 egoPos, size_t maxWaypoints = 20) {
+struct RouteProjection {
+    RoadAhead road;
+    float segSlope{};
+    Vec2 segDir{0.f, 1.f};
+};
+
+RouteProjection ProjectFullRoute(const RecordedRoute& route, Vec3 egoPos, size_t maxWaypoints) {
     RouteProjection out;
-    out.road.routeVersion = 1;
-    out.road.revision = 1;
-    out.road.target = target;
-    out.road.reach = reach;
-    if (fullNodes.size() < 2) {
-        out.road.waypoints = fullNodes;
-        return out;
-    }
-
-    size_t nSeg = fullNodes.size() - 1;
-    size_t lo = (cursor >= 2) ? cursor - 2 : 0;
-    size_t hi = std::min(nSeg, cursor + 18);
-
-    auto searchRange = [&](size_t startIdx, size_t endIdx, float maxDz, float maxDist) {
-        std::optional<RoadMatch> best;
-        float bestD = 1e9f;
-        float bestAbsDz = 1e9f;
-        for (size_t i = startIdx; i < endIdx; ++i) {
-            Vec3 a = fullNodes[i].position;
-            Vec3 b = fullNodes[i + 1].position;
-            float dx = b.x - a.x, dy = b.y - a.y, dzSeg = b.z - a.z;
-            float len = std::hypot(dx, dy);
-            if (len < 1e-3f) continue;
-            float rx = egoPos.x - a.x, ry = egoPos.y - a.y;
-            float frac = std::clamp((rx * dx + ry * dy) / (len * len), 0.f, 1.f);
-            Vec3 q{a.x + frac * dx, a.y + frac * dy, a.z + frac * dzSeg};
-            float dz = egoPos.z - q.z;
-            float dxy = std::hypot(egoPos.x - q.x, egoPos.y - q.y);
-            if (std::abs(dz) > maxDz || dxy > maxDist) continue;
-            if (best && (dxy > bestD + 1e-4f || (std::abs(dxy - bestD) <= 1e-4f && std::abs(dz) >= bestAbsDz))) {
-                continue;
-            }
-            bestD = dxy;
-            bestAbsDz = std::abs(dz);
-            float lat = (rx * dy - ry * dx) / len;
-            best = RoadMatch{static_cast<uint32_t>(i), q, frac, dxy, lat, dz};
-        }
-        return best;
-    };
-
-    auto best = searchRange(lo, hi, 4.0f, 36.f);
-    if (!best) best = searchRange(lo, std::min(nSeg, cursor + 32), 12.f, 80.f);
-    if (!best) best = searchRange(0, nSeg, 1e6f, 1e6f);
-
+    const auto& fullNodes = route.nodes;
+    out.road.routeVersion = out.road.revision = route.revision;
+    out.road.target = route.target;
+    out.road.reach = route.reach;
+    auto best = ProjectRoute(egoPos, fullNodes.size(), [&](size_t i) { return fullNodes[i].position; });
     if (best) {
         size_t sIdx = best->segmentIndex;
-        out.segIndex = sIdx;
-        out.matched = true;
-        out.groundZ = best->projected.z;
         Vec3 a = fullNodes[sIdx].position;
         Vec3 b = fullNodes[sIdx + 1].position;
         float len = std::max(0.01f, std::hypot(b.x - a.x, b.y - a.y));
@@ -432,10 +146,8 @@ RouteProjection ProjectFullRoute(const std::vector<Waypoint>& fullNodes, Vec2 ta
         size_t endWp = std::min(fullNodes.size(), sIdx + maxWaypoints + 1);
         out.road.waypoints.assign(fullNodes.begin() + static_cast<ptrdiff_t>(sIdx),
                                   fullNodes.begin() + static_cast<ptrdiff_t>(endWp));
-        out.road.truncated = (endWp < fullNodes.size());
-        RoadMatch localMatch = *best;
-        localMatch.segmentIndex = 0;
-        out.road.match = localMatch;
+        out.road.truncated = endWp < fullNodes.size() || route.reach < .999f;
+        out.road.match = best;
 
         float rem = std::hypot(fullNodes[sIdx + 1].position.x - best->projected.x,
                                fullNodes[sIdx + 1].position.y - best->projected.y);
@@ -547,34 +259,39 @@ struct StepOutput {
     float trackingErrM{}, disturbanceEstMps2{}, minStaticGapM{}, minDynGapM{}, planUs{}, followUs{};
     std::vector<Vec3> planPts; // x, y, heading
     std::vector<DisplayActor> vehicles, pedestrians;
-    uint32_t segment{}, violations{};
+    uint32_t segment{}, violations{}, routeIndex{};
+    bool roadMatched{};
     float laneOffsetM{}; // from the nearest forward lane centre, + right
 };
 
-void RunSimulation(Reader in) {
-    const auto version = in.Get<uint32_t>();
-    if (version != 2 && version != 3) throw std::runtime_error("unsupported sim packet version");
-    const bool incident = version == 3;
+void RunSimulation(RideReader in) {
+    if (in.Get<uint32_t>() != 5) throw std::runtime_error("unsupported sim packet version");
+    const bool incident = in.Get<uint8_t>() != 0;
     uint8_t predModelRaw = in.Get<uint8_t>();
     uint8_t trafficMode = in.Get<uint8_t>(); // 0 = raw, 1 = yielding
-    const bool hurry = in.Get<uint8_t>() != 0;
     const uint32_t replanMs = in.Get<uint32_t>(); // zero keeps the shipped interval
-    float simDtSec = std::clamp(in.Get<float>(), 0.01f, 0.10f);
+    const float fixedDt = std::clamp(in.Get<float>(), 0.01f, 0.10f);
     float maxSimSec = in.Get<float>();
     float arrivalRadiusM = in.Get<float>();
     float gripScale = in.Get<float>();
     float thrustScale = in.Get<float>();
     float brakeScale = in.Get<float>();
-    auto configOverrides = ReadConfigOverrides(in);
+    const auto clockMs = in.List<uint32_t>([&] { return in.Get<uint32_t>(); }, 3600001);
+    const auto schedule = selfdrive::ReadSchedule(in, static_cast<PredictionModel>(predModelRaw));
+    auto settings = schedule.begin();
+    const auto liveInterval = replanMs ? replanMs : settings->config.replanIntervalMs;
 
     Vehicle egoTemplate = in.Car();
-    Vec2 target = in.Get<Vec2>();
-    float reach = in.Get<float>();
-    std::vector<Waypoint> fullRoute = in.List<Waypoint>([&] { return in.Node(); });
+    const auto routes = in.List<RecordedRoute>([&] {
+        return RecordedRoute{in.Get<uint32_t>(), in.Get<uint32_t>(), in.Get<Vec2>(), in.Get<float>(), in.Nodes()};
+    });
+    if (routes.empty() || routes.front().index != 0 || routes.front().nodes.size() < 2)
+        throw std::runtime_error("missing initial route");
+    size_t routeIndex = 0;
 
     std::vector<PrebuiltStatic> staticIndex;
     {
-        auto rawObjs = in.List<WorldObject>([&] { return in.Object(); });
+        auto rawObjs = in.Objects();
         staticIndex.reserve(rawObjs.size());
         for (auto& o : rawObjs) {
             if (o.collisionEnabled && (!o.velocityMps || Length(XY(*o.velocityMps)) <= .25f))
@@ -587,17 +304,11 @@ void RunSimulation(Reader in) {
     timeline.reserve(recFrames);
     for (uint32_t i = 0; i < recFrames; ++i) {
         RecordedFrame rf;
-        rf.frame = in.Get<uint32_t>();
-        rf.gameMs = in.Get<uint32_t>();
-        rf.elapsedMs = in.Get<uint32_t>();
-        rf.vehicles = in.List<Vehicle>([&] { return in.Car(); });
-        rf.pedestrians = in.List<Pedestrian>([&] {
-            return Pedestrian{in.Get<int32_t>(), in.Shape(), in.Get<Motion>(), in.Get<uint8_t>() != 0};
-        });
+        in.Traffic(rf);
         timeline.push_back(std::move(rf));
     }
     if (in.left != 0) throw std::runtime_error("trailing bytes in sim packet");
-    if (timeline.empty() || fullRoute.size() < 2) throw std::runtime_error("empty timeline or route");
+    if (timeline.empty() || routes.back().index >= timeline.size()) throw std::runtime_error("invalid route timeline");
 
     // Index per-vehicle tracks for yielding replay and smooth interpolation
     std::unordered_map<int32_t, VehicleTrack> vehTracks;
@@ -617,12 +328,12 @@ void RunSimulation(Reader in) {
     std::unordered_map<int32_t, ReactiveState> reactive;
 
     // Total route polyline distance
+    const auto& fullRoute = routes.front().nodes;
     float totalRouteDistM = 0.f;
     for (size_t i = 0; i + 1 < fullRoute.size(); ++i) {
         totalRouteDistM += std::hypot(fullRoute[i + 1].position.x - fullRoute[i].position.x,
                                       fullRoute[i + 1].position.y - fullRoute[i].position.y);
     }
-    Vec2 goalPt = target;
 
     AxlePhysics nominalPhys = WithVehicleProfile(AdmiralAxlePhysics(), egoTemplate.profile);
     AxlePhysics plantPhys = nominalPhys;
@@ -634,12 +345,6 @@ void RunSimulation(Reader in) {
         for (double& g : plantPhys.vehicle.fullGasMps2) g *= thrustScale;
         for (double& g : plantPhys.vehicle.partialGasMps2) g *= thrustScale;
     }
-
-    auto config = selfdrive::MakePlannerConfig({}, hurry);
-    if (replanMs) config.replanIntervalMs = replanMs;
-    config.prediction.model = static_cast<PredictionModel>(predModelRaw);
-    ApplyConfigOverrides(configOverrides, config.path, config.prediction, config.trajectory, config.follow);
-    const auto liveInterval = config.replanIntervalMs;
 
     // Initialize the ego AxleState from frame 0
     AxleState st;
@@ -661,33 +366,53 @@ void RunSimulation(Reader in) {
 
     selfdrive::PlannerRuntimeState planner;
     float lastSteer = egoTemplate.steerRad;
-    size_t routeCursor = 0;
-    float lastGas = 0.f;
+    float lastGas = egoTemplate.gas;
     bool arrived = false;
     float arrivalSec = -1.f;
 
-    int maxSteps = std::max(1, static_cast<int>(incident ? std::floor(maxSimSec / simDtSec + .0001f)
-                                                        : std::ceil(maxSimSec / simDtSec)));
+    const int maxSteps = clockMs.empty()
+        ? std::max(1, static_cast<int>(incident ? std::floor(maxSimSec / fixedDt + .0001f)
+                                               : std::ceil(maxSimSec / fixedDt)))
+        : static_cast<int>(clockMs.size()) - 1;
     std::vector<StepOutput> outputs;
     uint32_t deferredSpawns = 0;
     size_t nextRecordedPlan = 0;
     outputs.reserve(static_cast<size_t>(maxSteps + 1));
 
     for (int step = 0; step <= maxSteps; ++step) {
-        float tSec = step * simDtSec;
-        uint32_t elapsedMs = static_cast<uint32_t>(std::round(tSec * 1000.f));
+        const uint32_t elapsedMs = clockMs.empty() ? static_cast<uint32_t>(std::round(step * fixedDt * 1000.f))
+                                                   : clockMs[step];
+        const float tSec = clockMs.empty() ? step * fixedDt : elapsedMs * .001f;
+        const float simDtSec = !clockMs.empty() && step < maxSteps
+            ? (clockMs[step + 1] - elapsedMs) * .001f : fixedDt;
         uint32_t gameMs = baseGameMs + elapsedMs;
 
-        // Project onto full GPS route
-        auto rp = ProjectFullRoute(fullRoute, target, reach, routeCursor,
-                                   {static_cast<float>(st.x), static_cast<float>(st.y), curZ}, incident ? 95 : 20);
-        if (rp.matched) {
-            routeCursor = rp.segIndex;
-            // GPS nodes describe the deck; the V2 state is at the model origin.
-            curZ = rp.groundZ - egoTemplate.profile.bounds.value_or(DefaultEgoBounds()).min.z;
+        // A fixed-step override maps observations to the nearest tick. On the recorded
+        // clock each observation already has an exact slot, even across a hitch.
+        const float through = tSec + (clockMs.empty() ? .5f * fixedDt : 0.f);
+        bool due = false;
+        while (nextRecordedPlan < recTimes.size() && recTimes[nextRecordedPlan] <= through) {
+            if (settings + 1 != schedule.end() && (settings + 1)->index == nextRecordedPlan) ++settings;
+            if (routeIndex + 1 < routes.size() && routes[routeIndex + 1].index == nextRecordedPlan) {
+                ++routeIndex;
+                if (routes[routeIndex].revision != routes[routeIndex - 1].revision) {
+                    arrived = false;
+                    arrivalSec = -1.f;
+                }
+            }
+            ++nextRecordedPlan;
+            due = true;
+        }
+        const auto& route = routes[routeIndex];
+        const Vec2 goalPt = route.target;
+        auto rp = ProjectFullRoute(route, {static_cast<float>(st.x), static_cast<float>(st.y), curZ},
+                                   incident ? 95 : 20);
+        if (rp.road.match) {
             Vec2 egoFwd = HeadingDir(static_cast<float>(st.headingRad));
             float rawGrade = std::clamp(Dot(egoFwd, rp.segDir) * rp.segSlope, -0.30f, 0.30f);
-            smoothGrade = smoothGrade + 0.25f * (rawGrade - smoothGrade);
+            smoothGrade += (1.f - std::pow(.75f, simDtSec / .04f)) * (rawGrade - smoothGrade);
+        } else {
+            smoothGrade = 0.f;
         }
 
         // Gather traffic & pedestrians at simulation time tSec
@@ -790,7 +515,9 @@ void RunSimulation(Reader in) {
         w.frame = static_cast<uint32_t>(step);
         w.gameMs = gameMs;
         w.elapsedMs = elapsedMs;
-        w.deltaMs = static_cast<uint32_t>(std::round(simDtSec * 1000.f));
+        if (step) w.deltaMs = elapsedMs - static_cast<uint32_t>(std::round(outputs.back().tSec * 1000.f));
+        // A saturated object scan disables UNSTICK in the live supervisor.
+        w.coverage = timeline[recF < .5f ? rLo : rHi].coverage;
         w.ego = egoTemplate;
         w.ego.gear = st.gear;
         w.ego.gas = lastGas;
@@ -836,7 +563,7 @@ void RunSimulation(Reader in) {
             float r = 12.f + ps.boundR;
             if (dx * dx + dy * dy > r * r) continue;
             for (const auto& sb : ps.worldBoxes) {
-                if (sb.bottom > egoBox.top || sb.top < egoBox.bottom + 0.30f) continue;
+                if (sb.bottom > egoBox.top || sb.top < egoBox.bottom + kStepHeightM) continue;
                 minStaticGap = std::min(minStaticGap, egoBox.Gap(sb));
             }
         }
@@ -879,16 +606,9 @@ void RunSimulation(Reader in) {
         }
 
         // Plan & Follow
-        // Replay captured decisions at the nearest plant step, including early replans.
-        // Everything else uses the driver's own interval.
-        config.replanIntervalMs = liveInterval;
-        if (incident && tSec <= recTimes.back() + .5f * simDtSec) {
-            bool due = false;
-            while (nextRecordedPlan < recTimes.size() && recTimes[nextRecordedPlan] <= tSec + .5f * simDtSec) {
-                ++nextRecordedPlan;
-                due = true;
-            }
-            config.replanIntervalMs = due ? 0 : UINT32_MAX;
+        auto interval = liveInterval;
+        if (incident && (due || tSec <= recTimes.back())) {
+            interval = due ? 0 : UINT32_MAX;
         }
         float planUs = 0.f, followUs = 0.f;
         selfdrive::PlannerRuntimeOutput fol{};
@@ -896,8 +616,11 @@ void RunSimulation(Reader in) {
             selfdrive::ResetLivePlanner(planner);
             fol.control = {0.f, 0.f, 1.f, std::abs(st.speedMps) < .25, smoothGrade};
         } else {
+            auto config = settings->config;
+            config.replanIntervalMs = interval;
             auto t0 = std::chrono::steady_clock::now();
-            fol = selfdrive::StepPlanner(w.ego, [&] { return w; }, 1, hurry, config, planner, gameMs, false, false);
+            fol = selfdrive::StepPlanner(w.ego, [&] { return w; }, route.revision, settings->hurry,
+                                         config, planner, gameMs, false, false);
             float us = std::chrono::duration<float, std::micro>(std::chrono::steady_clock::now() - t0).count();
             (fol.replanned ? planUs : followUs) = us;
         }
@@ -917,7 +640,9 @@ void RunSimulation(Reader in) {
         so.gas = fol.control.gas;
         so.brake = fol.control.brake;
         so.handbrake = fol.control.handbrake ? 1 : 0;
-        so.segment = static_cast<uint32_t>(routeCursor);
+        so.routeIndex = static_cast<uint32_t>(routeIndex);
+        so.roadMatched = w.road.match.has_value();
+        if (so.roadMatched) so.segment = w.road.match->segmentIndex;
         if (const auto lanes = geometry::Corridor(w.road, w.ego.motion.pose.position, 10.f); !lanes.empty()) {
             const Vec2 centre = geometry::Guide{lanes, geometry::HomeLane(lanes), 0.f}.At(0.f);
             so.laneOffsetM = -Dot(centre, RightOf(lanes.front().axis));
@@ -946,10 +671,15 @@ void RunSimulation(Reader in) {
         outputs.push_back(std::move(so));
 
         // The last reported pose and distance must be for the same tick.
-        if (step == maxSteps || (arrived && std::abs(st.speedMps) < 0.2)) break;
-        st = SimulateAxles(st, fol.control, plantPhys, simDtSec);
+        if (step == maxSteps || (arrived && std::abs(st.speedMps) < 0.2 && routeIndex + 1 == routes.size())) break;
+        const auto next = SimulateAxles(st, fol.control, plantPhys, simDtSec);
+        // Integrate travel along the slope from the actual starting height. A
+        // replacement route on another deck must never teleport the vehicle.
+        curZ += static_cast<float>((next.x-st.x)*rp.segDir.x + (next.y-st.y)*rp.segDir.y) * rp.segSlope;
+        st = next;
     }
 
+    const auto goalPt = routes[routeIndex].target;
     float finalDistGoal = std::hypot(static_cast<float>(st.x) - goalPt.x, static_cast<float>(st.y) - goalPt.y);
 
     // Emit binary output
@@ -989,6 +719,8 @@ void RunSimulation(Reader in) {
         Write(so.segment);
         Write(so.violations);
         Write(so.laneOffsetM);
+        Write(so.routeIndex);
+        Write(so.roadMatched);
         static_assert(sizeof(DisplayActor) == 32);
         for (const auto* actors : {&so.vehicles, &so.pedestrians}) {
             Write(static_cast<uint32_t>(actors->size()));

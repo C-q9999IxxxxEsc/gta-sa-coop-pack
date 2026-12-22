@@ -1,10 +1,10 @@
 // Offline pipe harness for native 32-bit WorldPrediction evaluation and viewer export.
 // Keeps the caller-side sliding history window strictly outside PredictWorld.
 #include "planner_runtime.h"
+#include "ride_packet.h"
 
 #include <chrono>
 #include <cstdio>
-#include <cstring>
 #include <deque>
 #include <fcntl.h>
 #include <io.h>
@@ -15,91 +15,13 @@
 namespace {
 using namespace selfdrive::planning;
 
-struct Reader {
-    const char* data;
-    size_t left;
-
-    template<class T> T Get() {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (left < sizeof(T)) throw std::runtime_error("short prediction packet");
-        T value;
-        std::memcpy(&value, data, sizeof(T));
-        data += sizeof(T);
-        left -= sizeof(T);
-        return value;
-    }
-
-    template<class T> std::optional<T> Optional() {
-        if (Get<uint8_t>()) return Get<T>();
-        return {};
-    }
-
-    Vehicle ReadVehicle() {
-        Vehicle v;
-        v.handle = Get<int32_t>();
-        v.profile.modelId = Get<int32_t>();
-        v.profile.bounds = Optional<Bounds>();
-        v.profile.wheelbaseM = Optional<float>();
-        v.motion = Get<Motion>();
-        v.steerRad = Get<float>();
-        v.gas = Get<float>();
-        v.brake = Get<float>();
-        v.health = Get<float>();
-        v.hasDriver = Get<uint8_t>() != 0;
-        v.siren = Get<uint8_t>() != 0;
-        v.status = Get<int32_t>();
-        auto nh = Get<uint32_t>();
-        if (nh > 16) throw std::runtime_error("too many hints");
-        v.autopilotHints.reserve(nh);
-        for (uint32_t i = 0; i < nh; ++i) {
-            NavigationHint h;
-            h.link = Get<int32_t>();
-            h.lane = Get<int32_t>();
-            h.anchor = Optional<Vec2>();
-            h.direction = Optional<Vec2>();
-            h.forwardLanes = Get<int32_t>();
-            h.oppositeLanes = Get<int32_t>();
-            h.medianHalfWidthM = Get<float>();
-            v.autopilotHints.push_back(h);
-        }
-        return v;
-    }
-
-    WorldSnapshot ReadSnapshot() {
-        static_assert(sizeof(Motion) == 19 * 4 && sizeof(Bounds) == 6 * 4);
-        WorldSnapshot w;
-        w.frame = Get<uint32_t>();
-        w.gameMs = Get<uint32_t>();
-        w.elapsedMs = Get<uint32_t>();
-        w.deltaMs = Optional<uint32_t>();
-        w.ego = ReadVehicle();
-        auto nv = Get<uint32_t>();
-        if (nv > 4096) throw std::runtime_error("too many vehicles");
-        w.vehicles.reserve(nv);
-        for (uint32_t i = 0; i < nv; ++i) w.vehicles.push_back(ReadVehicle());
-        auto np = Get<uint32_t>();
-        if (np > 4096) throw std::runtime_error("too many pedestrians");
-        w.pedestrians.reserve(np);
-        for (uint32_t i = 0; i < np; ++i) {
-            Pedestrian p;
-            p.handle = Get<int32_t>();
-            p.model.modelId = Get<int32_t>();
-            p.model.bounds = Optional<Bounds>();
-            p.motion = Get<Motion>();
-            p.player = Get<uint8_t>() != 0;
-            w.pedestrians.push_back(std::move(p));
-        }
-        return w;
-    }
-};
-
 template<class T> void Write(const T& v) {
     static_assert(std::is_trivially_copyable_v<T>);
     std::fwrite(&v, sizeof(T), 1, stdout);
 }
 
-void RunBatch(Reader in) {
-    if (in.Get<uint32_t>() != 1) throw std::runtime_error("unsupported prediction packet version");
+void RunBatch(RideReader in) {
+    if (in.Get<uint32_t>() != 2) throw std::runtime_error("unsupported prediction packet version");
     uint8_t modelCount = in.Get<uint8_t>();
     if (!modelCount || modelCount > 16) throw std::runtime_error("invalid model count");
     std::vector<PredictionModel> models(modelCount);
@@ -124,7 +46,7 @@ void RunBatch(Reader in) {
     historyPtrs.reserve(selfdrive::kPlannerHistory);
 
     for (uint32_t fi = 0; fi < frameCount; ++fi) {
-        WorldSnapshot cur = in.ReadSnapshot();
+        WorldSnapshot cur = in.World(/*trafficOnly=*/true);
         if (fi % stride == 0) {
             historyPtrs.clear();
             for (const auto& h : historyStorage) historyPtrs.push_back(&h);

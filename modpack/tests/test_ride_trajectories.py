@@ -1,13 +1,16 @@
 import json
 from dataclasses import replace
 import math
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from tools.gameplay_tests import ride_trajectories as rt
 from tools.gameplay_tests import ride_sim
+from tools.gameplay_tests.ride_model import Model, Vec3, WorldObject
 from tools.gameplay_tests.ride_paths import generator
+from tools.gameplay_tests.ride_planner import CONFIG_FIELDS
 from tools.gameplay_tests.ride_snapshot import Recording
 from tools.gameplay_tests.ride_world import viewer
 
@@ -82,6 +85,95 @@ class TrajectoryPlanningTests(unittest.TestCase):
             ride_sim.merge_config_overrides({}, {"trajectory": {"notASetting": 1.0}})
         with self.assertRaises(ValueError):
             ride_sim.merge_config_overrides({}, {"prediction": {"includePedestrians": 0}})
+        with self.assertRaises(ValueError):
+            ride_sim.merge_config_overrides({}, {"trajectory": {"hardPeople": 1}})
+        with self.assertRaises(ValueError):
+            ride_sim.merge_config_overrides({}, {"path": {"avoidDegrees": True}})
+        with self.assertRaises(ValueError):
+            ride_sim.merge_config_overrides({}, {"trajectory": {"dynamicContactPenalty": math.inf}})
+
+    def test_all_planner_scalars_have_typed_overrides(self):
+        mod = Path(__file__).resolve().parents[1] / "mods/self-driving"
+        expected = {}
+        for section, header, struct in (
+            ("path", "path_generation.h", "GenerationConfig"),
+            ("prediction", "world_prediction.h", "PredictionConfig"),
+            ("prediction.uncertainty", "world_prediction.h", "UncertaintyParams"),
+            ("trajectory", "trajectory_planning.h", "TrajectoryConfig"),
+            ("follow", "plan_follower.h", "FollowConfig"),
+        ):
+            text = (mod / header).read_text(encoding="utf-8")
+            body = text.split(f"struct {struct} {{", 1)[1].split("\n};", 1)[0]
+            # Some declarations initialize several uncertainty coefficients on one line.
+            for kind, members in re.findall(r"^\s*(float|bool)\s+([^;()]+);", body, re.M):
+                for member in members.split(","):
+                    name = re.match(r"\s*(\w+)", member)[1]
+                    expected[f"{section}.{name}"] = bool if kind == "bool" else float
+        actual = {f"{section}.{key}": kind for section, fields in CONFIG_FIELDS.items()
+                  for key, kind in fields.items()}
+        self.assertEqual(expected, actual)
+
+    def test_replay_supervisor_and_coverage_match_sim(self):
+        from tools import build
+        if not build.CXX.exists():
+            self.skipTest("requires repository llvm-mingw")
+        rec = Recording(self.folder)
+        snap = next(rec.snapshots())
+        ego = replace(snap.ego, gas=0., motion=replace(snap.ego.motion, velocity_mps=Vec3(0, 0, 0)))
+        # A wall two centimetres beyond the front bumper, with room to reverse.
+        wall = WorldObject(Model(1, "wall", None), ego.motion.pose, 1, True, None,
+                           ((0., 2.73, 0., 5., .1, 2., 0.),))
+        blocked = replace(snap, vehicles=(), ego=ego, objects=(wall,))
+        incomplete = replace(blocked, coverage=replace(blocked.coverage, objects_at_capacity=True))
+        overrides = {"path": {"steerRateRadS": 3.2, "avoidDegrees": 25.},
+                     "trajectory": {"hardParkedVehicles": True, "hardPeople": True, "dynamicContactPenalty": 9.}}
+        for first, mode in ((blocked, "UNSTICK"), (incomplete, "THREAD")):
+            with self.subTest(mode=mode):
+                snaps = [first, replace(first, frame=1, elapsed_ms=80, game_ms=1080)]
+                plan = rt.run_batch(snaps, config_overrides=overrides)[0]
+                step = ride_sim.run_simulation(rec, snaps, max_sim_sec=.08, config_overrides=overrides).steps[0]
+                self.assertEqual(plan.mode, mode)
+                self.assertEqual(plan.status, step.plan_status)
+                self.assertGreaterEqual(plan.selected, 0)
+                selected = plan.candidates[plan.selected]
+                self.assertEqual(selected.profile, step.selected_profile)
+                self.assertEqual("reverse_escape" in selected.label, mode == "UNSTICK")
+
+        # The intervening wall triggers UNSTICK. On seeing clear road again the
+        # driver passes through THREAD before returning to FLOW.
+        # A rolling start gives FLOW a viable path longer than its 12 m threshold.
+        moving = replace(ego, motion=replace(ego.motion, velocity_mps=Vec3(0, 1, 0)))
+        clear = replace(blocked, ego=moving, objects=())
+        snaps = [replace(s, frame=i, game_ms=1000 + 80*i, elapsed_ms=80*i)
+                 for i, s in enumerate((clear, blocked, clear, clear))]
+        self.assertEqual([p.mode for p in rt.run_batch(snaps)], ["FLOW", "UNSTICK", "THREAD", "FLOW"])
+        self.assertEqual([p.mode for p in rt.run_batch(snaps, stride=2)], ["FLOW", "THREAD"])
+        # A committed route clears the jam and recovery state; a trim does not.
+        snaps[2] = replace(snaps[2], road=replace(clear.road, revision=2))
+        self.assertEqual(rt.run_batch(snaps)[2].mode, "FLOW")
+
+    def test_pace_change_and_speed_override(self):
+        from tools import build
+        if not build.CXX.exists():
+            self.skipTest("requires repository llvm-mingw")
+        rec = Recording(self.folder)
+        snaps = [replace(s, vehicles=()) for s in rec.snapshots()]
+        slow = {"trajectory": {"desiredSpeedMps": 4.}}
+        fast = {"trajectory": {"desiredSpeedMps": 24.}}
+        rec.incident = dict(config=slow, trigger_frame=0, arrival_m=18, replan_ms=75)
+        self.write("decisions.jsonl", [dict(run_id=rec.run_id, frame=s.frame, hurry=s.frame >= 3,
+                                            config=slow if s.frame < 3 else fast) for s in snaps])
+        plans = rt.run_batch(snaps, recording=rec)
+        self.assertLess(max(c.target_speed for c in plans[2].candidates),
+                        max(c.target_speed for c in plans[3].candidates))
+        forced = rt.run_batch(snaps, recording=rec, config_overrides=slow)
+        self.assertLess(max(c.target_speed for c in forced[3].candidates),
+                        max(c.target_speed for c in plans[3].candidates))
+        replay = ride_sim.run_simulation(rec, snaps)
+        self.assertEqual(replay.kpis["config_changes"], [dict(frame=3, hurry=True, config=fast)])
+        self.assertEqual(ride_sim.run_simulation(rec, snaps[4:]).kpis["config_overrides"], fast)
+        fixed = ride_sim.run_simulation(rec, snaps, config_overrides=slow)
+        self.assertGreater(replay.steps[-1].speed_mps, fixed.steps[-1].speed_mps)
 
     def test_sim_clock_traffic_and_ground(self):
         from tools import build
@@ -96,7 +188,7 @@ class TrajectoryPlanningTests(unittest.TestCase):
         snaps[1] = replace(snaps[1], vehicles=(actor,))
         raw = ride_sim.run_simulation(rec, snaps, mode_name="raw", max_sim_sec=1.)
         self.assertEqual(len(raw.steps), 26)
-        self.assertAlmostEqual(raw.steps[0].z, .99, places=4)
+        self.assertAlmostEqual(raw.steps[0].z, snaps[0].ego.motion.pose.position.z, places=4)
         self.assertEqual(raw.steps[1].vehicles[0][1], 22)
         self.assertTrue(raw.steps[1].collision_flags & 2)
         self.assertEqual(raw.kpis["collision_events"], 1)
@@ -111,6 +203,53 @@ class TrajectoryPlanningTests(unittest.TestCase):
         # An override must change the driving, not just the report.
         slow = ride_sim.run_simulation(rec, snaps, max_sim_sec=1., config_overrides={"trajectory": {"desiredSpeedMps": 4.0}})
         self.assertLess(slow.steps[-1].speed_mps, reactive.steps[-1].speed_mps - 1)
+
+    def test_recorded_ticks_route_loss_and_new_target(self):
+        from tools import build
+        if not build.CXX.exists():
+            self.skipTest("requires repository llvm-mingw")
+        rec = Recording(self.folder)
+        rec.incident = dict(config={}, trigger_frame=0, arrival_m=18, replan_ms=75)
+        snaps = [replace(s, vehicles=()) for s in list(rec.snapshots())[:3]]
+        self.write("decisions.jsonl", [
+            dict(run_id=rec.run_id, frame=i, config={}, hurry=False, ticks=[dict(game_ms=1000+t) for t in times])
+            for i, times in enumerate(((0, 17, 33), (50, 66, 83), (100,)))])
+        first = rec.routes[1]
+        high = tuple(replace(n, position=Vec3(n.position.x, n.position.y, 8)) for n in first.nodes)
+        rec.routes[2] = replace(first, version=2, revision=2, nodes=high, target_xy=(100, 120))
+        for i in (1, 2):
+            snaps[i] = replace(snaps[i], road=replace(snaps[i].road, route_version=2, revision=2, waypoints=high))
+        result = ride_sim.run_simulation(rec, snaps)
+        self.assertEqual([round(s.t_sec*1000) for s in result.steps], [0, 17, 33, 50, 66, 83, 100])
+        self.assertEqual([s.route_index for s in result.steps], [0]*3 + [1]*4)
+        self.assertEqual(result.kpis["route_changes"], [1])
+        self.assertEqual(result.kpis["route_unmatched_sec"], .05)
+        self.assertEqual(result.steps[-1].z, 0)
+        self.assertGreater(result.final_dist_goal_m, 150)
+        self.assertEqual([round(s.t_sec*1000) for s in ride_sim.run_simulation(rec, snaps[1:]).steps],
+                         [0, 16, 33, 50])
+        fixed = ride_sim.run_simulation(rec, snaps, sim_dt_sec=.04)
+        self.assertEqual([round(s.t_sec*1000) for s in fixed.steps], [0, 40, 80])
+
+        # Missing GPS removes guidance without inventing a new route lock.
+        snaps[1] = replace(snaps[1], road=replace(snaps[0].road, match=None, waypoints=()))
+        snaps[2] = replace(snaps[2], road=snaps[0].road)
+        gap = ride_sim.run_simulation(rec, snaps)
+        self.assertEqual(gap.kpis["route_changes"], [])
+        self.assertEqual([s.road_matched for s in gap.steps], [True]*3 + [False]*3 + [True])
+
+    def test_static_step_height(self):
+        from tools import build
+        if not build.CXX.exists():
+            self.skipTest("requires repository llvm-mingw")
+        rec = Recording(self.folder)
+        snaps = list(rec.snapshots())[:2]
+        for height in (.4, .5):
+            wall = WorldObject(Model(1, "wall", None), snaps[0].ego.motion.pose, 1, True, None,
+                               ((0, 0, -.99 + height/2, 55, .1, height/2, 0),))
+            snaps[0] = replace(snaps[0], objects=(wall,))
+            result = ride_sim.run_simulation(rec, snaps, max_sim_sec=.05)
+            self.assertEqual(bool(result.steps[0].collision_flags & 1), height > .45)
 
     def test_native_trajectory_planning_and_viewer_overlay(self):
         from tools import build
@@ -128,6 +267,17 @@ class TrajectoryPlanningTests(unittest.TestCase):
         conflicting = [c for c in fp0.candidates if c.conflict_handle == 99]
         self.assertTrue(conflicting)
         self.assertGreater(fp0.candidates[fp0.selected].min_dynamic_gap, 0)
+
+        # With hardPeople, the same conflicting trajectories must be rejected
+        # when the crossing vehicle is driven by another player.
+        first = snaps[0]
+        player = replace(first, vehicles=(replace(first.vehicles[0], player_driven=True),))
+        def dynamic_rejections(snapshot):
+            plan = rt.run_batch([snapshot], pred_model="cv_raw", desired_speed_mps=12.5,
+                                config_overrides={"trajectory": {"hardPeople": True}})[0]
+            return [c for c in plan.candidates if c.violations & 4]
+        self.assertFalse(dynamic_rejections(first))
+        self.assertTrue(dynamic_rejections(player))
 
         # Verify unified HTML viewer embeds trajectories cleanly
         with generator() as gen:

@@ -76,6 +76,7 @@ def planner_exe():
             native.HERE / "ride_trajectories.cpp",
             mod / "planner_config.cpp",
             mod / "trajectory_planning.cpp",
+            mod / "trajectory_rollout.cpp",
             mod / "world_prediction.cpp",
             mod / "local_paths.cpp",
             mod / "path_generation.cpp",

@@ -160,6 +160,7 @@ def sim_exe():
             mod / "planner_runtime.cpp",
             mod / "plan_follower.cpp",
             mod / "trajectory_planning.cpp",
+            mod / "trajectory_rollout.cpp",
             mod / "actor_tracker.cpp",
             mod / "arbiter_sensors.cpp",
             mod / "driving_arbiter.cpp",

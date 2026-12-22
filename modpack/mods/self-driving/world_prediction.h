@@ -107,7 +107,7 @@ struct PredictedActor {
     int modelId{};
     int status{};
     bool hasDriver{};
-    bool player{};          // a co-op player on foot, never an acceptable hit
+    bool player{};          // a co-op player, on foot or driving, never an acceptable hit
     Bounds bounds;          // local collision box (fallback cylinder/box for peds)
     float initialSpeedMps{};
     std::vector<PredictedMode> modes;

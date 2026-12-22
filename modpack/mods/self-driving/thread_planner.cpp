@@ -1,4 +1,5 @@
 #include "thread_planner.h"
+#include "arbiter_sensors.h"
 #include "trajectory_geometry.h"
 
 namespace selfdrive::planning {
@@ -20,7 +21,7 @@ CandidatePaths SteeringFan(const WorldSnapshot& world, const GenerationConfig& c
 
 DrivingPlan PlanThread(const WorldSnapshot& world, const WorldPrediction& prediction,
                        GenerationConfig pCfg, TrajectoryConfig trajConfig,
-                       const AxlePhysics& physics) {
+                       const AxlePhysics& physics, const NearField* field) {
     pCfg.allowOccupiedBypass = true;
     pCfg.clearanceM = .12f;
     pCfg.localPreviewM = 14.f;
@@ -78,7 +79,13 @@ DrivingPlan PlanThread(const WorldSnapshot& world, const WorldPrediction& predic
         // Holding still would score about the same and never end.
         float best = 1e6f;
         for (size_t i = 1; i < result.candidates.size(); ++i) {
-            const auto& c = result.candidates[i];
+            auto& c = result.candidates[i];
+            // These moves are too short to differ in progress. Turn the nose towards open road.
+            if (field) {
+                const auto& end = c.trajectory.samples.back();
+                c.score.progressCost -= .65f * field->OpenRoad(end.position, end.headingRad);
+                c.score.totalCost -= .65f * field->OpenRoad(end.position, end.headingRad);
+            }
             if (!c.feasibility.Feasible() || c.feasibility.blockedByActor || c.feasibility.pedestrianHits ||
                 c.trajectory.samples.back().distanceM < .2f || c.score.totalCost >= best) continue;
             best = c.score.totalCost;

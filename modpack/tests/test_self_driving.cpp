@@ -105,6 +105,20 @@ void TestPlayerDriveHandoff() {
     assert(!result.usingDirectPhysics && !result.usingPlanner);
 }
 
+// The raised barrier at the San Fierro crossing (-1988, -587), model 1374, 78 degrees up.
+void TestRaisedBarrier() {
+    struct Fixture : sa::CEntity { unsigned char fields[0x100]; } barrier{};
+    sa::CMatrix matrix{};
+    matrix.right = {1.f, 0.f, 0.f};
+    matrix.forward = {0.f, .2f, .98f};
+    matrix.up = {0.f, -.98f, .2f};
+    barrier.Matrix() = &matrix;
+    const planning::SolidPart arm{{0.f, 2.65f, .15f}, {.12f, 3.89f, .23f}, 0.f};
+    const auto box = planning::geometry::Upright(ReadObjectPose(&barrier), arm, {});
+    assert(box.half.y < 1.1f);                            // not 3.9 m across the road
+    assert(box.top > 6.f && box.center.y - box.half.y > -1.f);
+}
+
 PlannerVehiclePose MakeNorthPose(float x, float y, float speedMps) {
     PlannerVehiclePose p{};
     p.x = x;
@@ -1082,6 +1096,43 @@ void TestFanAtSpeed() {
     assert(turn.Selected()->trajectory.samples.back().headingRad < 1.f);
 }
 
+// Boxed in between two cars: wait, then push one aside. Never a player's car, and never a queue.
+void TestPushOutOfJam() {
+    namespace p = selfdrive::planning;
+    auto pushesAfter = [](float gapM, bool behind, bool player) -> std::optional<uint32_t> {
+        const auto physics = p::AdmiralAxlePhysics();
+        p::DrivingSupervisor driver;
+        for (uint32_t t = 0; t <= 6000; t += 100) {
+            p::WorldSnapshot w;
+            w.gameMs = 1000 + t;
+            w.ego.profile.bounds = p::Bounds{{-1,-2,-1},{1,2,1}};
+            w.ego.profile.wheelbaseM = 3.f;
+            w.ego.profile.steeringLockRad = .52f;
+            w.road = StraightRoad();
+            for (float side : {1.f,-1.f}) {
+                if (side < 0.f && !behind) continue;
+                auto& car = w.vehicles.emplace_back();
+                car.handle = side > 0.f ? 5 : 6;
+                car.profile.bounds = w.ego.profile.bounds;
+                car.motion.pose.position.y = side * (4.f + gapM);
+                car.hasDriver = true;
+                car.playerDriven = player;
+            }
+            driver.Observe(w);
+            const auto plan = driver.Plan(w, p::PredictWorld(w, {}, {}), {}, {}, physics, nullptr);
+            if (driver.Pushing()) {
+                assert(plan.Output().valid && plan.Output().minThrottle > .3f);
+                return t;
+            }
+        }
+        return {};
+    };
+    const auto boxed = pushesAfter(.15f, true, false);
+    assert(boxed && *boxed >= 3000 && *boxed < 4000);
+    assert(!pushesAfter(.15f, true, true));
+    assert(!pushesAfter(2.f, false, false));
+}
+
 // Crawling must lead back to the route, not off into the distance.
 void TestCrawlReturnsToLane() {
     namespace p = selfdrive::planning;
@@ -1301,6 +1352,27 @@ void TestCliffCollision() {
                            [&](auto part){ parts.push_back(part); });
     assert(!blocked({-1748.35f,-714.51f,29.47f},-2.55f));
     assert(blocked({-1751.078125f,-730.3203125f,29.1328125f}));
+}
+
+// Both are from Flint County, where the car braked hard for solids it was driving past.
+void TestSolidsHugTheFace() {
+    namespace p = selfdrive::planning;
+    auto topAt = [](const std::array<p::Vec3,3>& face, float x, float y) {
+        float top = -1e6f;
+        p::geometry::WallParts(face, [&](const p::SolidPart& part) {
+            const float dx = x-part.center.x, dy = y-part.center.y, c = std::cos(part.yaw), s = std::sin(part.yaw);
+            if (std::abs(dx*c+dy*s) <= part.half.x+.05f && std::abs(dy*c-dx*s) <= part.half.y+.05f)
+                top = std::max(top, part.center.z+part.half.z);
+        });
+        return top;
+    };
+    // cuntwroad29: a .32 m curb falling .21 m over 21 m is lower at its low end.
+    const std::array<p::Vec3,3> curb{{{-972.38f,-396.86f,35.59f},{-967.74f,-376.37f,35.06f},{-967.61f,-376.41f,35.38f}}};
+    assert(topAt(curb,-967.8f,-376.9f) > 35.3f && topAt(curb,-967.8f,-376.9f) < 35.5f);
+    // cuntwland07b: at the height of the road, the hillside is still five metres away from it.
+    const std::array<p::Vec3,3> hill{{{-1410.84f,-835.05f,102.87f},{-1441.07f,-829.55f,75.86f},{-1410.59f,-827.79f,80.44f}}};
+    assert(topAt(hill,-1424.f,-825.6f) < 0.f);
+    assert(topAt(hill,-1424.f,-829.3f) > 79.f);
 }
 
 void TestUphillLampPass() {
@@ -2782,6 +2854,7 @@ int main() {
     TestLatticeClearance();
     TestSharedDefaults();
     TestPlayerDriveHandoff();
+    TestRaisedBarrier();
     TestLatticeNonfiniteInputs();
     TestStaticClearanceGracefulDegradation();
     TestTrafficOnGrades();
@@ -2789,9 +2862,11 @@ int main() {
     TestArbiterSensorsAndTransitions();
     TestStoppedCars();
     TestFanAtSpeed();
+    TestPushOutOfJam();
     TestCrawlReturnsToLane();
     TestStaticReverseRecovery();
     TestCliffCollision();
+    TestSolidsHugTheFace();
     TestUphillLampPass();
     TestLiveOvertake();
     TestSteeringFan();

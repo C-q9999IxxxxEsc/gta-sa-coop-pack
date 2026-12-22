@@ -88,10 +88,39 @@ void DrivingSupervisor::Sense(const Vehicle& ego, uint32_t now, const Trajectory
         thread_ = field_.ProbeForward(ego, physics, cfg.hardStaticMarginM);
 }
 
+void DrivingSupervisor::WatchJam(uint32_t now) {
+    constexpr uint32_t kJamMs = 3000, kLegMs = 4000;
+    constexpr int kLegs = 4;
+    constexpr float kLegM = 1.5f, kTouchingM = .3f;
+    const bool touching = sensors_.vehicleGapM < kTouchingM;
+    if (!jamPos_ || Length(sensors_.egoPos-*jamPos_) > 3.f) {
+        jamPos_ = sensors_.egoPos;
+        jamMs_ = now;
+        retreats_ = 0;
+        push_.reset();
+    } else if (push_) {
+        const bool moved = Length(sensors_.egoPos-push_->startPos) > kLegM;
+        if (!moved && now - push_->startMs < kLegMs) return;
+        if ((moved && !touching) || push_->legs + 1 >= kLegs) {
+            push_.reset();
+            jamMs_ = now;
+            return;
+        }
+        push_ = PushState{now, sensors_.egoPos, push_->legs + 1, !push_->forward, push_->side, {}};
+    } else if (sensors_.allowUnstick && now - jamMs_ >= kJamMs && (touching || retreats_ >= 2)) {
+        // A queue keeps its distance and does not make the car back up, so it is waited for.
+        push_ = PushState{now, sensors_.egoPos};
+    }
+}
+
 bool DrivingSupervisor::NeedsReplan(const Vehicle& ego, uint32_t now, const TrajectoryConfig& cfg,
                                     const AxlePhysics& physics) {
     if (!lastTickMs_ || now < *lastTickMs_) return true;
     Sense(ego,now,cfg,physics);
+    if (push_) {
+        lastTickMs_ = now;
+        return false;
+    }
     // Preview a transition without charging this interval twice when the
     // fresh world arrives. Never promote THREAD on an old FLOW diagnostic.
     auto next = arbiter_;
@@ -107,6 +136,26 @@ DrivingPlan DrivingSupervisor::Plan(const WorldSnapshot& world, const WorldPredi
                                     const AxlePhysics& physics, const DrivingPlan* previous) {
     Sense(world.ego,world.gameMs,cfg,physics);
     lastTickMs_ = world.gameMs;
+    WatchJam(world.gameMs);
+    if (push_ && push_->legs && push_->startMs == world.gameMs) {
+        // Room made so far may be enough to drive off.
+        const auto free = PlanThread(world,prediction,paths,cfg,physics,&field_);
+        const auto* out = free.Output().valid ? free.Selected() : nullptr;
+        if (out && !out->feasibility.blockedByActor && out->trajectory.samples.back().distanceM > 2.5f) {
+            push_.reset();
+            jamMs_ = world.gameMs;
+        }
+    }
+    for (int tries = 0; push_ && tries < 2; ++tries) {
+        auto plan = PlanPush(world,prediction,cfg,physics,field_,*push_);
+        if (plan.Output().valid) return plan;
+        push_->forward = !push_->forward;
+        push_->turn.reset();
+    }
+    if (push_) { // no way to push either
+        push_.reset();
+        jamMs_ = world.gameMs;
+    }
     const auto before = Mode();
     DrivingPlan flowPlan;
     flow_ = {};
@@ -140,7 +189,7 @@ DrivingPlan DrivingSupervisor::Plan(const WorldSnapshot& world, const WorldPredi
     const bool tight = sensors_.clearAheadM < 2.5f || sensors_.obliqueNpcLock;
     if (before != DrivingMode::Unstick && sensors_.allowUnstick && sensors_.egoSpeedMps < .8f &&
         (tight || before == DrivingMode::Thread) && thread_.hasArcOver2_5m) {
-        crawl = PlanThread(world,prediction,paths,cfg,physics);
+        crawl = PlanThread(world,prediction,paths,cfg,physics,&field_);
         bool open = false, waiting = false, fixed = false;
         for (const auto& c : crawl->candidates) {
             const float travel = c.trajectory.samples.empty() ? 0.f : c.trajectory.samples.back().distanceM;
@@ -163,7 +212,7 @@ DrivingPlan DrivingSupervisor::Plan(const WorldSnapshot& world, const WorldPredi
         lastFailedProbe_.reset();
         return flowPlan;
     case DrivingMode::Thread: {
-        auto plan = crawl ? std::move(*crawl) : PlanThread(world,prediction,paths,cfg,physics);
+        auto plan = crawl ? std::move(*crawl) : PlanThread(world,prediction,paths,cfg,physics,&field_);
         // The latch watches the space straight behind. Someone beside the car
         // can veto every arc too, so also re-arm once one of them is safe.
         if (arbiter_.blockedPos_ && !arbiter_.reverseFutile_ && sensors_.allowUnstick && sensors_.egoSpeedMps < .2f &&
@@ -175,6 +224,7 @@ DrivingPlan DrivingSupervisor::Plan(const WorldSnapshot& world, const WorldPredi
         return plan;
     }
     case DrivingMode::Unstick:
+        retreats_ += before != DrivingMode::Unstick;
         return PlanUnstick(world,prediction,cfg,physics,field_,arbiter_.unstick_);
     }
     return {};

@@ -19,6 +19,19 @@ class Archive:
         return self.stream.read(size)
 
 
+def clip(points, axis, limit, sign):
+    """The part of a polygon on one side of an axis-aligned plane."""
+    out = []
+    for p, q in zip(points, points[1:] + points[:1]):
+        dp, dq = sign*(p[axis]-limit), sign*(q[axis]-limit)
+        if dp >= 0:
+            out.append(p)
+        if dp*dq < 0:
+            t = dp/(dp-dq)
+            out.append(tuple(u+(v-u)*t for u, v in zip(p, q)))
+    return out
+
+
 def solid_parts(data):
     """Local center, half extents and yaw of upright collision proxies (SA COL2/3)."""
     ns, nb, nf, _, _, _, spheres, boxes, _, vertices, faces, _ = struct.unpack_from("<HHHBB7I", data, 72)
@@ -53,33 +66,40 @@ def solid_parts(data):
         side = (c[1]-a[1])*dx - (c[0]-a[0])*dy
         if rise < .25 or abs(side) > .6 * rise:
             continue
-        yaw = math.atan2(dy, dx)
-        if hi-lo <= 2 or abs(side) <= .5:
-            parts.add(((a[0]+b[0]-dy*side)/2, (a[1]+b[1]+dx*side)/2, (lo+hi)/2,
-                       length/2, max(.025, abs(side)/2), (hi-lo)/2, yaw))
-            continue
+        # Bound the face in the axes of its contour lines.
+        u, v = [b[k]-a[k] for k in range(3)], [c[k]-a[k] for k in range(3)]
+        nx, ny = u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2]
+        scale = max(1e-6, math.hypot(nx, ny))
+        cx, cy = -ny/scale, nx/scale
+        if cx*dx + cy*dy < 0:
+            cx, cy = -cx, -cy
+        yaw = math.atan2(cy, cx)
+        face = [((p[0]-a[0])*cx+(p[1]-a[1])*cy, (p[1]-a[1])*cx-(p[0]-a[0])*cy, p[2]) for p in (a, b, c)]
 
-        # Clip each edge to the band before taking its XY bounds. Horizontal
-        # edges share both endpoints with the other two edges.
-        local = [(0, 0, a[2]), (length, 0, b[2]), (along*length, side, c[2])]
-        top = hi
-        while top > lo:
-            bottom = max(lo, top - (.5 if hi-top < 2 else 2))
-            points = []
-            for u, v in zip(local, local[1:] + local[:1]):
-                if u[2] > v[2]:
-                    u, v = v, u
-                if u[2] > top or v[2] < bottom or u[2] == v[2]:
-                    continue
-                for z in (max(bottom, u[2]), min(top, v[2])):
-                    t = (z-u[2])/(v[2]-u[2])
-                    points.append((u[0]+t*(v[0]-u[0]), u[1]+t*(v[1]-u[1])))
-            xs, ys = zip(*points)
-            x, y = (min(xs)+max(xs))/2, (min(ys)+max(ys))/2
-            parts.add((a[0]+dx*x-dy*y, a[1]+dy*x+dx*y, (bottom+top)/2,
-                       max(.025, (max(xs)-min(xs))/2), max(.025, (max(ys)-min(ys))/2),
-                       (top-bottom)/2, yaw))
-            top = bottom
+        def box(points):
+            if not points:
+                return
+            low, high = [min(q) for q in zip(*points)], [max(q) for q in zip(*points)]
+            if high[2]-low[2] < 1e-4:
+                return
+            x, y = (low[0]+high[0])/2, (low[1]+high[1])/2
+            parts.add((a[0]+cx*x-cy*y, a[1]+cy*x+cx*y, (low[2]+high[2])/2, max(.025, (high[0]-low[0])/2),
+                       max(.025, (high[1]-low[1])/2), (high[2]-low[2])/2, yaw))
+
+        if hi-lo <= 2:
+            count = min(8, max(1, math.ceil((hi-lo-rise-.01)/.1)))
+            first, last = min(p[0] for p in face), max(p[0] for p in face)
+            for i in range(count):
+                begin, end = first+(last-first)*i/count, first+(last-first)*(i+1)/count
+                box(face if count == 1 else clip(clip(face, 0, begin, 1), 0, end, -1))
+        elif abs(side) <= .5:
+            box(face)
+        else:
+            top = hi
+            while top > lo:
+                bottom = max(lo, top - (.5 if hi-top < 2 else 2))
+                box(clip(clip(face, 2, top, -1), 2, bottom, 1))
+                top = bottom
     return sorted(parts)
 
 

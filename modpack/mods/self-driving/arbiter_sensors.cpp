@@ -7,7 +7,7 @@ namespace {
 // Clip the interval of signed travel along the car's forward axis against
 // all four SAT axes. This measures bumper clearance even for oblique walls.
 bool Corridor(const Box2D& car, const Box2D& box, float& lo, float& hi) {
-    if (box.bottom > car.top || box.top < car.bottom + .30f) return false;
+    if (box.bottom > car.top || box.top < car.bottom + kStepHeightM) return false;
     const auto delta = box.center - car.center;
     for (Vec2 axis : {car.right, car.forward, box.right, box.forward}) {
         const float d = Dot(delta, axis), r = car.Radius(axis) + box.Radius(axis);
@@ -39,6 +39,7 @@ void NearField::Refresh(const WorldSnapshot& world) {
         dst.push_back(MakeFootprint(BoundsToPart(actor.profile.bounds.value_or(DefaultEgoBounds())),
                                     XY(pose.position)-XY(origin_), pose.headingRad, pose.position.z-origin_.z));
     }
+    movingVehicles_ = rearTraffic_.size();
     for (const auto& actor : world.pedestrians) {
         const auto& pose = actor.motion.pose;
         const Bounds fallback{{-.35f,-.35f,-1.f},{.35f,.35f,1.f}};
@@ -76,7 +77,7 @@ ArbiterSensors NearField::Sense(const Vehicle& ego, float dt) const {
     auto car = MakeFootprint(footprint_, s.egoPos-XY(origin_), pose.headingRad, pose.position.z-origin_.z);
     for (size_t i = 0; i < boxes_.size(); ++i) {
         const auto& b = boxes_[i];
-        if (b.bottom > car.top || b.top < car.bottom + .30f) continue;
+        if (b.bottom > car.top || b.top < car.bottom + kStepHeightM) continue;
         s.initialFixedGapM = std::min(s.initialFixedGapM, car.Gap(b));
         // Touching something with the side leaves both directions free. Only an overlap at the
         // nose or tail blocks, and only that way.
@@ -90,6 +91,11 @@ ArbiterSensors NearField::Sense(const Vehicle& ego, float dt) const {
         if (i >= firstVehicle_ && hi >= 0.f && lo < 6.f && Dot(car.forward,b.forward) < .5f)
             s.obliqueNpcLock = true;
     }
+    auto touch = [&](const Box2D& b) {
+        if (b.bottom <= car.top && b.top >= car.bottom + kStepHeightM) s.vehicleGapM = std::min(s.vehicleGapM, car.Gap(b));
+    };
+    for (size_t i = firstVehicle_; i < boxes_.size(); ++i) touch(boxes_[i]);
+    for (size_t i = 0; i < movingVehicles_; ++i) touch(rearTraffic_[i]);
     // A passing actor can block the retreat, then leave. Include that change
     // in the rear latch without making it a forward deadlock.
     for (const auto& b : rearTraffic_) {
@@ -135,7 +141,7 @@ ThreadDiagnostics NearField::ProbeForward(const Vehicle& ego, const AxlePhysics&
             bool blocked = false;
             for (const size_t i : probeBoxes_) {
                 const auto& b = boxes_[i];
-                if (b.bottom > car.top || b.top < car.bottom + .30f) continue;
+                if (b.bottom > car.top || b.top < car.bottom + kStepHeightM) continue;
                 const float allowed = AllowedGap(initial.Gap(b), i < firstVehicle_ ? margin : .12f);
                 if (car.Gap(b) < allowed) {
                     blocked = true;

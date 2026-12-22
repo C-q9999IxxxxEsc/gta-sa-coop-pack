@@ -114,14 +114,13 @@ std::optional<std::vector<p::SolidPart>> ReadSolidParts(sa::CEntity* entity) {
     return parts;
 }
 
-p::Pose ReadPose(sa::CEntity* entity, bool keepBasis = false) {
+// Vehicles and people: level right and forward, keep the pitch in forward.z.
+p::Pose ReadPose(sa::CEntity* entity) {
     p::Pose pose{};
     const auto position = entity->GetPosition();
     auto forward = entity->GetForward();
     auto right = entity->GetRight();
     auto up = entity->GetUp();
-    if (keepBasis)
-        return {ToVec3(position), std::atan2(-forward.x, forward.y), ToVec3(right), ToVec3(forward), ToVec3(up)};
     const float fl = Length2D(forward.x, forward.y);
     const float rl = Length2D(right.x, right.y);
     if (fl > .001f) {
@@ -253,6 +252,7 @@ p::Vehicle SampleVehicle(sa::CVehicle* vehicle, bool ego) {
     out.brake = vehicle->BrakePedal();
     out.health = vehicle->Health();
     out.hasDriver = vehicle->Driver() != nullptr;
+    out.playerDriven = out.hasDriver && vehicle->Driver()->IsPlayer();
     out.siren = vehicle->SirenOn();
     out.status = vehicle->Status();
     if (out.profile.gearCount) {
@@ -491,7 +491,7 @@ p::WorldSnapshot SampleWorld(sa::CVehicle* egoVehicle, const std::vector<drive::
         p::WorldObject object{};
         object.model.modelId = entity->ModelIndex();
         if (hasBounds && !building) object.model.bounds = bounds;
-        object.pose = ReadPose(entity, building);
+        object.pose = ReadObjectPose(entity);
         if (building && hasBounds && !p::geometry::BoundsInRange(object.pose, bounds, origin, kObjectRangeM))
             continue;
         object.entityType = entity->Type();
@@ -510,6 +510,12 @@ p::WorldSnapshot SampleWorld(sa::CVehicle* egoVehicle, const std::vector<drive::
 }
 
 }  // namespace
+
+p::Pose ReadObjectPose(sa::CEntity* entity) {
+    const auto forward = entity->GetForward();
+    return {ToVec3(entity->GetPosition()), std::atan2(-forward.x, forward.y), ToVec3(entity->GetRight()),
+            ToVec3(forward), ToVec3(entity->GetUp())};
+}
 
 PlannerRuntimeOutput StepLivePlanner(sa::CVehicle* vehicle, const std::vector<drive::RoadPoint>& route,
                                      float routeReach, uint32_t routeVersion, float targetX, float targetY,

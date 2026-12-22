@@ -204,6 +204,11 @@ FollowOutput FollowPlan(const Vehicle& ego,
     out.control.gas = pedals.gas;
     out.control.brake = pedals.brake;
     out.control.handbrake = pedals.handbrake;
+    if (plan.minThrottle > 0.f && dir * vCur < 1.f) {
+        out.control.gas = dir * std::max(dir * float(pedals.gas), plan.minThrottle);
+        out.control.brake = 0.0;
+        out.control.handbrake = false;
+    }
     out.nextState = {steerCmd, vCur, pedals.accelMps2, dEst, nowGameMs, true, isReverse, pedals.driveUnsaturated};
     return out;
 }

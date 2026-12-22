@@ -71,7 +71,7 @@ inline bool SweptConflict(const SolidPart& part, const Box2D& obstacle, float ma
     float h = ha + turn * .5f, z = (za + zb) * .5f;
     Box2D box = MakeFootprint(part, mid, h, z);
     float dz = std::abs(za - zb) * .5f;
-    if (obstacle.bottom > box.top + dz || obstacle.top < box.bottom + .30f - dz) return false;
+    if (obstacle.bottom > box.top + dz || obstacle.top < box.bottom + kStepHeightM - dz) return false;
     float rotation = .5f * std::abs(turn) * std::hypot(std::abs(part.center.x) + part.half.x,
                                                        std::abs(part.center.y) + part.half.y);
     box.half.x += .5f * std::abs(Dot(b - a, box.right)) + rotation;

@@ -94,7 +94,7 @@ struct Clearance {
     float fixed = 1e6f, traffic = 1e6f;
     void Check(const Box& car, const std::vector<Box>& boxes) {
         for (const auto& b : boxes) {
-            if (b.bottom > car.top || b.top < car.bottom+.3f) continue;
+            if (b.bottom > car.top || b.top < car.bottom+kStepHeightM) continue;
             Vec2 delta = b.center-car.center;
             float range = b.half.x+b.half.y+car.half.x+car.half.y+4;
             if (std::abs(delta.x)>range || std::abs(delta.y)>range) continue;
@@ -390,7 +390,7 @@ Lattice BuildLatticePass(const WorldSnapshot& w, const GenerationConfig& cfg, fl
         std::vector<std::pair<float,float>> intervals;
         bool obstructed=false;
         for (const auto& b : boxes) {
-            if (b.top<mid.z+ego.center.z-ego.half.z+.3f || b.bottom>mid.z+ego.center.z+ego.half.z) continue;
+            if (b.top<mid.z+ego.center.z-ego.half.z+kStepHeightM || b.bottom>mid.z+ego.center.z+ego.half.z) continue;
             Vec2 delta = b.center-mid.p;
             if (std::abs(Dot(delta,mid.tangent))>step*.62f+b.Radius(mid.tangent)) continue;
             float d=Dot(delta,right), width=b.Radius(right)+ego.half.x+activeMargin;

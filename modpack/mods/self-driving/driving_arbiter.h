@@ -29,10 +29,17 @@ class DrivingSupervisor {
     FlowDiagnostics flow_;
     ArbiterSensors sensors_;
     ThreadDiagnostics thread_;
+    // Time spent within 3 m of one spot, and the push that ends it.
+    std::optional<Vec2> jamPos_;
+    uint32_t jamMs_{};
+    int retreats_{};
+    std::optional<PushState> push_;
+    void WatchJam(uint32_t now);
     void Sense(const Vehicle&, uint32_t, const TrajectoryConfig&, const AxlePhysics&);
 public:
     DrivingMode Mode() const { return arbiter_.Mode(); }
     const ArbiterSensors& Sensors() const { return sensors_; }
+    bool Pushing() const { return push_.has_value(); }
     void Observe(WorldSnapshot& world);
     // On a transition, request a fresh snapshot and replan on this same tick.
     bool NeedsReplan(const Vehicle&, uint32_t, const TrajectoryConfig&, const AxlePhysics&);

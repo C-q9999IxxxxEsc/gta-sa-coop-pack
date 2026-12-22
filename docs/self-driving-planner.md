@@ -50,7 +50,13 @@ does not. `ask-for-ride/reverse-out` forces a live retreat.
 
 With no room for a full crawl, THREAD drives each fan path up to 0.35 m from the obstacle and stops. UNSTICK
 does the same backwards when it cannot complete its full retreat. Alternating the two turns the car round in
-several points.
+several points. These short moves are scored by the open road ahead of the pose they end in.
+
+When that does not help, the car pushes. After 3 s within 3 m of one spot, and only if it is touching a vehicle
+(under 0.3 m) or has retreated twice, it drives short legs forward and back at up to full lock, straight through
+vehicles if need be. The throttle rises to full over 1.5 s. A leg ends after 1.5 m or 4 s, all legs turn the nose
+the same way, and after four legs normal planning gets another 3 s. It never pushes people or a player's vehicle.
+A queue keeps its distance, so it is waited for. `self-driving/boxed-in` covers this in the game.
 
 Automatic reverse requires `HardStaticObstacles=1` and a complete
 static-object query. UNSTICK checks seven reverse steering angles through braking and scores
@@ -78,7 +84,7 @@ with closing speed and depth. When choosing among trajectories that pass the har
    charge favours a low impact speed. It never leaves its lane to go through someone.
 3. The car hits a vehicle or a co-op player on foot only if every option does, including stopping.
 
-Stopping behind a queue still competes on cost with driving round it. UNSTICK never backs into anyone.
+Stopping behind a queue still competes on cost with driving round it. UNSTICK never backs into anyone; only a [push](#driving-modes) may touch a vehicle.
 
 ## Speed and braking
 
@@ -94,6 +100,10 @@ and back into the horizontal plane used for speed and distance. Downhill braking
 pedal travel to counter gravity.
 
 ## Vehicle and collision data
+
+Steep collision triangles become upright boxes along their contour lines. A curb on a slope is split along its
+length, so each piece has its local height. Anything lower than 0.45 m above the bottom of the car is driven over;
+the tallest road curbs are about 0.32 m. Objects keep their exact axes, so a raised crossing barrier stands up.
 
 Models without collision data are ignored, as GTA ignores them. Vehicle collision boxes are read from `CEntity::GetColModel`; buildings use their collision solids
 instead of broad model-wide bounds. The two-axle model reads each vehicle's converted handling data,

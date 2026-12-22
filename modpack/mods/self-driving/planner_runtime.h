@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace selfdrive::sa {
+struct CEntity;
 struct CVehicle;
 }
 
@@ -85,6 +86,10 @@ void BuildLiveRoadAhead(planning::WorldSnapshot& world, const std::vector<drive:
     uint32_t routeVersion, float targetX, float targetY, bool hurry,
     const PlannerSettings& settings, PlannerRuntimeState& state, uint32_t nowMs,
     bool forceReplan, bool recording);
+
+// The object's exact axes. Levelling a tilted object would stretch it: a raised crossing barrier
+// became a wall across the road.
+[[nodiscard]] planning::Pose ReadObjectPose(sa::CEntity* entity);
 
 void ResetLivePlanner(PlannerRuntimeState& state);
 

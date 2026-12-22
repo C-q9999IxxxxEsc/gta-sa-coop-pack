@@ -11,6 +11,10 @@ namespace selfdrive::planning {
 
 struct Vec2 { float x{}, y{}; };
 struct Vec3 { float x{}, y{}, z{}; };
+
+// Anything lower above the ground passes under the car or its wheels climb it. The tallest road
+// curbs in San Andreas are about .32 m, and a car settles up to .1 m on its springs.
+constexpr float kStepHeightM = .45f;
 struct Bounds { Vec3 min, max; }; // local +X right, +Y forward, +Z up
 
 struct Pose {
@@ -64,6 +68,7 @@ struct Vehicle {
     Motion motion;
     float steerRad{}, gas{}, brake{}, health{};
     bool hasDriver{}, siren{};
+    bool playerDriven{}; // never pushed aside
     int status{};
     int gear{-1};
     float transmissionInertiaRatio{}, transmissionAccelSmooth{1.f};

@@ -45,36 +45,57 @@ inline void WallParts(const std::array<Vec3,3>& pts, Emit emit) {
     float rise=std::abs(c.z-a.z-along*(b.z-a.z));
     float side=Dot(XY(c)-XY(a),Left(axis));
     if (rise<.25f || std::abs(side)>.6f*rise) return;
-    const float yaw=std::atan2(axis.y,axis.x);
-    if (high-low<=2.f || std::abs(side)<=.5f) {
-        Vec2 center=(XY(a)+XY(b)+Left(axis)*side)*.5f;
-        emit(SolidPart{{center.x,center.y,(low+high)*.5f},
-                       {length*.5f,std::max(.025f,std::abs(side)*.5f),(high-low)*.5f},yaw});
-        return;
-    }
-
-    // A cliff's foot can extend under the road. Bound each <=2 m band
-    // independently in the face's XY axes. The extrema are all on edges.
-    const Vec3 local[]={{0,0,a.z},{length,0,b.z},{along*length,side,c.z}};
-    // At the crest even a 2 m band can cover a long uphill stretch of
-    // pavement. Refine just the uppermost 2 m to half-metre intervals.
-    for (float top=high; top>low; ) {
-        const float bottom=std::max(low,top-(high-top<2.f ? .5f : 2.f));
-        float xmin=length, xmax=0, ymin=std::max(0.f,side), ymax=std::min(0.f,side);
-        for (int j=0; j<3; ++j) {
-            Vec3 u=local[j], v=local[(j+1)%3];
-            if (u.z>v.z) std::swap(u,v);
-            if (u.z>top || v.z<bottom || u.z==v.z) continue;
-            for (float z : {std::max(bottom,u.z),std::min(top,v.z)}) {
-                Vec2 p=XY(u)+(XY(v)-XY(u))*((z-u.z)/(v.z-u.z));
-                xmin=std::min(xmin,p.x); xmax=std::max(xmax,p.x);
-                ymin=std::min(ymin,p.y); ymax=std::max(ymax,p.y);
+    // Bound the face in the axes of its contour lines. Boxes along the longest edge of a big
+    // hillside triangle would reach metres past the slope, onto the road beside it.
+    const Vec3 u{b.x-a.x,b.y-a.y,b.z-a.z}, v{c.x-a.x,c.y-a.y,c.z-a.z};
+    Vec2 normal{u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z};
+    Vec2 contour=Left(normal)*(1.f/std::max(1e-6f,Length(normal)));
+    if (Dot(contour,axis)<0.f) contour=contour*-1.f;
+    const float yaw=std::atan2(contour.y,contour.x);
+    std::vector<Vec3> face;
+    for (Vec3 p : {a,b,c}) face.push_back({Dot(XY(p)-XY(a),contour),Dot(XY(p)-XY(a),Left(contour)),p.z});
+    auto clip = [](const std::vector<Vec3>& in, float Vec3::*axis, float limit, float sign) {
+        std::vector<Vec3> out;
+        for (size_t i=0; i<in.size(); ++i) {
+            const Vec3 p=in[i], q=in[(i+1)%in.size()];
+            const float dp=sign*(p.*axis-limit), dq=sign*(q.*axis-limit);
+            if (dp>=0.f) out.push_back(p);
+            if ((dp>0.f && dq<0.f) || (dp<0.f && dq>0.f)) {
+                const float t=dp/(dp-dq);
+                out.push_back({p.x+(q.x-p.x)*t,p.y+(q.y-p.y)*t,p.z+(q.z-p.z)*t});
             }
         }
-        Vec2 center=XY(a)+axis*((xmin+xmax)*.5f)+Left(axis)*((ymin+ymax)*.5f);
-        emit(SolidPart{{center.x,center.y,(bottom+top)*.5f},
-                       {std::max(.025f,(xmax-xmin)*.5f),std::max(.025f,(ymax-ymin)*.5f),
-                        (top-bottom)*.5f},yaw});
+        return out;
+    };
+    auto box = [&](const std::vector<Vec3>& points) {
+        if (points.empty()) return;
+        Vec3 lo=points[0], hi=points[0];
+        for (Vec3 p : points) {
+            lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
+            hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
+        }
+        if (hi.z-lo.z<1e-4f) return;
+        const Vec2 center=XY(a)+contour*((lo.x+hi.x)*.5f)+Left(contour)*((lo.y+hi.y)*.5f);
+        emit(SolidPart{{center.x,center.y,(lo.z+hi.z)*.5f},
+                       {std::max(.025f,(hi.x-lo.x)*.5f),std::max(.025f,(hi.y-lo.y)*.5f),(hi.z-lo.z)*.5f},yaw});
+    };
+    if (high-low<=2.f) {
+        // Along a graded street one box would be as tall everywhere as at the high end.
+        const int count=std::clamp(int(std::ceil((high-low-rise-.01f)/.1f)),1,8);
+        const auto [first,last]=std::minmax({face[0].x,face[1].x,face[2].x});
+        for (int i=0; i<count; ++i) {
+            const float from=first+(last-first)*i/count, to=first+(last-first)*(i+1)/count;
+            box(count==1 ? face : clip(clip(face,&Vec3::x,from,1.f),&Vec3::x,to,-1.f));
+        }
+        return;
+    }
+    if (std::abs(side)<=.5f) return box(face);
+
+    // Bound each <=2 m band of a cliff separately: its foot can extend under the road. Refine
+    // the uppermost 2 m, where the crest can still cover a long uphill stretch of pavement.
+    for (float top=high; top>low; ) {
+        const float bottom=std::max(low,top-(high-top<2.f ? .5f : 2.f));
+        box(clip(clip(face,&Vec3::z,top,-1.f),&Vec3::z,bottom,1.f));
         top=bottom;
     }
 }

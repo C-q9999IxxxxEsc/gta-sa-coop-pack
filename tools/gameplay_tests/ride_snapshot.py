@@ -1,6 +1,6 @@
 """Replay a recorded Downtown ride as immutable snapshots, optionally exporting one frame."""
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import math
 from pathlib import Path
@@ -32,6 +32,19 @@ def pose(row):
         c, s = math.cos(heading), math.sin(heading)
         right, forward, up = Vec3(c, s, 0), Vec3(-s, c, 0), Vec3(0, 0, 1)
     return Pose(Vec3(*row["pos"]), heading, right, forward, up)
+
+
+def object_pose(row):
+    """Older recordings stretched the horizontal part of a tilted object's axes to length 1. Undo that."""
+    result = pose(row)
+
+    def restore(axis):
+        if axis.x**2 + axis.y**2 + axis.z**2 < 1.001:
+            return axis
+        scale = max(0, 1 - axis.z**2)**.5
+        return Vec3(axis.x*scale, axis.y*scale, axis.z)
+
+    return replace(result, right=restore(result.right), forward=restore(result.forward))
 
 
 def motion(row):
@@ -177,7 +190,7 @@ class Recording:
         vehicles = tuple(map(self.vehicle, row["vehicles"]))
         peds = tuple(Pedestrian(p["id"], self.profiles[p["model"]], motion(p), bool(p["player"]))
                      for p in row["pedestrians"])
-        objects = tuple(WorldObject(self.profiles[o["model"]], pose(o), o["type"], bool(o["collision"]),
+        objects = tuple(WorldObject(self.profiles[o["model"]], object_pose(o), o["type"], bool(o["collision"]),
                                     Vec3(*o["vel_mps"]) if "vel_mps" in o else None,
                                     self.solids.get(o["model"])) for o in row["objects"])
         coverage = row["coverage"]

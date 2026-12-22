@@ -44,7 +44,7 @@ std::vector<Box2D> collision::ExtractStaticBoxes(const WorldSnapshot& w, float m
         if (top < lo.z || bot > hi.z || p.x < lo.x-r || p.x > hi.x+r ||
             p.y < lo.y-r || p.y > hi.y+r) return;
         const Box2D box{p, right, fwd, half, bot, top};
-        if (box.bottom <= car.top && box.top >= car.bottom + .30f && car.Gap(box) < kFalseOverlapM) return;
+        if (box.bottom <= car.top && box.top >= car.bottom + kStepHeightM && car.Gap(box) < kFalseOverlapM) return;
         boxes.push_back(box);
     };
 

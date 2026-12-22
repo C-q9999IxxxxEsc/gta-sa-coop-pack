@@ -5,6 +5,12 @@ from .temporal import expect, in_order
 def verify(artifacts, result, rows):
     if result["verdict"] != "PASS":
         return
+    if result["scenario"] == "self-driving/boxed-in":
+        in_order(rows, [(event, lambda r, event=event: r["event"] == event) for event in ("started boxed in", "got out")])
+        final = rows[-2]
+        expect(final, "pushed a car aside", True, final["pushed_m"] > .3)
+        expect(final, "undamaged enough to drive on", True, final["health"] > 700)
+        return
     in_order(rows, [(event, lambda r, event=event: r["event"] == event) for event in (
         "driving my car", "took over", "recording ended", "driving again", "stopped at waypoint")])
     final = rows[-2]

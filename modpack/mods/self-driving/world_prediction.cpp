@@ -843,6 +843,7 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
 
             PredictedActor actor;
             actor.kind = ActorKind::Vehicle;
+            actor.player = v.playerDriven;
             actor.handle = v.handle;
             actor.modelId = v.profile.modelId;
             actor.status = v.status;

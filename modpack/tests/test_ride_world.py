@@ -5,7 +5,7 @@ import struct
 import tempfile
 import unittest
 
-from tools.gameplay_tests import ride_assets, ride_world
+from tools.gameplay_tests import ride_assets, ride_snapshot, ride_world
 
 
 class RideWorldTests(unittest.TestCase):
@@ -88,6 +88,13 @@ class RideWorldTests(unittest.TestCase):
                 self.assertAlmostEqual(rx, 5*(6-bottom)/6)
                 bottom = z+rz
             self.assertEqual(bottom, 6)
+
+    def test_old_recordings_get_their_tilted_objects_back(self):
+        # A raised barrier, as recorded before its axes were kept exact.
+        row = dict(pos=[0, 0, 0], heading_rad=0, right=[1, 0, 0], forward=[0, 1, .98], up=[0, -.98, .2])
+        forward = ride_snapshot.object_pose(row).forward
+        self.assertAlmostEqual(forward.y, .199, delta=.001)
+        self.assertAlmostEqual(forward.z, .98)
 
     def test_one_way_and_reverse_share_lane_centers(self):
         # Area 22: the uphill approach to the Downtown benchmark's first junction.

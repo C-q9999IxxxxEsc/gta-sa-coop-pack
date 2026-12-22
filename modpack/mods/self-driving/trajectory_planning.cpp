@@ -190,7 +190,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
     startAllowed.reserve(staticBoxes.size());
     const auto startBox = MakeFootprint(egoPart, {}, world.ego.motion.pose.headingRad, 0.f);
     for (const auto& b : staticBoxes) {
-        const bool level = b.bottom <= startBox.top && b.top >= startBox.bottom + .30f;
+        const bool level = b.bottom <= startBox.top && b.top >= startBox.bottom + kStepHeightM;
         startAllowed.push_back(level ? AllowedGap(startBox.Gap(b), config.hardStaticMarginM) : config.hardStaticMarginM);
     }
 
@@ -254,13 +254,13 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                 const auto& sb = staticBoxes[boxIndex];
                 auto& allowed = staticAllowed[boxIndex];
                 if (sb.bottom > egoBox.top + std::max(0.f, fromZ - zRel) ||
-                    sb.top < egoBox.bottom + 0.30f + std::min(0.f, fromZ - zRel)) continue;
+                    sb.top < egoBox.bottom + kStepHeightM + std::min(0.f, fromZ - zRel)) continue;
                 Vec2 d = sb.center - egoBox.center;
                 float r = sb.half.x + sb.half.y + egoBox.half.x + egoBox.half.y +
                           std::max(config.softStaticBufferM, config.hardStaticMarginM) + 0.5f + travel;
                 if (std::abs(d.x) > r || std::abs(d.y) > r) continue;
                 float gap = egoBox.Gap(sb);
-                if (sb.bottom <= egoBox.top && sb.top >= egoBox.bottom + .30f) {
+                if (sb.bottom <= egoBox.top && sb.top >= egoBox.bottom + kStepHeightM) {
                     stepStaticGap = std::min(stepStaticGap, gap);
                     sweptHit |= k && gap < allowed;
                 }
@@ -332,6 +332,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                         if (tooClose) {
                             // Keep conflict telemetry and the dynamic risk cost in both modes.
                             if (config.hardPredictedCollisions ||
+                                (config.hardPeople && (da.isPed || da.actor->player)) ||
                                 (config.hardParkedVehicles && parked))
                                 feas.violations |= kInfeasibleDynamic;
                             if (feas.firstDynamicCollisionS < 0.f || sk.tSec < feas.firstDynamicCollisionS) {

@@ -72,6 +72,7 @@ struct TrajectoryConfig {
     bool checkTerminalStop = false;
     bool hardPredictedCollisions = false;
     bool hardParkedVehicles = false;
+    bool hardPeople = false;          // reject paths that hit a person or a player's vehicle
     bool hardStaticObstacles = true;
     bool reverseOnStaticStall = true; // allow UNSTICK
 
@@ -166,6 +167,7 @@ struct PlanOutput {
     float speedCapMps{}; // zero leaves the trajectory's own envelope in charge
     bool useRearAxleTracking{};
     bool valid{};
+    float minThrottle{}; // pedal floor while pushing something out of the way
 };
 
 struct DrivingPlan {
@@ -175,6 +177,7 @@ struct DrivingPlan {
     std::vector<EvaluatedTrajectory> candidates;
     Gear gear = Gear::Forward;
     float speedCapMps{};
+    float minThrottle{};
 
     const EvaluatedTrajectory* Selected() const {
         return (selectedIndex >= 0 && selectedIndex < static_cast<int>(candidates.size()))
@@ -184,7 +187,7 @@ struct DrivingPlan {
     PlanOutput Output() const & {
         const auto* sel = Selected();
         return {sel ? &sel->trajectory : nullptr, gameMs, gear, speedCapMps, gear == Gear::Reverse,
-                status == PlanStatus::FeasibleOptimal && sel && sel->feasibility.Feasible()};
+                status == PlanStatus::FeasibleOptimal && sel && sel->feasibility.Feasible(), minThrottle};
     }
     PlanOutput Output() const && = delete;
 };

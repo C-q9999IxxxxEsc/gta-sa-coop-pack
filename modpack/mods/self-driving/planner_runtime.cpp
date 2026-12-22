@@ -1,6 +1,7 @@
 #include "planner_runtime.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace selfdrive {
@@ -44,7 +45,8 @@ void ResetLivePlanner(PlannerRuntimeState& state) {
 
 PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::WorldSnapshot()>& sampleWorld,
                                  uint32_t routeVersion, bool hurry, const PlannerConfig& config,
-                                 PlannerRuntimeState& state, uint32_t nowMs, bool forceReplan, bool recording) {
+                                 PlannerRuntimeState& state, uint32_t nowMs, bool forceReplan, bool recording,
+                                 PlannerTiming* timing) {
     PlannerRuntimeOutput out{};
     out.control.steerRad = ego.steerRad;
     out.control.brake = 1.0;
@@ -55,6 +57,9 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
     }
 
     const bool routeChanged = routeVersion != state.routeVersion;
+    // A committed route starts a new supervisor, including jam and retreat timers.
+    // Live CommitRoute also resets before the first sample; replay enters here directly.
+    if (routeChanged && state.hasPlan) ResetLivePlanner(state);
     const bool modeChanged = state.haveMode && state.lastModeHurry != hurry;
     const bool intervalElapsed = nowMs < state.lastPlanMs ||
         (nowMs - state.lastPlanMs) >= config.replanIntervalMs;
@@ -64,7 +69,7 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
     if (replan) {
         const bool changedContext = routeChanged || modeChanged || forceReplan || nowMs < state.lastPlanMs;
         const bool keepPreviousPlan = state.hasPlan && !changedContext;
-        if (routeChanged || nowMs < state.lastPlanMs) state.history.clear();
+        if (nowMs < state.lastPlanMs) state.history.clear();
         if (changedContext) state.follow = {};
         auto world = sampleWorld();
         state.frame = world.frame;
@@ -72,9 +77,17 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
         std::vector<const p::WorldSnapshot*> history;
         history.reserve(state.history.size());
         for (const auto& past : state.history) history.push_back(&past);
+        using Clock = std::chrono::steady_clock;
+        const auto start = timing ? Clock::now() : Clock::time_point{};
         auto prediction = p::PredictWorld(world, history, config.prediction);
+        const auto predicted = timing ? Clock::now() : Clock::time_point{};
         state.plan = state.supervisor.Plan(world, prediction, config.path, config.trajectory, physics,
                                            keepPreviousPlan ? &state.plan : nullptr);
+        if (timing) {
+            using Micros = std::chrono::duration<float, std::micro>;
+            timing->predictionUs = Micros(predicted - start).count();
+            timing->planningUs = Micros(Clock::now() - predicted).count();
+        }
         state.planStatus = static_cast<uint8_t>(state.plan.status);
         state.candidateCount = static_cast<uint32_t>(state.plan.candidates.size());
         state.actorCount = static_cast<uint32_t>(prediction.actors.size());

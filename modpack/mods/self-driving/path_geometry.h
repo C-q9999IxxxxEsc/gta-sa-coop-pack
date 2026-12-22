@@ -24,6 +24,15 @@ constexpr float GapEntryOffset(float start, float a, float b) {
     return lo<=hi ? std::clamp(start,lo,hi) : std::midpoint(a,b);
 }
 
+// Scenery can span a whole block. Cull by distance to the bounds, not part size.
+inline bool ValidSolidPart(const SolidPart& part) {
+    const auto& c = part.center;
+    const auto& h = part.half;
+    return std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z) &&
+           std::isfinite(h.x) && std::isfinite(h.y) && std::isfinite(h.z) &&
+           h.x > 0.f && h.y > 0.f && h.z > 0.f && std::isfinite(part.yaw);
+}
+
 // Match ride_assets.solid_parts. Measure the face across its longest XY
 // edge: a low curb can gain metres of elevation along an uphill street.
 template<class Emit>

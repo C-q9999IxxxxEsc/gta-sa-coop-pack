@@ -2,11 +2,11 @@
 
 #include "game_sa.h"
 #include "path_geometry.h"
+#include "route_projection.h"
 #include "../../../src/client/shared/api/VehicleDriveApi.h"
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <utility>
 
 namespace selfdrive {
@@ -27,7 +27,7 @@ bool Finite(float v) { return std::isfinite(v); }
 
 p::Vec3 ToVec3(const sa::CVector& v) { return {v.x, v.y, v.z}; }
 
-bool ReadBounds(sa::CEntity* entity, p::Bounds& out, bool building = false) {
+bool ReadBounds(sa::CEntity* entity, p::Bounds& out, bool scenery = false) {
     if (!entity) return false;
     // CEntity::GetColModel, GTA SA 1.0 US 0x535300; CColModel starts with
     // its local bounding box at offsets 0x00 (min) and 0x0C (max).
@@ -39,7 +39,7 @@ bool ReadBounds(sa::CEntity* entity, p::Bounds& out, bool building = false) {
         !Finite(hi.x) || !Finite(hi.y) || !Finite(hi.z) ||
         hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z) return false;
     const float sx = hi.x - lo.x, sy = hi.y - lo.y, sz = hi.z - lo.z;
-    if (!building && (sx > 60.f || sy > 60.f || sz > 60.f)) return false;
+    if (!scenery && (sx > 60.f || sy > 60.f || sz > 60.f)) return false;
     out = {ToVec3(lo), ToVec3(hi)};
     return true;
 }
@@ -65,20 +65,15 @@ std::optional<std::vector<p::SolidPart>> ReadSolidParts(sa::CEntity* entity) {
 
     std::vector<p::SolidPart> parts;
     parts.reserve(static_cast<size_t>(sphereCount) + boxCount + std::min<uint16_t>(triangleCount, 128));
-    auto addPart = [&](p::Vec3 center, p::Vec3 half, float yaw) {
-        if (!Finite(center.x) || !Finite(center.y) || !Finite(center.z) ||
-            !Finite(half.x) || !Finite(half.y) || !Finite(half.z) ||
-            half.x <= 0.f || half.y <= 0.f || half.z <= 0.f ||
-            half.x > 24.f || half.y > 24.f || half.z > 24.f) return;
-        parts.push_back({center, half, yaw});
+    auto addPart = [&](const p::SolidPart& part) {
+        if (p::geometry::ValidSolidPart(part)) parts.push_back(part);
     };
 
     for (uint16_t i = 0; i < sphereCount; ++i) {
         const auto* sphere = spheres + static_cast<size_t>(i) * 0x14;
         const p::Vec3 center = ToVec3(sa::Field<sa::CVector>(sphere, 0x00));
         const float radius = sa::Field<float>(sphere, 0x0C);
-        if (Finite(radius) && radius > 0.f && radius <= 24.f)
-            addPart(center, {radius, radius, radius}, 0.f);
+        addPart({center, {radius, radius, radius}, 0.f});
     }
 
     for (uint16_t i = 0; i < boxCount; ++i) {
@@ -89,10 +84,10 @@ std::optional<std::vector<p::SolidPart>> ReadSolidParts(sa::CEntity* entity) {
             !Finite(hi.x) || !Finite(hi.y) || !Finite(hi.z) ||
             hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z) continue;
         const p::Vec3 minimum = ToVec3(lo), maximum = ToVec3(hi);
-        addPart({(minimum.x + maximum.x) * .5f, (minimum.y + maximum.y) * .5f,
-                 (minimum.z + maximum.z) * .5f},
-                {(maximum.x - minimum.x) * .5f, (maximum.y - minimum.y) * .5f,
-                 (maximum.z - minimum.z) * .5f}, 0.f);
+        addPart({{(minimum.x + maximum.x) * .5f, (minimum.y + maximum.y) * .5f,
+                  (minimum.z + maximum.z) * .5f},
+                 {(maximum.x - minimum.x) * .5f, (maximum.y - minimum.y) * .5f,
+                  (maximum.z - minimum.z) * .5f}, 0.f});
     }
 
     // Triangles have quantized local vertices and four uint16 fields each
@@ -106,9 +101,7 @@ std::optional<std::vector<p::SolidPart>> ReadSolidParts(sa::CEntity* entity) {
             pts[j] = {vertices[index] / 128.f, vertices[index + 1] / 128.f,
                       vertices[index + 2] / 128.f};
         }
-        p::geometry::WallParts(pts, [&](const p::SolidPart& wall) {
-            addPart(wall.center, wall.half, wall.yaw);
-        });
+        p::geometry::WallParts(pts, addPart);
     }
 
     return parts;
@@ -286,55 +279,19 @@ p::Pedestrian SamplePedestrian(sa::CPed* ped) {
     return out;
 }
 
-bool ProjectRoute(const std::vector<drive::RoadPoint>& route, const p::Vec3& ego,
-                  size_t& segment, float& fraction, p::Vec3& projected,
-                  float& distanceXY, float& lateral, float& elevation) {
-    if (route.size() < 2) return false;
-    float best = std::numeric_limits<float>::max();
-    bool found = false;
-    for (size_t i = 0; i + 1 < route.size(); ++i) {
-        const auto& a = route[i];
-        const auto& b = route[i + 1];
-        const float dx = b.x - a.x, dy = b.y - a.y;
-        const float len2 = dx * dx + dy * dy;
-        if (len2 < .01f) continue;
-        const float t = std::clamp(((ego.x - a.x) * dx + (ego.y - a.y) * dy) / len2, 0.f, 1.f);
-        const float x = a.x + t * dx, y = a.y + t * dy, z = a.z + t * (b.z - a.z);
-        const float d = Length2D(ego.x - x, ego.y - y);
-        const float dz = std::abs(ego.z - z);
-        const float score = d + (dz > drive::kDeckTolerance ? 50.f : 0.f);
-        if (score >= best) continue;
-        best = score;
-        segment = i;
-        fraction = t;
-        projected = {x, y, z};
-        distanceXY = d;
-        elevation = ego.z - z;
-        const float len = std::sqrt(len2);
-        // Signed distance to the right of the directed GPS segment.
-        lateral = ((ego.x - x) * dy - (ego.y - y) * dx) / len;
-        found = true;
-    }
-    return found && std::abs(elevation) <= drive::kDeckTolerance;
-}
-
 }  // namespace
 
 void BuildLiveRoadAhead(p::WorldSnapshot& world, const std::vector<drive::RoadPoint>& route,
                         float routeReach, uint32_t routeVersion, float targetX, float targetY) {
-    if (route.size() < 2) return;
-    size_t segment = 0;
-    float fraction = 0.f, distance = 0.f, lateral = 0.f, elevation = 0.f;
-    p::Vec3 projected{};
-    if (!ProjectRoute(route, world.ego.motion.pose.position, segment, fraction, projected,
-                      distance, lateral, elevation)) return;
-
-    p::RoadAhead road{};
+    auto& road = world.road;
+    road = {};
     road.routeVersion = routeVersion;
     road.revision = routeVersion;
     road.target = {targetX, targetY};
     road.reach = routeReach;
-    road.match = p::RoadMatch{static_cast<uint32_t>(segment), projected, fraction, distance, lateral, elevation};
+    road.match = p::ProjectRoute(world.ego.motion.pose.position, route.size(), [&](size_t i) { return route[i]; });
+    if (!road.match) return;
+    const size_t segment = road.match->segmentIndex;
     const size_t end = std::min(route.size(), segment + static_cast<size_t>(kMaxRoadNodes));
     road.waypoints.reserve(end - segment);
     float available = 0.f;
@@ -386,11 +343,10 @@ void BuildLiveRoadAhead(p::WorldSnapshot& world, const std::vector<drive::RoadPo
     if (!road.waypoints.empty() && segment + 1 < route.size()) {
         const float firstLength = std::hypot(route[segment + 1].x - route[segment].x,
                                              route[segment + 1].y - route[segment].y);
-        available = std::max(0.f, available - fraction * firstLength);
+        available = std::max(0.f, available - road.match->fraction * firstLength);
     }
     road.availableM = std::max(0.f, available);
     road.truncated = end < route.size() || routeReach < .999f;
-    world.road = std::move(road);
 }
 
 bool LiveVehicleInRange(const p::WorldSnapshot& world, const std::vector<drive::RoadPoint>& route,
@@ -480,19 +436,13 @@ p::WorldSnapshot SampleWorld(sa::CVehicle* egoVehicle, const std::vector<drive::
         // road ahead. Let the lattice and rollout test solid heights against
         // the local road deck and vehicle footprint after the range query.
         p::Bounds bounds{};
-        const bool hasBounds = ReadBounds(entity, bounds, building);
+        const bool hasBounds = ReadBounds(entity, bounds, true);
         if (!building && !hasBounds) continue;
-        if (!building) {
-            const float sx = bounds.max.x - bounds.min.x;
-            const float sy = bounds.max.y - bounds.min.y;
-            const float sz = bounds.max.z - bounds.min.z;
-            if (sx > 24.f || sy > 24.f || sz > 24.f) continue;
-        }
         p::WorldObject object{};
         object.model.modelId = entity->ModelIndex();
         if (hasBounds && !building) object.model.bounds = bounds;
         object.pose = ReadObjectPose(entity);
-        if (building && hasBounds && !p::geometry::BoundsInRange(object.pose, bounds, origin, kObjectRangeM))
+        if (hasBounds && !p::geometry::BoundsInRange(object.pose, bounds, origin, kObjectRangeM))
             continue;
         object.entityType = entity->Type();
         object.collisionEnabled = true;

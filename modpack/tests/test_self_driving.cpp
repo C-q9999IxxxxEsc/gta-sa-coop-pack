@@ -1310,6 +1310,15 @@ void TestCliffCollision() {
     assert(!p::geometry::BoundsInRange(pose,chunk,{0,90,0},60));
     assert(!p::geometry::BoundsInRange(pose,chunk,{0,0,70},60));
 
+    int walls = 0;
+    p::geometry::WallParts({{{-60,0,0},{60,0,0},{-60,0,4}}}, [&](p::SolidPart wall) {
+        assert(wall.half.x == 60.f && p::geometry::ValidSolidPart(wall));
+        wall.half.x = 0.f;
+        assert(!p::geometry::ValidSolidPart(wall));
+        ++walls;
+    });
+    assert(walls == 1);
+
     // countryw_10.col, model 17078 face 640. Its foot is beneath the
     // uphill road, and the top corner must remain a real obstacle.
     p::WorldSnapshot w;

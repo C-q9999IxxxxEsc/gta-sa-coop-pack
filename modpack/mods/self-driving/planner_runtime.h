@@ -72,12 +72,18 @@ void BuildLiveRoadAhead(planning::WorldSnapshot& world, const std::vector<drive:
 [[nodiscard]] bool LiveVehicleInRange(const planning::WorldSnapshot& world,
                                       const std::vector<drive::RoadPoint>& route, planning::Vec3 position);
 
+// Optional offline benchmark counters. Live ticks do not read a performance clock.
+struct PlannerTiming {
+    float predictionUs{};
+    float planningUs{};
+};
+
 // One control tick: replan when due, predict, plan, follow, or hold the brakes without a feasible plan.
 // Contains all driving decisions. The game and the simulator only supply the car and the world.
 [[nodiscard]] PlannerRuntimeOutput StepPlanner(
     const planning::Vehicle& ego, const std::function<planning::WorldSnapshot()>& sampleWorld,
     uint32_t routeVersion, bool hurry, const PlannerConfig& config, PlannerRuntimeState& state,
-    uint32_t nowMs, bool forceReplan, bool recording);
+    uint32_t nowMs, bool forceReplan, bool recording, PlannerTiming* timing = nullptr);
 
 // Samples verified GTA SA 1.0 US live entity pools and the current GPS route,
 // replans at a bounded interval, then follows the retained plan every game tick.

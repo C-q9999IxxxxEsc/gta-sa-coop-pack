@@ -25,5 +25,9 @@ to reproduce the reduced player steering in version 10 rides.
 | `bridge1` | World capture | 36–40 | #4868 overhead |
 | `bridge2` | World capture | 2.3–4.7 | #6658 overhead |
 
+The other clips, and `wrong`, belong to `test_ride_encounters.py`, which lists each incident with its time
+in the recording. Names starting with `old-` are v10 rides, the rest v11. They are compressed with LZMA,
+which makes them about a third of the size that `ride_clip cut` writes.
+
 The bridge captures include unfiltered traffic and have no command timeline.
 The ride clips retain commands between replans and omit recorded candidate paths.

@@ -372,6 +372,18 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                     if (std::abs(actRel.x - posRel.x) > reach || std::abs(actRel.y - posRel.y) > reach) continue;
 
                     float dNom = egoBox.Gap(nomBox);
+                    // Two crossing cars can clip corners between samples, 0.1 s and up to 3 m apart.
+                    const float stepSec = sk.tSec - prior.tSec;
+                    if (k && dNom > 0.f && dNom < travel + std::abs(p.speedMps) * stepSec) {
+                        constexpr int kParts = 6;
+                        for (int part = 1; part < kParts; ++part) {
+                            const float f = float(part) / kParts;
+                            const auto then = InterpolateMode(mode, prior.tSec + f * stepSec);
+                            const auto us = MakeFootprint(egoPart, from + (posRel - from) * f,
+                                prior.headingRad + f * WrapAngle(sk.headingRad - prior.headingRad), zRel);
+                            dNom = std::min(dNom, us.Gap(MakeFootprint(da.part, XY(then.position) - XY(origin), then.headingRad, 0.f)));
+                        }
+                    }
                     auto& allowed = actorAllowed[actorIndex];
                     if (k == 0) allowed = std::min(allowed, AllowedGap(dNom, da.hardMargin));
                     allowed = std::min(allowed, da.hardMargin);

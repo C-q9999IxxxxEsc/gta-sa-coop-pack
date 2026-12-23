@@ -12,7 +12,7 @@ namespace coop::test {
 // From San Fierro's southern freeway. A pin on the airfield behind the airport gate: the route ends at the gate until
 // the player can fly well enough for it to open. Then a script switches off a street on the way into town.
 struct ClosedRoads final : Scenario {
-    static constexpr game::CVector kCar{-1692.0f, -572.0f, 14.0f};
+    static constexpr game::CVector kCar{-1692.0f, -572.0f, 12.3f};
     static constexpr game::CVector2D kAirfield{-1310.0f, -448.0f}, kTown{-1990.0f, 140.0f};
     static constexpr game::CVector2D kGateStop{-1549.8f, -434.7f};
     static constexpr game::CVector kStreet{-1825.5f, -506.8f, 13.9f};

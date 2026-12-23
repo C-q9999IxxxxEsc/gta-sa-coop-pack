@@ -4,6 +4,8 @@ The goal is to go from a bug report to one repeatable command, then edit, rerun 
 
 See the [Mermaid diagrams for the framework, NPC ownership and driver response](gameplay-test-architecture.md) and [how to add a case](gameplay-test-architecture.md#adding-a-case).
 
+The [Random Events test plan for PR #19](random-events-test-plan.md) applies these checks to NPC animations, street races, shared entities and partner rewards.
+
 ## Run the live regression (milestone 1)
 
 From the repo root on Windows, use Python 3.11+ with `pywin32`, the repo's llvm-mingw toolchain, a managed classic 1.0 US instance and a local free-roam save. The defaults look for exactly one `dist/*/instance/instance.json` and slot 1 in Documents. Override with `--instance "...\instance" --save "...\GTASAsf2.b"`. The selected save is copied to slot 1 in a private profile.

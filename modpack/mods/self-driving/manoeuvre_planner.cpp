@@ -426,6 +426,7 @@ std::optional<DrivingPlan> Manoeuvre::Plan(const WorldSnapshot& world, const Wor
             blockedMs_ = 0;
             return driven;
         }
+    }
     if (!blockedMs_) blockedMs_ = std::max(1u, world.gameMs);
     if (world.gameMs - blockedMs_ > (fixed ? kFixedBlockMs : kTrafficBlockMs)) return again(0);
     return plan;

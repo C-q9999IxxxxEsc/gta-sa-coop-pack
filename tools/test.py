@@ -493,7 +493,10 @@ def run_case(args, suite, build, index):
     if report["verdict"] != "PASS":
         print(f'Diagnose: python tools/test.py --diagnose "{artifacts}"')
     if "capture" in report:
-        print("Capture truncated" if report["capture"]["truncated"] else f'Replay: python tools/test.py --replay "{artifacts}"')
+        if report["capture"]["truncated"]:
+            print("Capture truncated")
+        elif report["capture"].get("triggered", True):
+            print(f'Replay: python tools/test.py --replay "{artifacts}"')
     return report
 
 

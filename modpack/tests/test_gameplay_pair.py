@@ -143,6 +143,161 @@ class NetworkTests(unittest.TestCase):
             if name == "jitter":
                 self.assertTrue(40 <= min(values) < max(values) <= 160)
 
+    def _build_fixture(self, profile, direction, seed=42, activation_ns=10_000_000):
+        clean = "from-guest" if direction == "to-guest" else "to-guest"
+        spec = network.PROFILES[profile]
+        rng = random.Random(seed)
+        rows = []
+        pkt = 0
+        # 1 pre-arm impaired-dir packet, 1 post-arm clean-dir packet, then eligible packets.
+        schedule = [(5_000_000, direction), (activation_ns + 1_000_000, clean)]
+        if profile == "cut":
+            schedule.extend([
+                (activation_ns + 999_999_999, direction),   # just before 1000 ms -> drop
+                (activation_ns + 1_000_000_000, direction), # exactly at 1000 ms -> forward
+            ])
+        else:
+            for i in range(12):
+                schedule.append((activation_ns + (i + 1) * 10_000_000, direction))
+        for recv_ns, d in schedule:
+            pkt += 1
+            eligible = recv_ns >= activation_ns and d == direction
+            delay = network.expected_delay_ms(spec, rng, recv_ns - activation_ns) if eligible else 0
+            row = dict(packet=pkt, recv_ns=recv_ns, ms=round(recv_ns / 1e6, 3), direction=d, size=64, delay_ms=delay)
+            if delay >= 0:
+                sent_ns = recv_ns + delay * 1_000_000
+                row.update(sent_ns=sent_ns, sent_ms=round(sent_ns / 1e6, 3))
+            rows.append(row)
+        # Emit rows in send order (out of receive order for delayed/jittered/reordered packets).
+        dropped = [r for r in rows if r["delay_ms"] < 0]
+        sent = sorted((r for r in rows if r["delay_ms"] >= 0), key=lambda r: (r["sent_ns"], r["packet"]))
+        report = dict(
+            schema_version=network.SCHEMA_VERSION,
+            profile=profile,
+            parameters=dict(spec),
+            direction=direction,
+            seed=seed,
+            activation="observer seeded",
+            activation_ns=activation_ns,
+            armed_ack_ns=activation_ns,
+            activation_ms=round(activation_ns / 1e6, 3),
+            packet_log="packets.jsonl",
+            packets=pkt,
+        )
+        return report, dropped + sent
+
+    def test_pinned_known_answer_sequences(self):
+        expected = {
+            "jitter": [121, 54, 43, 134, 75, 71, 68, 57, 134, 53],
+            "loss": [0, -1, 0, 0, 0, 0, 0, 0, 0, -1],
+            "reorder": [0, 120, 0, 0, 0, 0, 0, 120, 0, 120],
+        }
+        for name, pin in expected.items():
+            rng = random.Random(42)
+            got = [network.expected_delay_ms(network.PROFILES[name], rng, 0) for _ in range(len(pin))]
+            self.assertEqual(got, pin, name)
+
+    def test_all_profiles_both_directions_and_out_of_order_sends(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for profile in network.PROFILES:
+                for direction in network.DIRECTIONS:
+                    with self.subTest(profile=profile, direction=direction):
+                        report, lines = self._build_fixture(profile, direction)
+                        (root / "packets.jsonl").write_text("\n".join(json.dumps(r) for r in lines) + "\n")
+                        network.verify(root, report)
+                        self.assertGreater(report["affected"], 0)
+                        if profile == "cut":
+                            self.assertEqual((report["dropped"], report["forwarded"]), (1, 3))
+                        if profile == "jitter":
+                            self.assertGreater(report["reordered"], 0)
+                        if profile == "reorder":
+                            self.assertGreater(report["reordered"], 0)
+
+    def test_audit_rejects_mislabeled_tampered_and_legacy_logs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def write(lines):
+                (root / "packets.jsonl").write_text("\n".join(json.dumps(r) for r in lines) + "\n")
+
+            # Cut mislabeled as delay.
+            cut_report, cut_lines = self._build_fixture("cut", "from-guest")
+            write(cut_lines)
+            with self.assertRaisesRegex(ValueError, "parameters mismatch"):
+                network.verify(root, cut_report | dict(profile="delay"))
+            with self.assertRaisesRegex(ValueError, "expected delay 150 ms"):
+                network.verify(root, cut_report | dict(profile="delay", parameters=dict(network.PROFILES["delay"])))
+
+            # Shifted activation boundary changes eligibility.
+            with self.assertRaisesRegex(ValueError, "activation boundary mismatch"):
+                network.verify(root, cut_report | dict(activation_ns=0))
+            with self.assertRaisesRegex(ValueError, "eligible=True"):
+                network.verify(root, cut_report | dict(activation_ns=0, armed_ack_ns=0))
+
+            # Altered parameters.
+            with self.assertRaisesRegex(ValueError, "parameters mismatch"):
+                network.verify(root, cut_report | dict(parameters={"cut_ms": 500}))
+
+            # Legacy v1 log marked unverifiable.
+            legacy = dict(cut_report)
+            legacy.pop("schema_version")
+            with self.assertRaisesRegex(ValueError, "unverifiable"):
+                network.verify(root, legacy)
+
+            # Incorrect seeded decision on loss.
+            loss_report, loss_lines = self._build_fixture("loss", "to-guest", seed=42)
+            bad_seed = [dict(r) for r in loss_lines]
+            write(bad_seed)
+            with self.assertRaisesRegex(ValueError, "expected drop.*observed forward"):
+                network.verify(root, loss_report | dict(seed=43))
+
+            # Dropped-and-sent terminal state conflict.
+            bad_drop = [dict(r) for r in loss_lines]
+            next(r for r in bad_drop if r["delay_ms"] < 0).update(sent_ns=123456, sent_ms=0.123)
+            write(bad_drop)
+            with self.assertRaisesRegex(ValueError, "dropped terminal state"):
+                network.verify(root, loss_report)
+
+            # Duplicate packet ID.
+            write(loss_lines + [loss_lines[0]])
+            with self.assertRaisesRegex(ValueError, "duplicate packet"):
+                network.verify(root, loss_report)
+
+            # Early send on delay.
+            delay_report, delay_lines = self._build_fixture("delay", "to-guest")
+            early = [dict(r) for r in delay_lines]
+            target = next(r for r in early if r["delay_ms"] > 0)
+            target["sent_ns"] -= 1
+            write(early)
+            with self.assertRaisesRegex(ValueError, "early send"):
+                network.verify(root, delay_report)
+
+            # Queue of unsent pending packets alone does not satisfy delay delivery.
+            pending_only = [dict(r) for r in delay_lines]
+            for r in pending_only:
+                if r["delay_ms"] > 0:
+                    r.pop("sent_ns", None)
+                    r.pop("sent_ms", None)
+                    r["pending"] = True
+            write(pending_only)
+            with self.assertRaisesRegex(ValueError, "did not deliver any delayed packet"):
+                network.verify(root, delay_report)
+
+            # Reorder with no overtaking (every delayed packet sent after all later packets waited longer).
+            reorder_report, reorder_lines = self._build_fixture("reorder", "to-guest", seed=42)
+            no_overtake = []
+            cursor = 0
+            for r in sorted(reorder_lines, key=lambda x: x["packet"]):
+                c = dict(r)
+                cursor = max(cursor, c["recv_ns"] + c["delay_ms"] * 1_000_000)
+                c["sent_ns"] = cursor
+                c["sent_ms"] = round(cursor / 1e6, 3)
+                no_overtake.append(c)
+            write(no_overtake)
+            with self.assertRaisesRegex(ValueError, "did not produce any overtaking"):
+                network.verify(root, reorder_report)
+
     def test_loopback_relay_is_clean_until_armed_and_does_not_log_payloads(self):
         report = dict(profile="cut", direction="from-guest", seed=3)
         with tempfile.TemporaryDirectory() as folder, socket.socket(type=socket.SOCK_DGRAM) as server, \
@@ -162,7 +317,7 @@ class NetworkTests(unittest.TestCase):
             self.assertNotIn("private", text)
             network.verify(Path(folder), report)
             self.assertEqual((report["forwarded"], report["dropped"]), (2, 1))
-            with self.assertRaisesRegex(ValueError, "wrong direction"):
+            with self.assertRaisesRegex(ValueError, "eligible=False"):
                 network.verify(Path(folder), report | dict(direction="to-guest"))
             self.assertEqual([r["direction"] for r in map(json.loads, text.splitlines()) if r["delay_ms"] < 0],
                              ["from-guest"])

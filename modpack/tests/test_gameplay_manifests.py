@@ -116,7 +116,7 @@ class ManifestTests(unittest.TestCase):
         catalog = native.suites()
         self.assertEqual(native.affected(catalog, ["modpack/tests/test_hot_mod.cpp"]), ["hot_reload"])
         self.assertCountEqual(native.affected(catalog, ["modpack/tests/NativeCases.h"]),
-                              ["fair_police", "gasoline", "waypoint_gps", "replay"])
+                              ["discord_presence", "fair_police", "gasoline", "waypoint_gps", "replay"])
         self.assertEqual(native.affected(catalog, ["src/client/features/waypoint/GpsLogic.cpp"]), ["waypoint_gps"])
         self.assertEqual(native.affected(catalog, ["modpack/tests/bike-055.fpf"]), ["replay"])
         self.assertEqual(native.affected(catalog, ["docs/notes.md"]), [])

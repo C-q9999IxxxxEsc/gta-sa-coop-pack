@@ -1,6 +1,7 @@
 {
   "name": "discord_presence",
   "native": {
+    "named": true,
     "sources": ["DiscordIpc.cpp"],
     "common": ["lib/log/Log.cpp", "lib/util/Util.cpp"]
   }

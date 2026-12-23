@@ -16,13 +16,15 @@ KINDS = {DRAIN: 1, STATION: 2, CAN: 3}
 SAMPLE = struct.Struct("<I4xI48xiH106xIiiBB2x")
 
 
-def capture(path, result, rows):
+def capture(path, result, rows, *, require_complete=True):
     info, identity, payload = flight.read(path, result["run_id"], b"GASFLT01")
     handle, kind, prefix, recorded = identity
     if (kind != KINDS[result["scenario"]] or prefix or recorded != rows[-1]["tick"]
             or handle != rows[-1]["veh_handle"] or len(payload) != SAMPLE.size * info["ticks"]):
         raise ValueError("stale or unrelated fuel capture")
     if info["truncated"]:
+        if require_complete:
+            raise ValueError(f"{path.name}: truncated fuel capture")
         return info
     if recorded != info["ticks"]:
         raise ValueError("missing fuel capture ticks")
@@ -43,6 +45,12 @@ def capture(path, result, rows):
         if row["event"] == "fuel state" and row["veh_handle"] >= 0:
             if (driver, net) != (handle, row["net_id"]):
                 raise ValueError(f"fuel vehicle disagrees at tick {index}")
+    if require_complete:
+        meta = flight.validate("gasoline", path)
+        if (meta["world"] != result["world"] or meta["scenario"] != KINDS[result["scenario"]]
+                or meta["handle"] != handle or meta["ticks"] != info["ticks"] or meta["prefix"] != 0):
+            raise ValueError(f"{path.name}: validator metadata disagrees with timeline")
+        info["metadata"] = meta
     return info
 
 
@@ -197,7 +205,7 @@ def verify(artifacts, result, rows):
         raise ValueError("missing Gasoline scenario contract")
     run = rows[1:-1] if rows[0]["step"] == "ready" else rows[:-1]
     if any(r["event"] == "seed applied" for r in run):
-        result["capture"] = capture(artifacts / "fuel.gfl", result, run)
+        result["capture"] = capture(artifacts / "fuel.gfl", result, run, require_complete=result["verdict"] == "PASS")
     if result["verdict"] != "PASS":
         return
     monotonic(run, "elapsed_ms", "game_ms", "tick", "tick_ms")

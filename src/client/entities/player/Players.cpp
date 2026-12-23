@@ -2603,39 +2603,82 @@ void Players::YieldClaimedSeat(CPlayerPed* me) {
          seat >= 0 ? "moved over" : "out of the car");
 }
 
-// Our mission drives our player's car by script (TASK_CAR_DRIVE_TO_COORD, task 710) while he rides beside another player.
-// The task sets the car's autopilot, but here the car is the driver's game's and goes by its states, so the task never
-// ends: in "555 We Tip" (SCRASH3) the car stood at the garage and the mission waited with the controls off (14.11). Nine
-// more missions drive CJ so (MUSIC1, GARAG1, STEAL1, STEAL2, STEAL5, CASINO1, CASINO5, DOC2, INTRO1). Our player takes
-// the wheel, as the mission has it: the driver's game moves its player over (G_TAKE_WHEEL), then ours sits at the wheel
-// with the script's task going on. The seat is set as the game's own warp sets it (CTaskSimpleCarSetPedInAsDriver), with
-// no flush: its sitting task goes to the default slot, the script's task stays in the primary one.
+// Our mission drives our player's car by script (TASK_CAR_DRIVE_TO_COORD / _WANDER / _MISSION) while he rides beside
+// another player. The task sets the car's autopilot, but here the car is the driver's game's and goes by its states, so
+// the task never ends: in "555 We Tip" (SCRASH3) the car stood at the garage and the mission waited with the controls
+// off (14.11). Nine more missions drive CJ so (MUSIC1, GARAG1, STEAL1, STEAL2, STEAL5, CASINO1, CASINO5, DOC2, INTRO1).
+// Our player takes the wheel, as the mission has it: the driver's game moves its player over (G_TAKE_WHEEL), then ours
+// sits at the wheel with the script's task going on. The seat is set as the game's own warp sets it
+// (CTaskSimpleCarSetPedInAsDriver), with no flush: its sitting task goes to the default slot, the script's task stays
+// in the primary one. Because CTaskSimpleCarSetPedInAsDriver::ProcessPed (0x64BC2A) overwrites CVehicle::m_nStatus to
+// STATUS_PLAYER (0) for a player ped — and CTaskComplexCarDriveToPoint's GotoCoords helpers (0x41CE30..0x41D210) skip
+// setting STATUS_PHYSICS (3) once m_nCarMission (+0x3BA) is already set on the first frame — we must restore
+// STATUS_PHYSICS and release the handbrake/temp-action after seating the player, otherwise disabled player controls
+// brake the car in place and it never enters the garage.
 constexpr int TASK_CAR_DRIVE_TO_POINT = 710;
+constexpr int TASK_CAR_DRIVE_WANDER = 711;
+constexpr int TASK_CAR_DRIVE_MISSION = 724;
+
+static void* FindScriptDriveTask(CPlayerPed* me, CVehicle* v) {
+    if (!me || !v || !me->Intelligence()) return nullptr;
+    void* mgr = (uint8_t*)me->Intelligence() + 4;
+    for (int type : {TASK_CAR_DRIVE_TO_POINT, TASK_CAR_DRIVE_WANDER, TASK_CAR_DRIVE_MISSION}) {
+        void* task = CallMethod<0x681740, void*>(mgr, type);  // CTaskManager::FindActiveTaskByType
+        if (task && Field<CVehicle*>(task, 0x0C) == v) return task;  // CTaskComplexCarDrive::m_pVehicle
+    }
+    return nullptr;
+}
+
+static void ResumeScriptAutopilot(CVehicle* v) {
+    if (v->Status() != 12) v->SetStatus(3);  // STATUS_PHYSICS (keep STATUS_PLAYER_PLAYBACKFROMBUFFER untouched)
+    v->VehicleFlagsLo() &= ~0x20u;           // CVehicle::bIsHandbrakeOn off
+    v->SetEngineOn(true);
+    v->BrakePedal() = 0.0f;
+    Field<uint8_t>(v, 0x3BB) = 0;            // CAutoPilot::m_nTempAction = TEMPACT_NONE
+    Field<uint32_t>(v, 0x3BC) = 0;           // CAutoPilot::m_nTimeTempAction
+    Field<uint32_t>(v, 0x3AC) = TimeMs();    // CAutoPilot::m_nTimeToStartMission
+}
+
 void Players::TakeWheelForScript(CPlayerPed* me) {
     CVehicle* v = me->InVehicle() ? me->Vehicle() : nullptr;
-    void* task = v && v->Driver() != me && me->Intelligence()
-                     ? CallMethod<0x681740, void*>((uint8_t*)me->Intelligence() + 4, TASK_CAR_DRIVE_TO_POINT)  // FindActiveTaskByType
-                     : nullptr;
-    NetVehicle* nv = task && Field<CVehicle*>(task, 0x0C) == v ? Vehicles::Instance().Find(v) : nullptr;  // CTaskComplexCarDrive::m_Veh
+    void* task = FindScriptDriveTask(me, v);
+    NetVehicle* nv = task ? Vehicles::Instance().Find(v) : nullptr;
     if (!nv) {
         m_wheelAskMs = 0;
         return;
     }
+    if (v->Driver() == me) {
+        // Keep STATUS_PHYSICS while a script drive mission is active so disabled player controls cannot stall it.
+        if (Field<uint8_t>(v, 0x3BA) != 0 && v->Status() == 0) {
+            ResumeScriptAutopilot(v);
+            LOGI("Our mission drives our player in %04X: restored STATUS_PHYSICS for autopilot", nv->netId);
+        }
+        m_wheelAskMs = 0;
+        return;
+    }
+    const RemotePlayer* remoteDriver = nullptr;
     if (CPed* driver = v->Driver()) {
-        const RemotePlayer* rp = FindByPed(driver);
-        if (!rp || NowMs() - m_wheelAskMs < 1000) return;  // a person of a mission drives: not ours to take
-        if (!m_wheelAskMs) LOGI("Our mission drives our player, player %d at the wheel of %04X: asked for it", rp->id, nv->netId);
+        remoteDriver = FindByPed(driver);
+        if (!remoteDriver) return;  // a person of a mission drives: not ours to take
+    } else {
+        // the seat looks empty here, but another player's states may still say it sits at the wheel
+        for (const auto& [id, rp] : m_remote)
+            if (rp.hasState && NowMs() - rp.stateRecvMs < 1500 && rp.mode == RemotePlayer::Mode::Driver && rp.vehNetId == nv->netId) {
+                remoteDriver = &rp;
+                break;
+            }
+    }
+    if (remoteDriver) {
+        if (NowMs() - m_wheelAskMs < 500) return;
+        if (!m_wheelAskMs) LOGI("Our mission drives our player, player %d at the wheel of %04X: asked for it", remoteDriver->id, nv->netId);
         m_wheelAskMs = NowMs();
         Writer w(proto::G_TAKE_WHEEL);
         w.U16(nv->netId);
-        w.U8(rp->id);
+        w.U8(remoteDriver->id);
         Net().Send(proto::CH_RELIABLE, w);
         return;
     }
-    // the seat empty here, and no player's states say it sits there (its copy may not be at the wheel here yet)
-    for (const auto& [id, rp] : m_remote)
-        if (rp.hasState && NowMs() - rp.stateRecvMs < 1500 && rp.mode == RemotePlayer::Mode::Driver && rp.vehNetId == nv->netId)
-            return;
+    Vehicles::Instance().TakeOwnership(*nv);
     Field<uint8_t>(v, 0x42A) |= 2;  // CVehicle::bHasBeenOwnedByPlayer: else the seat reports a car theft on us (0x64BBBA)
     CallMethod<0x6D1610>(v, (CPed*)me);  // CVehicle::RemovePassenger
     alignas(4) uint8_t set[0x1C];
@@ -2643,8 +2686,11 @@ void Players::TakeWheelForScript(CPlayerPed* me) {
     set[0x18] = 1;                                       // m_bWarpingInToCar
     CallMethod<0x64B950, bool>((void*)set, (CPed*)me);   // ProcessPed
     CallVirtual<0, void>((void*)set, 0u);                // its destructor, not freed (its reference to the car goes)
+    if (v->Driver() == me) ResumeScriptAutopilot(v);
     m_wheelAskMs = 0;
-    LOGI("Our mission drives our player: at the wheel of %04X now", nv->netId);
+    m_lastSend = 0;  // broadcast our driver state immediately on this frame
+    LOGI("Our mission drives our player: at the wheel of %04X now (status %u, mission %u)", nv->netId, (unsigned)v->Status(),
+         (unsigned)Field<uint8_t>(v, 0x3BA));
 }
 
 // The other player's mission drives its player in the car we drive (TakeWheelForScript): ours moves over to a free seat,
@@ -2667,6 +2713,7 @@ void Players::HandleTakeWheel(uint8_t from, Reader& r) {
     if (seat < 0 && v->Matrix()) p = p - v->Matrix()->right * 2.0f;
     Cmd(0x0362).I(GetPedRef(me)).F(p.x).F(p.y).F(p.z + (seat >= 0 ? 1.0f : 0.0f)).Run();  // WARP_CHAR_FROM_CAR_TO_COORD
     if (seat >= 0) Cmd(0x0430).I(GetPedRef(me)).I(nv->handle).I(seat).Run();             // WARP_CHAR_INTO_CAR_AS_PASSENGER
+    m_lastSend = 0;  // notify the host immediately that the driver seat is free
     LOGI("Player %d's mission drives it in our car %04X: %s", from, netId, seat >= 0 ? "moved over" : "out, no free seat");
 }
 

@@ -206,16 +206,14 @@ float VehicleSteeringLockRad(CVehicle* v) {
 
 bool ApplyDriveControlOverride(CVehicle* v, bool playerDriver) {
     if (!g_driveOverride.active || g_driveOverride.playerDriver != playerDriver || !v) return false;
-    uint64_t now = NowMs();
-    if (now < g_driveOverride.updatedMs || (now - g_driveOverride.updatedMs) > kDriveOverrideTtlMs) {
-        g_driveOverride.active = false;
-        return false;
-    }
     if (GetVehicleRef(v) != g_driveOverride.handle) return false;
     if (playerDriver ? !PlayerCanDelegate(v) : (!v->Driver() || v->Driver()->IsPlayer())) {
         g_driveOverride.active = false;
         return false;
     }
+    // Stale after a long frame, not a takeover: it stays active, so the planner's next command is accepted.
+    uint64_t now = NowMs();
+    if (now < g_driveOverride.updatedMs || (now - g_driveOverride.updatedMs) > kDriveOverrideTtlMs) return false;
 
     float maxLock = VehicleSteeringLockRad(v);
     v->SteerAngle() = std::clamp(g_driveOverride.ctrl.steerAngle, -maxLock, maxLock);

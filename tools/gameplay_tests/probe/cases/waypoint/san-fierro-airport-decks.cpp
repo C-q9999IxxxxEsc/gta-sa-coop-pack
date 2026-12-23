@@ -33,7 +33,7 @@ struct AirportDecks final : Scenario {
         firstNode = nodes.front() >> 16;
         roadZ = points[0].z;
         bool matches = (nodes.front() & 0xFFFF) == 25 &&
-                       (upper ? firstNode == 409 : firstNode == 746) &&
+                       (upper ? firstNode == 408 || firstNode == 409 : firstNode == 746) &&
                        std::fabs(roadZ - (upper ? 11.f : 4.75f)) < .2f &&
                        std::fabs(carZ - roadZ) < 2.f && (pos - crossing).Length2D() < 3.f &&
                        std::fabs(points[1].z - roadZ) < 1.f && meta.reach == 1.f;

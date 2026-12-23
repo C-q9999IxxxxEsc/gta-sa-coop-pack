@@ -514,7 +514,8 @@ PlannerRuntimeOutput StepLivePlanner(sa::CVehicle* vehicle, const std::vector<dr
                                      float routeReach, uint32_t routeVersion, float targetX, float targetY,
                                      bool hurry, const PlannerSettings& settings, PlannerRuntimeState& state,
                                      uint32_t nowMs, bool forceReplan, bool recording) {
-    const auto config = MakePlannerConfig(settings, hurry);
+    auto config = MakePlannerConfig(settings, hurry);
+    config.searchOnWorker = true;
     return StepPlanner(SampleVehicle(vehicle, true), [&] {
         return SampleWorld(vehicle, route, routeReach, routeVersion, targetX, targetY,
                            state.frame + 1, nowMs, settings.predictionRangeM, state.scenery);

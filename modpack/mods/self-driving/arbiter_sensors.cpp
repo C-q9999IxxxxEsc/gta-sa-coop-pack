@@ -73,7 +73,7 @@ ArbiterSensors NearField::Sense(const Vehicle& ego, float dt) const {
     s.expectedSpeedMps = 1.5f * std::clamp(std::abs(ego.gas), 0.f, 1.f);
     s.clearAheadM = 24.f;
     s.clearBehindM = 10.f;
-    s.allowUnstick = complete_;
+    s.allowManoeuvre = complete_;
     auto car = MakeFootprint(footprint_, s.egoPos-XY(origin_), pose.headingRad, pose.position.z-origin_.z);
     for (size_t i = 0; i < boxes_.size(); ++i) {
         const auto& b = boxes_[i];

@@ -1,4 +1,4 @@
 {
   "live": {"trigger": "driver-seat AI shortcut + map waypoint", "verifier": "self_driving"},
-  "native": {"named": true, "optimized": true, "sources": ["config.cpp", "planner_driver.cpp", "live_planner.cpp", "recorder.cpp", "path_generation.cpp", "local_paths.cpp", "vehicle_physics.cpp", "world_prediction.cpp", "trajectory_planning.cpp", "trajectory_rollout.cpp", "planner_config.cpp", "planner_runtime.cpp", "plan_follower.cpp", "actor_tracker.cpp", "scenery.cpp", "arbiter_sensors.cpp", "driving_arbiter.cpp", "thread_planner.cpp", "unstick_planner.cpp"]}
+  "native": {"named": true, "optimized": true, "sources": ["config.cpp", "planner_driver.cpp", "live_planner.cpp", "recorder.cpp", "path_generation.cpp", "local_paths.cpp", "vehicle_physics.cpp", "world_prediction.cpp", "trajectory_planning.cpp", "trajectory_rollout.cpp", "planner_config.cpp", "planner_runtime.cpp", "plan_follower.cpp", "actor_tracker.cpp", "scenery.cpp", "arbiter_sensors.cpp", "driving_arbiter.cpp", "thread_planner.cpp", "push_planner.cpp", "manoeuvre_search.cpp", "manoeuvre_planner.cpp"]}
 }

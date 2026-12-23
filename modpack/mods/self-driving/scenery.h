@@ -53,6 +53,8 @@ public:
     void Observe(const WorldSnapshot& world);
     Entry* Find(const WorldObject& object);
     size_t Size() const { return entries_.size(); }
+    // Where the car has been, every 2 m: the ground there was good enough to drive on.
+    const std::vector<Vec3>& Trail() const { return trail_; }
     template<class F> void ForEach(F f) const { for (const auto& [key, entry] : entries_) f(entry); }
 
 private:
@@ -61,6 +63,7 @@ private:
         return {o.model.modelId, o.pose.position.x, o.pose.position.y, o.pose.position.z};
     }
     std::map<Key, Entry> entries_;
+    std::vector<Vec3> trail_;
 };
 
 } // namespace selfdrive::planning

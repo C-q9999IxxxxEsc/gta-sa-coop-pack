@@ -12,7 +12,7 @@
 
 namespace selfdrive::planning {
 
-enum class DrivingMode { Flow, Thread, Unstick };
+enum class DrivingMode { Flow, Thread, Manoeuvre };
 enum class Gear { Forward, Reverse };
 
 enum class SpeedProfileKind : uint8_t {
@@ -74,7 +74,7 @@ struct TrajectoryConfig {
     bool hardParkedVehicles = false;
     bool hardPeople = false;          // reject paths that hit a person or a player's vehicle
     bool hardStaticObstacles = true;
-    bool reverseOnStaticStall = true; // allow UNSTICK
+    bool reverseOnStaticStall = true; // allow manoeuvres that reverse
 
     // Soft desirability buffers & normalized weights
     float softStaticBufferM = 0.85f;

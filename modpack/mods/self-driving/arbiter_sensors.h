@@ -9,7 +9,7 @@ struct ArbiterSensors {
     float commandedThrottle{}, expectedSpeedMps{};
     float clearAheadM{}, clearBehindM{}, initialFixedGapM = 1e6f, vehicleGapM = 1e6f;
     bool obliqueNpcLock{};
-    bool allowUnstick = true;
+    bool allowManoeuvre = true;
 };
 
 struct FlowDiagnostics {

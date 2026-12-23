@@ -12,6 +12,7 @@ namespace coop::gps::logic {
 
 constexpr game::CRGBA kRed{225, 45, 45, 255};
 constexpr game::CRGBA kYellow{240, 200, 40, 255};
+constexpr game::CRGBA kClosedGrey{190, 190, 190, 255};
 constexpr float kArrivalRadius = 30.0f;
 constexpr float kDrivingArrivalRadius = 30.0f;
 constexpr float kOnFootArrivalRadius = 15.0f;
@@ -79,6 +80,7 @@ struct RouteSlot {
     const char* name = "";
     std::vector<drive::RoadPoint> nodes;  // nodes from the player's end
     std::vector<uint32_t> nodeAddrs;     // corresponding CNodeAddress values in ThePaths
+    std::vector<drive::RoadPoint> closed;  // from the end of `nodes` on, behind a closed road; mostly empty
     game::CVector2D target{};
     game::CRGBA colour{};
     game::CRGBA logged{0, 0, 0, 0};      // logged once per colour change, not every car
@@ -93,6 +95,7 @@ struct RouteSlot {
         on = false;
         nodes.clear();
         nodeAddrs.clear();
+        closed.clear();
         offAtSearch = 0.0f;
         reach = -1.0f;
         segment = -1;
@@ -164,6 +167,8 @@ struct IRoadGraph {
 struct PlannedRoute {
     std::vector<uint32_t> nodeAddrs;
     std::vector<drive::RoadPoint> positions;
+    // The rest of the way when a closed road ends `positions`, from that end on. The end is no node: kNoNode.
+    std::vector<drive::RoadPoint> closed;
     float reach = -1.0f;
     bool exactTarget = false;
 };

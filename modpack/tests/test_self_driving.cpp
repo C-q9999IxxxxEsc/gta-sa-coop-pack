@@ -107,6 +107,21 @@ void TestPlayerDriveHandoff() {
     assert(!result.usingDirectPhysics && !result.usingPlanner);
 }
 
+void TestStopsAtClosedRoad() {
+    PlannerDriverState state;
+    state.hasRoute = true;
+    state.route = {{0, 0, 10}, {0, 100, 10}, {0, 110, 10}};
+    state.routeReach = drive::kRoadClosed;
+    assert(!AtClosedRoad(state, {2, 50, 10}, 0));    // a long way to go
+    assert(!AtClosedRoad(state, {2, 98, 10}, 8));    // still rolling
+    assert(AtClosedRoad(state, {2, 98, 10}, .2f));   // held up 12 m before it
+    assert(AtClosedRoad(state, {2, 108, 10}, 3));
+    assert(AtClosedRoad(state, {2, 114, 10}, 3));    // past its end
+    assert(!AtClosedRoad(state, {60, 110, 10}, 0));  // on another road
+    state.routeReach = 1.f;
+    assert(!AtClosedRoad(state, {2, 110, 10}, 0));
+}
+
 // The raised barrier at the San Fierro crossing (-1988, -587), model 1374, 78 degrees up.
 void TestRaisedBarrier() {
     struct Fixture : sa::CEntity { unsigned char fields[0x100]; } barrier{};
@@ -3086,6 +3101,7 @@ int main() {
     TestSharedDefaults();
     TestPlayerDriveHandoff();
     TestRaisedBarrier();
+    TestStopsAtClosedRoad();
     TestLatticeNonfiniteInputs();
     TestStaticClearanceGracefulDegradation();
     TestRecordedDecks();

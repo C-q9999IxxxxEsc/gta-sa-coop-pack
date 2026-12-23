@@ -838,6 +838,84 @@ int main(int argc, char** argv) {
         assert(!far.exactTarget && far.reach > .3f && far.reach < .4f);
     }
 
+    if (cases("table-closed-road")) {
+        // North along x -2676 through the roadblock at y 1541, 20 m of which the car keeps clear.
+        const float z = 60;
+        Roads r;
+        const uint32_t south = r.Add({-2676, 1000, z}), a = r.Add({-2676, 1510, z}), b = r.Add({-2676, 1530, z});
+        const uint32_t c = r.Add({-2676, 1600, z}), pin = r.Add({-2676, 2000, z});
+        r.Join(south, a), r.Join(a, b), r.Join(b, c), r.Join(c, pin);
+        RoadState shut;
+        shut[Closure::Barriers2] = true;
+        const CVector car{-2676, 1010, z};
+        const CVector2D to{-2676, 2000};
+        auto plan = [&](const RoadNetwork& net, const RoadState& state, CVector from, float heading, uint32_t goal, CVector2D end) {
+            const RouteTable table = net.Build(goal, state);
+            return net.Route(table, net.Locate(table, -1, from, heading), from, end);
+        };
+        const RoadNetwork net = r.Network();
+        const PlannedRoute open = plan(net, {}, car, kNorth, pin, to);
+        assert(open.closed.empty() && open.exactTarget && (open.nodeAddrs == std::vector<uint32_t>{south, a, b, c, pin}));
+
+        // No other road: up to the roadblock, the stop two legs before the line, then the closed part to the pin.
+        const PlannedRoute cut = plan(net, shut, car, kNorth, pin, to);
+        assert((cut.nodeAddrs == std::vector<uint32_t>{south, a, kNoNode}) && cut.positions.size() == 3);
+        assert(std::fabs(cut.positions.back().y - 1521) < .1f && cut.closed.size() == 4);
+        assert(cut.closed.front().y == cut.positions.back().y && cut.closed.back().y == 2000);
+        assert(!cut.exactTarget && cut.reach > .5f && cut.reach < .6f);
+        // Standing there, and even closer: the end lies behind the car, not on the other side.
+        for (float y : {1521.f, 1529.f, 1538.f}) {
+            const PlannedRoute at = plan(net, shut, {-2676, y, z}, kNorth, pin, to);
+            assert(at.positions.size() >= 2 && !at.closed.empty() && at.positions.back().y < 1541);
+        }
+        // Behind the line it is no obstacle, in front of it on the way back it is.
+        assert(plan(net, shut, {-2676, 1560, z}, kNorth, pin, to).closed.empty());
+        const PlannedRoute back = plan(net, shut, {-2676, 1900, z}, kSouth, south, {-2676, 1000});
+        assert(std::fabs(back.positions.back().y - 1561) < .1f && !back.closed.empty());
+
+        // A 6 km way round is better than a closed road, and other closures do not matter.
+        const uint32_t w1 = r.Add({-5600, 1000, z}), w2 = r.Add({-5600, 2000, z});
+        r.Join(south, w1), r.Join(w1, w2), r.Join(w2, pin);
+        const RoadNetwork round = r.Network();
+        const PlannedRoute way = plan(round, shut, car, kNorth, pin, to);
+        assert(way.closed.empty() && (way.nodeAddrs == std::vector<uint32_t>{a, south, w1, w2, pin}));
+        RoadState other;
+        other[Closure::Barriers1] = other[Closure::AirportGates] = true;
+        assert(plan(round, other, car, kNorth, pin, to).nodeAddrs == open.nodeAddrs);
+    }
+
+    if (cases("table-script-switches")) {
+        // Two equal ways round a block. Scripts switch the first off: the box holds one node, the switch runs on to the
+        // junctions, as in the game.
+        Roads r;
+        const uint32_t south = r.Add({0, 0, 10}), fork = r.Add({0, 100, 10});
+        const uint32_t w1 = r.Add({-200, 100, 10}), w2 = r.Add({-200, 300, 10}), w3 = r.Add({-200, 500, 10});
+        const uint32_t e1 = r.Add({220, 100, 10}), e2 = r.Add({220, 500, 10}, node_flags::kSwitchedOff);
+        const uint32_t join = r.Add({0, 500, 10}), pin = r.Add({0, 900, 10});
+        r.Join(south, fork), r.Join(fork, w1), r.Join(w1, w2), r.Join(w2, w3), r.Join(w3, join);
+        r.Join(fork, e1), r.Join(e1, e2), r.Join(e2, join), r.Join(join, pin);
+        const RoadNetwork net = r.Network();
+        auto passes = [&](const RoadState& state, uint32_t node) {
+            const RouteTable table = net.Build(pin, state);
+            const auto route = net.Route(table, net.Locate(table, -1, {0, 20, 10}, kNorth), {0, 20, 10}, {0, 900});
+            assert(route.closed.empty() && route.exactTarget);
+            return std::count(route.nodeAddrs.begin(), route.nodeAddrs.end(), node) == 1;
+        };
+        const RoadSwitch west{-210, -190, 290, 310, 0, 20, true}, east{210, 230, 490, 510, 0, 20, false};
+        const auto off = net.SwitchedOff({{west}, {}});
+        assert(off[w1 >> 16] && off[w2 >> 16] && off[w3 >> 16] && off[fork >> 16] && off[join >> 16]);
+        assert(!off[south >> 16] && !off[pin >> 16] && !off[e1 >> 16] && off[e2 >> 16]);
+        assert(passes({}, w2));
+        assert(passes({{west, east}, {}}, e2));
+        // The last switch counts.
+        RoadSwitch westOn = west;
+        westOn.off = false;
+        assert(passes({{west, westOn}, {}}, w2));
+        // Only as slow as a quiet road: still used when it is the only one.
+        const RoadSwitch all{-300, 300, -50, 950, 0, 20, true};
+        assert(passes({{all}, {}}, w2));
+    }
+
     cases.Generate("property-quest-excludes-waypoint-blip", PropertyQuestExcludesWaypointBlip);
     cases.Generate("property-empty-route-retry", PropertyEmptyRouteRetry);
     cases.Generate("property-script-request-protection", PropertyScriptRequestProtection);

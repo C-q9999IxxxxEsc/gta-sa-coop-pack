@@ -16,6 +16,7 @@ struct RouteState {
     game::CRGBA colour{};
     uint32_t drawnFrames = 0;
     float reach = -1.0f;
+    size_t closedNodes = 0;  // of the grey part behind a closed road
 };
 
 struct State {

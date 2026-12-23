@@ -23,7 +23,7 @@ float Clamp(float value, float lo, float hi) {
 
 void AdoptRoute(PlannerDriverState& state, std::vector<drive::RoadPoint>&& route,
                 const DriveTarget& target, float reach, uint32_t nowMs, bool force) {
-    if (reach >= 1.f && Dist2D(route.back(), {target.x, target.y}) > 3.f &&
+    if (reach >= 1.f && reach != drive::kRoadClosed && Dist2D(route.back(), {target.x, target.y}) > 3.f &&
         Dist2D(route.back(), {target.x, target.y}) < 95.f) {
         route.push_back({target.x, target.y, route.back().z});
     }
@@ -180,6 +180,16 @@ bool ContinuesRoute(const std::vector<drive::RoadPoint>& current, const std::vec
         return false;
     };
     return startsWithin(next, current) || startsWithin(current, next);
+}
+
+bool AtClosedRoad(const PlannerDriverState& state, drive::RoadPoint position, float speedMps) {
+    const auto& route = state.route;
+    if (!state.hasRoute || state.routeReach != drive::kRoadClosed || route.size() < 2) return false;
+    const auto at = drive::MatchRoad(position, route, 0, route.size());
+    if (at.distance > 15.f) return false;
+    float left = Dist2D(at.point, route[at.segment + 1]);
+    for (size_t i = at.segment + 1; i + 1 < route.size() && left <= 15.f; ++i) left += Dist2D(route[i], route[i + 1]);
+    return left <= 3.f || (left <= 15.f && speedMps < .5f);
 }
 
 void ResetPlannerDriverState(PlannerDriverState& state) {

@@ -12,12 +12,15 @@ namespace drive {
 
 constexpr uint32_t Version = 1;
 
+// A route's reach when no open road leads to the target: the route ends in front of the closed road.
+constexpr float kRoadClosed = 2.0f;
+
 struct RouteMeta {
     uint8_t active;
     uint8_t pad[3];
     float targetX;
     float targetY;
-    float reach;  // [0..1] fraction of straight-line distance covered, or < 0 if none
+    float reach;  // [0..1] fraction of straight-line distance covered, < 0 if none, or kRoadClosed
 };
 
 struct ControlOverride {

@@ -102,6 +102,9 @@ bool IsDrivableGroundHit(float hitNormalZ, float hitZ, float vehicleZ, bool isVe
 // also appear at the far end.
 bool ContinuesRoute(const std::vector<drive::RoadPoint>& current, const std::vector<drive::RoadPoint>& next);
 
+// The route ends at a closed road and the car is there: at its end, or held up just before it.
+bool AtClosedRoad(const PlannerDriverState& state, drive::RoadPoint position, float speedMps);
+
 void ResetPlannerDriverState(PlannerDriverState& state);
 
 // Without usingDirectPhysics in the result, the car did not take the command and the trip must end.

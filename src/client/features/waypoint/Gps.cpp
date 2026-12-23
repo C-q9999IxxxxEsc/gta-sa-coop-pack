@@ -2,7 +2,8 @@
 // the other player's when there is none), in the colour of the player who set it when it chose one for its mark (10.11),
 // and yellow to the mission's destination. Both routes coexist when both targets are active so placing a map waypoint does
 // not override an active quest route. Routes are read out of a table of the time from every road of the map to the target
-// (RoadTable.h), made once per target from the installed nodes*.dat. Without those files, or when the game's loaded roads
+// (RoadTable.h), made once per target from the installed nodes*.dat, and again when a script opens or closes a road. A
+// route that must go through a closed road ends in front of it and goes on in grey. Without those files, or when the game's loaded roads
 // differ from them, they are planned via A* over ThePaths' loaded vehicle nodes instead, up to the furthest valid road
 // when a target lies outside loaded areas. Waypoints' hook of CRadar::DrawBlips draws them first, under blips.
 #include "features/waypoint/Gps.h"
@@ -237,28 +238,66 @@ NetworkPtr Network(bool* loading = nullptr) {
     return network;
 }
 
+// CStats::GetStatValue (0x558E40) and CIplStore's pool (FindIplSlot 0x404AC0, LoadIpl 0x406179 sets the loaded byte).
+bool IplLoaded(const char* name) {
+    const int slot = Call<0x404AC0, int>(name);
+    return slot >= 0 && Ref<uint8_t>(Ref<uintptr_t>(Ref<uintptr_t>(0x8E3FB0)) + (uintptr_t)slot * 0x34 + 0x2D) != 0;
+}
+
+RoadState ReadRoadState() {
+    constexpr uint32_t kMaxSwitches = 64;
+    constexpr int kFlyingSkill = 223, kAirportSkill = 180;  // main.scm's APGATE
+    RoadState out;
+    const uint32_t count = std::min(Ref<uint32_t>(kPaths + 0x3568), kMaxSwitches);  // m_nNumNodeSwitches
+    for (uint32_t i = 0; i < count; ++i) {
+        const uintptr_t s = kPaths + 0x356C + i * 0x1C;
+        if (!Ref<uint8_t>(s + 0x19)) continue;  // for people
+        out.switches.push_back({Ref<float>(s), Ref<float>(s + 4), Ref<float>(s + 8), Ref<float>(s + 12), Ref<float>(s + 16),
+                                Ref<float>(s + 20), Ref<uint8_t>(s + 0x18) != 0});
+    }
+    out[Closure::AirportGates] = Ref<int32_t>(0xB78E20 + kFlyingSkill * 4) < kAirportSkill;
+    out[Closure::Barriers1] = IplLoaded("BARRIERS1");
+    out[Closure::Barriers2] = IplLoaded("BARRIERS2");
+    return out;
+}
+
+std::shared_ptr<const RoadState> g_roadState;
+
+const std::shared_ptr<const RoadState>& CurrentRoadState() {
+    RoadState now = ReadRoadState();
+    if (!g_roadState || !(*g_roadState == now)) {
+        LOGI("GPS: airport gates %s, roadblocks %s and %s, %u road switches", now[Closure::AirportGates] ? "shut" : "open",
+             now[Closure::Barriers1] ? "up" : "gone", now[Closure::Barriers2] ? "up" : "gone", (unsigned)now.switches.size());
+        g_roadState = std::make_shared<const RoadState>(std::move(now));
+    }
+    return g_roadState;
+}
+
 // The last few targets' tables: the quest's, the waypoint's and a ride's are asked for in turn.
 struct TableEntry {
     uint32_t goal = kNoNode;
     uint64_t usedMs = 0;
+    std::shared_ptr<const RoadState> state;
     std::shared_future<TablePtr> table;
 };
 TableEntry g_tables[4];
 
 const std::shared_future<TablePtr>& Table(const NetworkPtr& network, uint32_t goal) {
+    const auto& state = CurrentRoadState();
     TableEntry* entry = &g_tables[0];
     for (TableEntry& e : g_tables) {
-        if (e.goal == goal && e.table.valid()) {
+        if (e.goal == goal && e.state == state && e.table.valid()) {
             entry = &e;
             break;
         }
         if (e.usedMs < entry->usedMs) entry = &e;
     }
-    if (entry->goal != goal || !entry->table.valid()) {
+    if (entry->goal != goal || entry->state != state || !entry->table.valid()) {
         entry->goal = goal;
-        entry->table = Background([network, goal]() -> TablePtr {
+        entry->state = state;
+        entry->table = Background([network, goal, state = state]() -> TablePtr {
             try {
-                return std::make_shared<const RouteTable>(network->Build(goal));
+                return std::make_shared<const RouteTable>(network->Build(goal, *state));
             } catch (const std::exception&) {
                 return nullptr;
             }
@@ -276,7 +315,7 @@ struct GoalChoice {
 
 enum class Lookup { Done, Pending, Unavailable };
 
-// The route from the table. `wait` for a caller that has no later try: about 10 ms, once per target.
+// The route from the table. `wait` for a caller that has no later try: about 10 ms, once per target and road change.
 Lookup ReadRoute(GoalChoice& choice, int& segment, const CVector& from, float headingRad, CVector2D to, bool wait,
                  PlannedRoute& out) {
     bool loading = false;
@@ -306,10 +345,17 @@ int g_driveSegment = -1;
 void SetRoute(RouteSlot& r, PlannedRoute&& planned, CVector2D to) {
     r.nodes = std::move(planned.positions);
     r.nodeAddrs = std::move(planned.nodeAddrs);
+    if (r.closed.empty() != planned.closed.empty()) {
+        if (planned.closed.empty()) LOGI("GPS (%s): an open road leads to %.0f, %.0f", r.name, to.x, to.y);
+        else LOGI("GPS (%s): the road to %.0f, %.0f is closed after %.0f, %.0f", r.name, to.x, to.y,
+                  planned.closed.front().x, planned.closed.front().y);
+    }
+    r.closed = std::move(planned.closed);
     float reach = r.nodes.size() >= 2 ? planned.reach : -1.0f;
     if (r.nodes.size() < 2) {
         r.nodes.clear();
         r.nodeAddrs.clear();
+        r.closed.clear();
     }
     if (std::fabs(reach - r.reach) > 0.05f || (reach < 0) != (r.reach < 0)) {
         if (reach < 0) LOGD("GPS (%s): no route to %.0f, %.0f", r.name, to.x, to.y);
@@ -338,7 +384,7 @@ bool Search(RouteSlot& r, GoalChoice& goal, const CVector& from, float headingRa
     PlannedRoute planned;
     switch (ReadRoute(goal, r.segment, from, headingRad, to, false, planned)) {
         case Lookup::Pending:
-            if (!sameTarget) r.nodes.clear(), r.nodeAddrs.clear();
+            if (!sameTarget) r.nodes.clear(), r.nodeAddrs.clear(), r.closed.clear();
             return false;
         case Lookup::Unavailable: SearchLoaded(r, from, to, sameTarget); return true;
         case Lookup::Done: break;
@@ -451,6 +497,7 @@ void DrawPath(const RouteSlot& r, drive::RoadPoint origin, float w) {
         Band(a, b, w, r.colour);
         a = b;
     }
+    for (i = 0; i + 1 < r.closed.size(); ++i) Band(ToRadar(XY(r.closed[i])), ToRadar(XY(r.closed[i + 1])), w, kClosedGrey);
 }
 
 class Gps : public Module {
@@ -566,7 +613,7 @@ void gps::DrawRoute(const game::CVector2D* remote, const game::CRGBA* remoteColo
 
 gps::State gps::DebugState() {
     auto snap = [](const RouteSlot& r) {
-        return gps::RouteState{r.on, r.nodes.size(), r.target, r.colour, r.drawnFrames, r.reach};
+        return gps::RouteState{r.on, r.nodes.size(), r.target, r.colour, r.drawnFrames, r.reach, r.closed.size()};
     };
     return gps::State{snap(g_quest), snap(g_waypoint), g_bothDrawnFrames};
 }
@@ -588,7 +635,7 @@ uint32_t gps::CopyWaypointRoute(drive::RoadPoint* outPoints, uint32_t capacity, 
         outMeta->active = ready ? 1u : 0u;
         outMeta->targetX = g_waypoint.target.x;
         outMeta->targetY = g_waypoint.target.y;
-        outMeta->reach = ready ? g_waypoint.reach : -1.0f;
+        outMeta->reach = !ready ? -1.0f : g_waypoint.closed.empty() ? g_waypoint.reach : drive::kRoadClosed;
     }
     if (!ready || !outPoints || capacity == 0) return 0u;
     uint32_t count = static_cast<uint32_t>(std::min<size_t>(g_waypoint.nodes.size(), capacity));
@@ -598,7 +645,7 @@ uint32_t gps::CopyWaypointRoute(drive::RoadPoint* outPoints, uint32_t capacity, 
 
 static uint32_t CopyPlanned(const PlannedRoute& planned, drive::RoadPoint* outPoints, uint32_t capacity, float* outReach) {
     if (planned.positions.size() < 2) return 0u;
-    if (outReach) *outReach = planned.reach;
+    if (outReach) *outReach = planned.closed.empty() ? planned.reach : drive::kRoadClosed;
     uint32_t count = static_cast<uint32_t>(std::min<size_t>(planned.positions.size(), capacity));
     std::copy_n(planned.positions.begin(), count, outPoints);
     return count;

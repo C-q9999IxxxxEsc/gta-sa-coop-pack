@@ -37,6 +37,7 @@ struct Session {
     int vehHandle = -1;
     bool hurry = false;
     bool refreshRoute = false;
+    bool roadClosed = false;  // why it stops
     DriveTarget target{};
     PlannerDriverState driver{};
     PlannerStepResult last{};
@@ -105,6 +106,11 @@ bool DestinationOnOtherLevel(CVehicle* vehicle) {
            std::fabs(vehicle->GetPosition().z - driver.route.back().z) > drive::kDeckTolerance;
 }
 
+bool AtClosedRoad(CVehicle* vehicle) {
+    const CVector pos = vehicle->GetPosition();
+    return selfdrive::AtClosedRoad(g_session.driver, {pos.x, pos.y, pos.z}, vehicle->MoveSpeed().Length() * 50.f);
+}
+
 float DistanceToTarget(CVehicle* vehicle) {
     const CVector pos = vehicle->GetPosition();
     return WaypointDistance(pos.x, pos.y, g_session.target.x, g_session.target.y);
@@ -159,6 +165,7 @@ bool UpdateWaypoint(CVehicle* vehicle) {
             if (WaypointDistance(x, y, g_session.target.x, g_session.target.y) > 15.f) {
                 SetTarget(x, y);
                 g_session.phase = Phase::Driving;
+                g_session.roadClosed = false;
             }
             return true;
         case WaypointState::MissingAutoClearedAtArrival:
@@ -191,13 +198,18 @@ void TickPlayerSession(CPed* me, uint32_t now, bool hurryPressed) {
     if (g_session.phase == Phase::Driving && !DestinationOnOtherLevel(vehicle) &&
         HasArrivedAtWaypoint(DistanceToTarget(vehicle), g_cfg.arrivalRadius)) {
         g_session.phase = Phase::Stopping;
+    } else if (g_session.phase == Phase::Driving && AtClosedRoad(vehicle)) {
+        g_session.phase = Phase::Stopping;
+        g_session.roadClosed = true;
     }
     const bool stopping = g_session.phase == Phase::Stopping;
     if (stopping) g_recorder.EndTrip();
     Step(vehicle, stopping ? RideDriveMode::HoldStopped : driveMode, now);
 
     if (!g_session.last.usingDirectPhysics) TakeOver(Takeover::ManualInput, now);
-    else if (stopping && vehicle->MoveSpeed().Length() * 50.f < .25f) EndSession("ARRIVED - AI DRIVE OFF");
+    else if (stopping && vehicle->MoveSpeed().Length() * 50.f < .25f) {
+        EndSession(g_session.roadClosed ? "ROAD CLOSED - CAN'T GET CLOSER" : "ARRIVED - AI DRIVE OFF");
+    }
 }
 
 HudPanel BuildPanel() {
@@ -268,6 +280,7 @@ void __cdecl ApiDrive(const api::Command* command, api::Status* out) {
     out->handbrake = step.handbrake;
     out->recording = g_recorder.Recording();
     out->destinationOnOtherLevel = DestinationOnOtherLevel(vehicle);
+    out->atClosedRoad = AtClosedRoad(vehicle);
     out->routeNodes = uint32_t(g_session.driver.route.size());
     out->steerAngle = step.steerAngle;
     out->gasPedal = step.gasPedal;

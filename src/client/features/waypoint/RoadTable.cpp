@@ -11,6 +11,7 @@ namespace {
 
 constexpr float kNoRoute = 1e30f;
 constexpr float kUTurnSeconds = 12.0f;
+constexpr float kClosedSeconds = 10000.0f;  // longer than any way round
 constexpr float kFollowDistance = 25.0f;   // beyond it the car has left the road it was on
 constexpr float kFollowAhead = 150.0f;     // more than a car drives between two searches
 constexpr float kNearestDistance = 100.0f;
@@ -42,9 +43,9 @@ struct AreaFile {
     }
 };
 
-float Speed(uint32_t flags) {
+float Speed(uint32_t flags, bool switchedOff) {
     if (IsDeadEndNode(flags)) return 5.0f;
-    if (IsSwitchedOffNode(flags)) return 8.0f;
+    if (switchedOff) return 8.0f;
     return ((flags >> node_flags::kTrafficLevelShift) & node_flags::kTrafficLevelMask) == node_flags::kTrafficLevelHighway
                ? 30.0f : 20.0f;
 }
@@ -191,9 +192,17 @@ RoadNetwork::RoadNetwork(RoadMap map) : map_(std::move(map)) {
             if (!IsValidRoadNode(link.to & 0xFFFFu, b.info.flags) || b.info.floodFill != a.info.floodFill) continue;
             const float dx = b.info.pos.x - a.info.pos.x, dy = b.info.pos.y - a.info.pos.y;
             const float length = std::max(0.1f, std::hypot(dx, dy));
-            float seconds = length / std::min(Speed(a.info.flags), Speed(b.info.flags));
-            if (link.lanesForward == 0u && link.lanesOpposite > 0u) seconds *= 16.0f;  // the wrong way on a one-way road
-            segments_.push_back({static_cast<int>(i), j, k, length, seconds, dx / length, dy / length});
+            const bool wrongWay = link.lanesForward == 0u && link.lanesOpposite > 0u;
+            segments_.push_back({static_cast<int>(i), j, k, length, dx / length, dy / length, wrongWay});
+            for (const ClosingLine& line : kClosingLines) {
+                const float ex = line.bx - line.ax, ey = line.by - line.ay, det = dx * ey - dy * ex;
+                if (std::fabs(det) < 1e-3f) continue;
+                const float ox = line.ax - a.info.pos.x, oy = line.ay - a.info.pos.y;
+                const float t = (ox * ey - oy * ex) / det, u = (ox * dy - oy * dx) / det;
+                const float z = a.info.pos.z + t * (b.info.pos.z - a.info.pos.z);
+                if (t >= 0.0f && t <= 1.0f && u >= 0.0f && u <= 1.0f && std::fabs(z - line.z) < 5.0f)
+                    crossings_.push_back({static_cast<int>(segments_.size()) - 1, t, line.closure});
+            }
         }
     }
     inFirst_.assign(nodes.size() + 1, 0u);
@@ -217,18 +226,77 @@ float RoadNetwork::TurnSeconds(int from, int to) const {
     return f.a == t.b ? kUTurnSeconds : BendSeconds(f.ux * t.ux + f.uy * t.uy);
 }
 
-RouteTable RoadNetwork::Build(uint32_t goal) const {
+// CPathFind::SwitchRoadsOffInAreaForOneRegion and SwitchOffNodeAndNeighbours (1.0 US 0x452820, 0x452160): the nodes in
+// the box, and from each the road on to both sides up to the next junction.
+std::vector<uint8_t> RoadNetwork::SwitchedOff(const RoadState& state) const {
+    const auto& nodes = map_.nodes_;
+    std::vector<uint8_t> off(nodes.size());
+    for (size_t i = 0; i < nodes.size(); ++i) off[i] = IsSwitchedOffNode(nodes[i].info.flags);
+    auto switchable = [&](int i) {
+        const uint32_t behaviour =
+            nodes[static_cast<size_t>(i)].info.flags >> node_flags::kBehaviourShift & node_flags::kBehaviourMask;
+        return behaviour != 1u && behaviour != node_flags::kBehaviourParking;
+    };
+    for (const RoadSwitch& s : state.switches) {
+        auto turn = [&](int i) {  // the neighbours it goes on to
+            const auto& node = nodes[static_cast<size_t>(i)];
+            off[static_cast<size_t>(i)] = s.off;
+            std::array<int, 2> ways{-1, -1};
+            size_t neighbours = 0, found = 0;
+            for (uint32_t k = node.first; k < node.first + node.count; ++k) {
+                const int j = map_.Index(map_.links_[k].to);
+                if (j < 0 || !switchable(j)) continue;
+                if (++neighbours > ways.size()) return std::array<int, 2>{-1, -1};
+                if ((off[static_cast<size_t>(j)] != 0) != s.off) ways[found++] = j;
+            }
+            return ways;
+        };
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const auto& p = nodes[i].info.pos;
+            if (p.x < s.minX || p.x > s.maxX || p.y < s.minY || p.y > s.maxY || p.z < s.minZ || p.z > s.maxZ) continue;
+            if (!switchable(static_cast<int>(i)) || (off[i] != 0) == s.off) continue;
+            for (int way : turn(static_cast<int>(i)))
+                while (way >= 0) way = turn(way)[0];
+        }
+    }
+    return off;
+}
+
+// From a share of the segment to the goal. A closed line behind the car is no obstacle.
+float RoadNetwork::SecondsFrom(const RouteTable& table, int segment, float t) const {
+    const auto s = static_cast<size_t>(segment);
+    const int c = table.crossing[s];
+    const bool passed = c >= 0 && t > crossings_[static_cast<size_t>(c)].t;
+    return table.seconds[s] - t * table.cost[s] - (passed ? kClosedSeconds : 0.0f);
+}
+
+RouteTable RoadNetwork::Build(uint32_t goal, const RoadState& state) const {
     RouteTable out;
     out.goal = goal;
     out.seconds.assign(segments_.size(), kNoRoute);
     out.next.assign(segments_.size(), -1);
+    out.cost.resize(segments_.size());
+    out.crossing.assign(segments_.size(), -1);
     const int g = map_.Index(goal);
     if (g < 0) return out;
+    const std::vector<uint8_t> off = SwitchedOff(state);
+    auto speed = [&](int node) {
+        return Speed(map_.nodes_[static_cast<size_t>(node)].info.flags, off[static_cast<size_t>(node)] != 0);
+    };
+    for (size_t i = 0; i < segments_.size(); ++i) {
+        const Segment& s = segments_[i];
+        out.cost[i] = s.length / std::min(speed(s.a), speed(s.b)) * (s.wrongWay ? 16.0f : 1.0f);
+    }
+    for (size_t i = 0; i < crossings_.size(); ++i)
+        if (state[crossings_[i].closure]) out.crossing[static_cast<size_t>(crossings_[i].segment)] = static_cast<int>(i);
+    auto whole = [&](int s) {
+        return out.cost[static_cast<size_t>(s)] + (out.crossing[static_cast<size_t>(s)] >= 0 ? kClosedSeconds : 0.0f);
+    };
     using Item = std::pair<float, int>;
     std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
     for (uint32_t k = inFirst_[static_cast<size_t>(g)]; k < inFirst_[static_cast<size_t>(g) + 1]; ++k) {
         const int s = in_[k];
-        open.push({out.seconds[static_cast<size_t>(s)] = segments_[static_cast<size_t>(s)].seconds, s});
+        open.push({out.seconds[static_cast<size_t>(s)] = whole(s), s});
     }
     while (!open.empty()) {
         const auto [seconds, s] = open.top();
@@ -237,7 +305,7 @@ RouteTable RoadNetwork::Build(uint32_t goal) const {
         const auto node = static_cast<size_t>(segments_[static_cast<size_t>(s)].a);
         for (uint32_t k = inFirst_[node]; k < inFirst_[node + 1]; ++k) {
             const int before = in_[k];
-            const float total = seconds + segments_[static_cast<size_t>(before)].seconds + TurnSeconds(before, s);
+            const float total = seconds + whole(before) + TurnSeconds(before, s);
             float& known = out.seconds[static_cast<size_t>(before)];
             if (total >= known) continue;
             known = total;
@@ -289,8 +357,7 @@ int RoadNetwork::Nearest(const RouteTable& table, const game::CVector& from, flo
     for (const Hit& hit : hits) {
         if (hit.at.off > nearest + kSameRoad) continue;
         const Segment& s = segments_[static_cast<size_t>(hit.segment)];
-        const float total = table.seconds[static_cast<size_t>(hit.segment)] - hit.at.t * s.seconds +
-                            BendSeconds(fx * s.ux + fy * s.uy);
+        const float total = SecondsFrom(table, hit.segment, hit.at.t) + BendSeconds(fx * s.ux + fy * s.uy);
         if (total < *seconds) *seconds = total, best = hit.segment;
     }
     return best;
@@ -310,8 +377,7 @@ int RoadNetwork::Locate(const RouteTable& table, int segment, const game::CVecto
         if (p.off >= keptOff - 0.5f) continue;
         kept = s;
         keptOff = p.off;
-        keptSeconds = table.seconds[static_cast<size_t>(s)] - p.t * at.seconds +
-                      (fx * at.ux + fy * at.uy < -0.7f ? kUTurnSeconds : 0.0f);
+        keptSeconds = SecondsFrom(table, s, p.t) + (fx * at.ux + fy * at.uy < -0.7f ? kUTurnSeconds : 0.0f);
     }
     float seconds = kNoRoute;
     const int best = Nearest(table, from, headingRad, &seconds);
@@ -331,9 +397,16 @@ PlannedRoute RoadNetwork::Route(const RouteTable& table, int segment, const game
     };
     put(segments_[static_cast<size_t>(segment)].a);
     bool complete = false;
+    int crossing = -1;    // the first closed line ahead
+    size_t closedLeg = 0;  // and the leg of the route it crosses
     for (int s = segment; out.positions.size() < kMaxRouteNodes; s = table.next[static_cast<size_t>(s)]) {
         const Segment& at = segments_[static_cast<size_t>(s)];
         const RoadLink& link = map_.links_[at.link];
+        const int c = table.crossing[static_cast<size_t>(s)];
+        if (crossing < 0 && c >= 0 && (s != segment || Project(s, from).t <= crossings_[static_cast<size_t>(c)].t)) {
+            crossing = c;
+            closedLeg = out.positions.size() - 1;
+        }
         auto& start = out.positions.back();
         start.laneOffset = ComputeRoadLaneOffset(link.lanesForward, link.lanesOpposite, link.medianWidth);
         start.forwardLanes = link.lanesForward;
@@ -351,6 +424,29 @@ PlannedRoute RoadNetwork::Route(const RouteTable& table, int segment, const game
     }
     RoadNodeInfo goal{};
     if (!map_.GetNode(table.goal, goal)) return {};
+    if (crossing >= 0) {
+        // The car stops short of the line, which may be some legs back, but not before the route begins.
+        const Crossing& line = crossings_[static_cast<size_t>(crossing)];
+        auto& all = out.positions;
+        size_t leg = closedLeg;
+        auto length = [&] { return std::max(0.1f, Dist(XY(all[leg]), XY(all[leg + 1]))); };
+        const float back = StopBefore(line.closure);
+        float along = line.t * length();
+        for (; along < back && leg > 0; along += length()) --leg;
+        const float t = std::max(along - back, std::min(1.0f, length() / 2.0f)) / length();
+        drive::RoadPoint stop = all[leg];
+        stop.x += t * (all[leg + 1].x - stop.x);
+        stop.y += t * (all[leg + 1].y - stop.y);
+        stop.z += t * (all[leg + 1].z - stop.z);
+        out.closed.assign(all.begin() + static_cast<std::ptrdiff_t>(leg), all.end());
+        out.closed.front() = stop;
+        all.resize(leg + 1);
+        all.push_back(stop);
+        out.nodeAddrs.resize(leg + 1);
+        out.nodeAddrs.push_back(kNoNode);
+        out.reach = std::clamp(1.0f - Dist(XY(stop), to) / std::max(Dist({from.x, from.y}, to), 1.0f), 0.0f, 1.0f);
+        return out;
+    }
     const float snap = Dist({goal.pos.x, goal.pos.y}, to);
     out.exactTarget = snap <= kExactGoalSnapLimit;
     // A route cut at kMaxRouteNodes still leads there: its end comes into reach as the car goes on.

@@ -7,8 +7,8 @@ namespace selfdrive::planning {
 using namespace collision;
 namespace {
 
-constexpr float kMarginM = .15f, kComfortM = .5f;   // to anything solid; closer than the second costs time
-constexpr float kForwardMps = 5.f, kReverseMps = 4.f, kShiftSec = 1.f, kSteerSec = .06f, kNearSec = .15f;
+constexpr float kMarginM = .2f, kComfortM = .5f;   // to anything solid; closer than the second costs time
+constexpr float kForwardMps = 5.f, kReverseMps = 4.f, kShiftSec = 1.f, kSteerSec = .06f, kNearSec = .4f;
 constexpr float kGoalSideM = 1.2f, kGoalTurnRad = .3f, kRunOutM = 10.f; // free road needed beyond the end
 constexpr float kGuessMps = 5.f, kTurnSec = .9f;      // per radian still to turn
 constexpr float kGuessWeight = 1.3f;                 // over 1: a slightly longer way, found much sooner

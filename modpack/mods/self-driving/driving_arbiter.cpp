@@ -107,7 +107,7 @@ bool DrivingSupervisor::NeedsReplan(const Vehicle& ego, uint32_t now, const Traj
 
 // Decide on one while driving away from the route. A car that cannot move at all is found out in Plan.
 bool DrivingSupervisor::WantsManoeuvre(const WorldSnapshot& world) {
-    constexpr uint32_t kAwayMs = 300;
+    constexpr uint32_t kAwayMs = 100;
     constexpr float kFastMps = 12.f; // it has to stop first
     if (!sensors_.allowManoeuvre || sensors_.egoSpeedMps > kFastMps || !RouteBehind(world)) {
         awayMs_.reset();

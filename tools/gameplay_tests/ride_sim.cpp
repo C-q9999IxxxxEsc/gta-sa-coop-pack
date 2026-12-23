@@ -239,7 +239,7 @@ struct VehicleTrack {
 
 // How other drivers follow the simulated car. Independent of our own tuning.
 constexpr float kTrafficGapM = .3f, kTrafficBrakeMps2 = 6.f, kTrafficHeadwaySec = .9f,
-                kTrafficStandstillM = 3.f, kTrafficAccelMps2 = 6.f, kTrafficSeesAcrossMps = 5.f;
+                kTrafficStandstillM = 3.f, kTrafficAccelMps2 = 6.f, kTrafficSeesAcrossMps = 7.f;
 
 struct ReactiveState {
     float trackTimeSec{};
@@ -491,7 +491,8 @@ void RunSimulation(RideReader in) {
                     // cars retain their recorded timing and right of way.
                     float alignment = Dot(egoBox.forward,cFwd);
                     // In GTA they brake for whatever is in their way, whichever way it faces
-                    // (SlowCarDownForOtherCar, 1.0 US 0x42D0E0). Here only while we are slow.
+                    // (SlowCarDownForOtherCar, 1.0 US 0x42D0E0). Here only at the speed
+                    // of a manoeuvre, so that crossing traffic does not save us from other mistakes.
                     const bool inTheWay = std::abs(st.speedMps) < kTrafficSeesAcrossMps;
                     if (v.hasDriver && cSpd > 0.f && dz < 3.f && fwdD > 0.f &&
                         (inTheWay || alignment > std::abs(Dot(egoBox.forward,cRight))) &&

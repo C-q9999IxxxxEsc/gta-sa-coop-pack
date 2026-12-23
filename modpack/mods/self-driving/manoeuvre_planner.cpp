@@ -1,21 +1,19 @@
 #include "manoeuvre_planner.h"
 #include "longitudinal_control.h"
-#include <chrono> // DBG
-#include <cstdio> // DBG
-#include <cstdlib> // DBG
 
 namespace selfdrive::planning {
 using namespace collision;
 namespace {
 
-constexpr float kForwardMps = 6.f, kReverseMps = 5.f, kBrakeMps2 = 5.f;
+constexpr float kForwardMps = 6.f, kReverseMps = 6.f, kBrakeMps2 = 6.f;
 constexpr float kRolloutSec = 3.f, kStepSec = .05f;
 constexpr float kLostM = 1.f, kLostRad = .5f;        // further off the path than this, search again
 constexpr float kClearM = .5f;                       // kept to whatever blocks the path
-constexpr uint32_t kReplaySearchMs = 250;            // a typical search in the game
-constexpr uint32_t kFixedBlockMs = 600, kTrafficBlockMs = 4000;
+constexpr uint32_t kReplaySearchMs = 100;            // most searches are done by the next replan
+constexpr uint32_t kFixedBlockMs = 300, kTrafficBlockMs = 4000;
 constexpr float kGoOnSec = 1.f;                      // GTA drivers stop for a car they would reach in about a second
 constexpr int kMaxSearches = 4;
+constexpr float kCreepMps = 3.f, kCreepBrakeMps2 = 2.f;
 constexpr float kRouteMps = 12.f;                    // what a metre less of the route is worth
 
 // Height of the ground, from where the car has been, the route and the car's own plane.
@@ -106,12 +104,18 @@ ManoeuvreProblem BuildManoeuvre(const WorldSnapshot& world, const SceneryMemory*
             if (std::none_of(world.objects.begin(), world.objects.end(), [&](const auto& seen) { return same(seen, *o); }))
                 object(*o);
     }
-    // Someone standing now can still be there when the car comes by. Whoever moves is left to the checks on the way.
+    // Someone standing or creeping up now can still be there when the car comes by. Whoever drives is left to the checks
+    // on the way.
     for (const auto& v : world.vehicles) {
         const auto& at = v.motion.pose;
-        if (v.motion.SpeedMps() > .5f || std::abs(at.position.z - pose.position.z) > 3.f) continue;
-        out.boxes.push_back(MakeFootprint(BoundsToPart(v.profile.bounds.value_or(DefaultEgoBounds())),
-                                          XY(at.position) - origin, at.headingRad, 0.f));
+        const float speed = v.motion.SpeedMps();
+        if (speed > kCreepMps || std::abs(at.position.z - pose.position.z) > 3.f) continue;
+        auto box = MakeFootprint(BoundsToPart(v.profile.bounds.value_or(DefaultEgoBounds())), XY(at.position) - origin,
+                                 at.headingRad, 0.f);
+        const float stopsIn = .5f * speed * speed / kCreepBrakeMps2;
+        box.center = box.center + box.forward * (.5f * stopsIn);
+        box.half.y += .5f * stopsIn;
+        if (speed < .5f || car.Gap(box) > 0.f) out.boxes.push_back(box);
     }
 
     float station = 0.f, end = 0.f; // along the route
@@ -178,12 +182,7 @@ void Manoeuvre::Search(const WorldSnapshot& world, const AxlePhysics& physics, c
             return;
         }
     }
-    const auto dbg0 = std::chrono::steady_clock::now(); // DBG
     job_->Run();
-    if (getenv("MDBG")) { // DBG
-        int shifts = 0; float len = 0; if (job_->path) for (size_t i = 1; i < job_->path->points.size(); ++i) { shifts += i > 1 && job_->path->points[i].reverse != job_->path->points[i-1].reverse; len += .8f; } // DBG
-        fprintf(stderr, "SEARCH t %u n %d at %.1f %.1f boxes %zu goals %zu ok %d expanded %d %.0f ms len %.0f shifts %d sec %.1f gear %d\n", world.gameMs, searches_, searchedAt_.x, searchedAt_.y, job_->problem.boxes.size(), job_->problem.goals.size(), job_->path.has_value(), job_->path ? job_->path->expanded : -1, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - dbg0).count(), len, shifts, job_->path ? job_->path->seconds : 0.f, blockedGear); // DBG
-    } // DBG
 }
 
 size_t Manoeuvre::LegEnd() const {
@@ -282,10 +281,10 @@ CandidateTrajectory Manoeuvre::Rollout(const Vehicle& ego, const AxlePhysics& ph
         const float want = std::clamp(std::atan(to.curvature * wheelbase) + back - gear * turn, -lock, lock);
         steer += std::clamp(want - steer, -steerRate * kStepSec, steerRate * kStepSec);
         // Turn the wheels before moving off, or the car runs wide of the arc.
-        const float top = std::abs(want - steer) > .15f && std::abs(v) < 1.f ? .5f : cruise;
+        const float top = std::abs(want - steer) > .1f && std::abs(v) < 1.f ? .2f : cruise;
         const bool stop = left <= .05f;
         const float wanted = stop ? 0.f : gear * std::min(top, std::sqrt(2.f * kBrakeMps2 * left));
-        const float accel = stop ? -v / kStepSec : std::clamp((wanted - v) * 4.f, -7.f, 7.f);
+        const float accel = stop ? -v / kStepSec : std::clamp((wanted - v) * 6.f, -8.f, 8.f);
         const float grade = grade0 * Dot(HeadingDir(heading), fwd);
         const auto pedals = ComputePedals(a, physics, grade, kStepSec, {
             .reverse = reverse, .stopTarget = stop, .accelMps2 = accel,
@@ -386,40 +385,47 @@ std::optional<DrivingPlan> Manoeuvre::Plan(const WorldSnapshot& world, const Wor
         driven.gear = reverse ? Gear::Reverse : Gear::Forward;
         return driven;
     };
-    bool fixed = false;
-    float stopAfterM = 1e6f;
-    for (int tries = 0; tries < 4; ++tries) {
-        auto driven = evaluate(stopAfterM, true);
-        const auto& f = driven.candidates.front().feasibility;
-        if (f.Feasible()) {
-            if (stopAfterM > .5f) blockedMs_ = 0;
-            return driven;
-        }
-        if (getenv("MDBG")) fprintf(stderr, "BLOCK t %u try %d stop %.1f viol %x static %.2f dyn %.2f actor %d kind %d clear %.2f at %.2f %.2f next %zu/%zu\n", world.gameMs, tries, stopAfterM, f.violations, f.firstStaticCollisionS, f.firstDynamicCollisionS, f.conflictActorHandle, int(f.conflictActorKind), f.minStaticClearanceM, at.x, at.y, next_, path_.size()); // DBG
-        if (!tries)
-            // Scenery, or someone who stands there and may be waiting for us in turn.
-            fixed = (f.violations & kInfeasibleStatic) != 0 ||
-                    (f.conflictActorKind == ActorKind::Vehicle &&
-                     std::any_of(world.vehicles.begin(), world.vehicles.end(), [&](const auto& v) {
-                         return v.handle == f.conflictActorHandle && v.motion.SpeedMps() < .3f;
-                     }));
-        float conflict = 0.f;
-        const float first = std::min(f.firstStaticCollisionS < 0.f ? 1e6f : f.firstStaticCollisionS,
-                                     f.firstDynamicCollisionS < 0.f ? 1e6f : f.firstDynamicCollisionS);
-        for (const auto& s : driven.candidates.front().trajectory.samples)
-            if (s.tSec < first) conflict = s.distanceM;
-        stopAfterM = std::min(stopAfterM, conflict) - kClearM;
-        if (stopAfterM < .3f) break;
+    auto driven = evaluate(1e6f, true);
+    const auto way = driven.candidates.front().feasibility;
+    if (way.Feasible()) {
+        blockedMs_ = 0;
+        return driven;
     }
-    if (!fixed && !evaluate(0.f, true).candidates.front().feasibility.Feasible()) {
-        // Already in someone's way: stopping there is no safer than clearing the road.
-        auto driven = evaluate(1e6f, false);
-        const auto& f = driven.candidates.front().feasibility;
-        if (f.Feasible() && (f.firstDynamicCollisionS < 0.f || f.firstDynamicCollisionS > kGoOnSec)) {
+    // Scenery, or someone who stands there and may be waiting for us in turn.
+    const bool fixed = (way.violations & kInfeasibleStatic) != 0 ||
+                       (way.conflictActorKind == ActorKind::Vehicle &&
+                        std::any_of(world.vehicles.begin(), world.vehicles.end(), [&](const auto& v) {
+                            return v.handle == way.conflictActorHandle && v.motion.SpeedMps() < .3f;
+                        }));
+    const auto standing = evaluate(0.f, true);
+    const auto& stand = standing.candidates.front().feasibility;
+    if (stand.Feasible()) {
+        // Go as far as it stays safe to stand.
+        auto collision = [](float at) { return at < 0.f ? 1e6f : at; };
+        const float first = std::min(collision(way.firstStaticCollisionS), collision(way.firstDynamicCollisionS));
+        float safe = 0.f, bad = 0.f;
+        for (const auto& s : driven.candidates.front().trajectory.samples)
+            if (s.tSec < first) bad = s.distanceM;
+        std::optional<DrivingPlan> best;
+        for (int tries = 0; tries < 4 && bad - safe > .3f; ++tries) {
+            const float middle = .5f * (safe + bad);
+            auto shorter = evaluate(middle, true);
+            if (shorter.candidates.front().feasibility.Feasible()) safe = middle, best = std::move(shorter);
+            else bad = middle;
+        }
+        if (safe > kClearM) {
+            blockedMs_ = 0;
+            return best;
+        }
+    } else if (!fixed && stand.firstDynamicCollisionS >= 0.f) {
+        // Already in someone's way: unless they reach us sooner, clearing the road is no worse than standing in it.
+        driven = evaluate(1e6f, false);
+        const auto& go = driven.candidates.front().feasibility;
+        if (go.Feasible() && (go.firstDynamicCollisionS < 0.f ||
+                              go.firstDynamicCollisionS >= std::min(kGoOnSec, stand.firstDynamicCollisionS))) {
             blockedMs_ = 0;
             return driven;
         }
-    }
     if (!blockedMs_) blockedMs_ = std::max(1u, world.gameMs);
     if (world.gameMs - blockedMs_ > (fixed ? kFixedBlockMs : kTrafficBlockMs)) return again(0);
     return plan;

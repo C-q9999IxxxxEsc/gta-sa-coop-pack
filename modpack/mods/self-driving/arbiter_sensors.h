@@ -7,7 +7,7 @@ struct ArbiterSensors {
     Vec2 egoPos;
     float headingRad{}, egoSpeedMps{}, dt{};
     float commandedThrottle{}, expectedSpeedMps{};
-    float clearAheadM{}, clearBehindM{}, initialFixedGapM = 1e6f, vehicleGapM = 1e6f;
+    float clearAheadM{}, vehicleGapM = 1e6f;
     bool obliqueNpcLock{};
     bool allowManoeuvre = true;
 };
@@ -28,10 +28,9 @@ class NearField {
     Vec3 origin_;
     SolidPart footprint_;
     std::vector<collision::Box2D> boxes_;
-    std::vector<collision::Box2D> rearTraffic_;
+    std::vector<collision::Box2D> traffic_;
     std::vector<size_t> probeBoxes_;
     size_t firstVehicle_{};   // boxes_ from here on are parked vehicles
-    size_t movingVehicles_{}; // rearTraffic_ up to here are vehicles, then people
     bool complete_{};
 public:
     void Refresh(const WorldSnapshot&);

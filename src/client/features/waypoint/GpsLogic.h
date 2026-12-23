@@ -87,6 +87,7 @@ struct RouteSlot {
     float reach = -1.0f;                 // share of the way the last route went (-1: none)
     uint64_t searchMs = 0;
     uint32_t drawnFrames = 0;
+    int segment = -1;                    // of the whole-map network, where the route starts (RoadTable.h)
 
     void Clear() {
         on = false;
@@ -94,6 +95,7 @@ struct RouteSlot {
         nodeAddrs.clear();
         offAtSearch = 0.0f;
         reach = -1.0f;
+        segment = -1;
     }
 };
 

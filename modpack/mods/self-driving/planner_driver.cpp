@@ -21,90 +21,53 @@ float Clamp(float value, float lo, float hi) {
     return std::max(lo, std::min(hi, value));
 }
 
-drive::RoadMatch MatchRoute(const PlannerVehiclePose& pose, const std::vector<drive::RoadPoint>& path,
-                            size_t hint) {
-    drive::RoadPoint point{pose.x, pose.y, pose.z};
-    auto match = drive::MatchRoad(point, path, hint > 3 ? hint - 3 : 0, hint + 14);
-    if (match.distance > 22.f) match = drive::MatchRoad(point, path, 0, path.size());
-    return match;
-}
-
-void CommitRoute(PlannerDriverState& state, std::vector<drive::RoadPoint>&& route,
-                 const DriveTarget& target, float reach, uint32_t nowMs) {
-    if (reach >= 1.f && route.size() >= 2 &&
-        Dist2D(route.back(), {target.x, target.y}) > 3.f &&
+void AdoptRoute(PlannerDriverState& state, std::vector<drive::RoadPoint>&& route,
+                const DriveTarget& target, float reach, uint32_t nowMs, bool force) {
+    if (reach >= 1.f && Dist2D(route.back(), {target.x, target.y}) > 3.f &&
         Dist2D(route.back(), {target.x, target.y}) < 95.f) {
         route.push_back({target.x, target.y, route.back().z});
     }
-    state.cachedRoute = std::move(route);
-    state.lastClosestSeg = 0;
-    state.routeLocked = true;
-    state.lockedRouteTarget = {target.x, target.y};
-    state.lockedRouteReach = reach;
-    state.routeLockedMs = nowMs;
-    state.offRouteSinceMs = 0;
+    const bool same = !force && state.hasRoute && ContinuesRoute(state.route, route);
+    state.route = std::move(route);
+    state.routeTarget = {target.x, target.y};
+    state.routeReach = reach;
+    state.hasRoute = true;
+    if (same) return;
+    state.routeSinceMs = nowMs;
     ResetLivePlanner(state.planner);
 }
 
 void RefreshRouteFromGps(const PlannerVehiclePose& pose, const DriveTarget& target,
                          PlannerDriverState& state, const drive::Api* driveApi,
                          uint32_t nowMs, bool forceRefresh) {
-    if (!target.valid) {
-        state.cachedRoute.clear();
-        state.routeLocked = false;
-        return;
-    }
-
-    if (state.routeLocked && state.cachedRoute.size() >= 2) {
-        const float crossTrackError = MatchRoute(pose, state.cachedRoute, state.lastClosestSeg).distance;
-        if (crossTrackError > 22.f) {
-            if (state.offRouteSinceMs == 0) state.offRouteSinceMs = nowMs;
-        } else {
-            state.offRouteSinceMs = 0;
-        }
+    if (state.hasRoute && Dist2D(state.routeTarget, {target.x, target.y}) > 15.f) {
+        state.hasRoute = false;
+        state.route.clear();
     }
 
     constexpr uint32_t kMaxPoints = 512;
     drive::RoadPoint points[kMaxPoints];
-    std::vector<drive::RoadPoint> candidate;
-    float candidateReach = -1.f;
+    uint32_t count = 0;
+    float reach = -1.f;
 
     if (driveApi && driveApi->copyWaypointRoute) {
         drive::RouteMeta meta{};
-        const uint32_t count = driveApi->copyWaypointRoute(points, kMaxPoints, &meta);
-        if (count >= 2 && meta.active &&
-            std::hypot(meta.targetX - target.x, meta.targetY - target.y) < 35.f) {
-            candidate.assign(points, points + count);
-            candidateReach = meta.reach;
-        }
+        count = driveApi->copyWaypointRoute(points, kMaxPoints, &meta);
+        if (!meta.active || std::hypot(meta.targetX - target.x, meta.targetY - target.y) >= 35.f) count = 0;
+        reach = meta.reach;
     }
 
-    const bool needFallbackPlan = candidate.size() < 2 &&
-        (forceRefresh || !state.routeLocked || state.cachedRoute.size() < 2 ||
-         state.lockedRouteReach < 1.f ||
-         (state.offRouteSinceMs != 0 && nowMs >= state.offRouteSinceMs &&
-          nowMs - state.offRouteSinceMs >= 500));
-    if (needFallbackPlan && driveApi && driveApi->planRoadRoute &&
+    if (count < 2 && driveApi && driveApi->planRoadRoute &&
         (forceRefresh || nowMs < state.lastRoutePlanMs || nowMs - state.lastRoutePlanMs >= 1000)) {
         state.lastRoutePlanMs = nowMs;
-        float reach = -1.f;
-        const uint32_t count = driveApi->planRoadRoute(
-            pose.x, pose.y, pose.z, target.x, target.y, points, kMaxPoints, &reach);
-        if (count >= 2) {
-            candidate.assign(points, points + count);
-            candidateReach = reach;
-        }
+        count = driveApi->planRoadRoute(pose.x, pose.y, pose.z, target.x, target.y, points, kMaxPoints, &reach);
     }
 
-    if (candidate.size() >= 2 &&
-        ShouldAdoptNewRoute(pose, target, state, candidate, candidateReach, nowMs, forceRefresh)) {
-        CommitRoute(state, std::move(candidate), target, candidateReach, nowMs);
-        return;
-    }
-
-    if (state.cachedRoute.size() < 2) {
+    if (count >= 2) {
+        AdoptRoute(state, {points, points + count}, target, reach, nowMs, forceRefresh);
+    } else if (!state.hasRoute) {
         // Keep a straight provisional route until the first GPS route is available.
-        state.cachedRoute = {{pose.x, pose.y, pose.z}, {target.x, target.y, pose.z}};
+        if (state.route.size() < 2) state.route = {{pose.x, pose.y, pose.z}, {target.x, target.y, pose.z}};
     }
 }
 
@@ -204,39 +167,14 @@ bool IsDrivableGroundHit(float hitNormalZ, float hitZ, float vehicleZ, bool isVe
     return hitZ < vehicleZ - 0.15f;
 }
 
-bool ShouldAdoptNewRoute(const PlannerVehiclePose& pose, const DriveTarget& target,
-                         const PlannerDriverState& state,
-                         const std::vector<drive::RoadPoint>& candidate, float candidateReach,
-                         uint32_t nowMs, bool forceRefresh) {
-    if (candidate.size() < 2) return false;
-    if (forceRefresh || !state.routeLocked || state.cachedRoute.size() < 2) return true;
-    if (Dist2D(state.lockedRouteTarget, {target.x, target.y}) > 15.f) return true;
-
-    const auto match = MatchRoute(pose, state.cachedRoute, state.lastClosestSeg);
-    if (std::fabs(match.point.z - pose.z) > drive::kDeckTolerance &&
-        MatchRoute(pose, candidate, 0).distance <= 12.f) return true;
-    if (match.distance > 22.f && state.offRouteSinceMs != 0 && nowMs >= state.offRouteSinceMs &&
-        nowMs - state.offRouteSinceMs >= 500) return true;
-    if (nowMs >= state.routeLockedMs && nowMs - state.routeLockedMs < 3000) return false;
-
-    const float currentEndToTarget = Dist2D(state.cachedRoute.back(), {target.x, target.y});
-    const float candidateEndToTarget = Dist2D(candidate.back(), {target.x, target.y});
-    const bool partialFrontier = (state.lockedRouteReach >= 0.f && state.lockedRouteReach < 0.95f) ||
-                                 currentEndToTarget > 25.f;
-    float remaining = Dist2D(match.point, state.cachedRoute[match.segment + 1]);
-    for (size_t i = match.segment + 1; i + 1 < state.cachedRoute.size() && remaining < 260.f; ++i)
-        remaining += Dist2D(state.cachedRoute[i], state.cachedRoute[i + 1]);
-    if (partialFrontier &&
-        (candidateEndToTarget + 15.f < currentEndToTarget ||
-         (remaining < 260.f && candidateReach > state.lockedRouteReach + 0.04f))) {
-        if (pose.forwardSpeedMps > 3.f) {
-            const float dx = candidate[1].x - candidate[0].x;
-            const float dy = candidate[1].y - candidate[0].y;
-            const float length = std::hypot(dx, dy);
-            if (length > 1e-3f && ((dx * pose.fwdX + dy * pose.fwdY) / length) < -0.35f)
-                return false;
-        }
-        return true;
+bool ContinuesRoute(const std::vector<drive::RoadPoint>& current, const std::vector<drive::RoadPoint>& next) {
+    if (next.size() < 2) return false;
+    auto same = [](const drive::RoadPoint& a, const drive::RoadPoint& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    for (size_t first = 0; first + 1 < current.size(); ++first) {
+        const size_t shared = std::min(current.size() - first, next.size());
+        size_t i = 0;
+        while (i < shared && same(current[first + i], next[i])) ++i;
+        if (i == shared) return true;
     }
     return false;
 }
@@ -271,11 +209,11 @@ PlannerStepResult TickLivePlannerDriver(sa::CVehicle* vehicle, int vehicleHandle
     RefreshRouteFromGps(pose, target, state, driveApi, nowMs, forceRouteRefresh);
 
     const auto planned = StepLivePlanner(
-        vehicle, state.cachedRoute, state.lockedRouteReach, state.routeLockedMs,
+        vehicle, state.route, state.routeReach, state.routeSinceMs,
         target.x, target.y, mode == RideDriveMode::DrivingHurry,
         config.planner, state.planner, nowMs, forceRouteRefresh, recorder != nullptr);
     result.usingPlanner = true;
-    result.usingGpsRoute = state.cachedRoute.size() >= 2 && state.routeLocked;
+    result.usingGpsRoute = state.hasRoute;
     result.targetSpeedMps = planned.targetSpeedMps;
     result.plannerCandidates = planned.candidateCount;
     result.plannerActors = planned.actorCount;

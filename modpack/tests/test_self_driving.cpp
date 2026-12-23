@@ -121,19 +121,6 @@ void TestRaisedBarrier() {
     assert(box.top > 6.f && box.center.y - box.half.y > -1.f);
 }
 
-PlannerVehiclePose MakeNorthPose(float x, float y, float speedMps) {
-    PlannerVehiclePose p{};
-    p.x = x;
-    p.y = y;
-    p.z = 1.0f;
-    p.fwdX = 0.0f;
-    p.fwdY = 1.0f;
-    p.rightX = 1.0f;
-    p.rightY = 0.0f;
-    p.forwardSpeedMps = speedMps;
-    return p;
-}
-
 void TestSteeringFan() {
     namespace p = selfdrive::planning;
     const auto generate = p::GeneratePaths;
@@ -3069,40 +3056,19 @@ void TestRoutes() {
     assert(!IsDrivableGroundHit(0.05f, 14.5f, 14.0f, false));
     assert(!IsDrivableGroundHit(0.95f, 14.2f, 14.0f, true));
 
-    PlannerDriverState routeState{};
-    DriveTarget farDest{0.0f, 500.0f, true};
-    std::vector<RoadPoint> routeA = {{0.0f, 0.0f}, {0.0f, 200.0f}, {0.0f, 500.0f}};
-    std::vector<RoadPoint> routeB = {{0.0f, 0.0f}, {80.0f, 100.0f}, {80.0f, 400.0f}, {0.0f, 500.0f}};
-    assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 5.0f, 12.0f), farDest, routeState,
-                               routeA, 1.0f, 1000, false));
-    routeState.cachedRoute = routeA;
-    routeState.routeLocked = true;
-    routeState.lockedRouteTarget = {0.0f, 500.0f};
-    routeState.lockedRouteReach = 1.0f;
-    routeState.routeLockedMs = 1000;
-
-    // Ignore GPS tie-breaks while committed to a valid route.
-    assert(!ShouldAdoptNewRoute(MakeNorthPose(2.0f, 40.0f, 15.0f), farDest, routeState,
-                                routeB, 1.0f, 6000, false));
-    DriveTarget newDest{200.0f, 500.0f, true};
-    assert(ShouldAdoptNewRoute(MakeNorthPose(2.0f, 40.0f, 15.0f), newDest, routeState,
-                               routeB, 1.0f, 2000, false));
-
-    // A genuine off-route interval bypasses the route-switch cooldown.
-    routeState.offRouteSinceMs = 1500;
-    assert(ShouldAdoptNewRoute(MakeNorthPose(30.0f, 100.0f, 12.0f), farDest, routeState,
-                               routeB, 1.0f, 2100, false));
-
-    // Extend a partial GPS frontier only when the replacement advances toward the goal.
-    routeState.cachedRoute = {{0.0f, 0.0f}, {0.0f, 150.0f}};
-    routeState.lockedRouteReach = 0.35f;
-    routeState.offRouteSinceMs = 0;
-    std::vector<RoadPoint> extendedForward = {{0.0f, 50.0f}, {0.0f, 300.0f}, {0.0f, 500.0f}};
-    std::vector<RoadPoint> extendedBackward = {{0.0f, 50.0f}, {0.0f, 10.0f}, {0.0f, 500.0f}};
-    assert(ShouldAdoptNewRoute(MakeNorthPose(0.0f, 50.0f, 15.0f), farDest, routeState,
-                               extendedForward, 0.95f, 6000, false));
-    assert(!ShouldAdoptNewRoute(MakeNorthPose(0.0f, 50.0f, 15.0f), farDest, routeState,
-                                extendedBackward, 0.95f, 6000, false));
+    // The GPS drops passed points and may reveal more of a long route. Neither restarts the planner.
+    const std::vector<RoadPoint> route = {{0, 0}, {0, 200}, {0, 500}, {80, 500}};
+    assert(ContinuesRoute(route, route));
+    assert(ContinuesRoute(route, {{0, 200}, {0, 500}, {80, 500}}));
+    assert(ContinuesRoute(route, {{0, 200}, {0, 500}, {80, 500}, {160, 500}}));
+    assert(!ContinuesRoute(route, {{0, 0}, {80, 100}, {80, 500}}));
+    assert(!ContinuesRoute(route, {{0, 200}, {0, 500}, {-80, 500}}));
+    assert(!ContinuesRoute(route, {{0, 200}, {0, 0}}));             // turned round
+    assert(!ContinuesRoute(route, {{0, 200, 8}, {0, 500, 8}}));     // the deck above
+    assert(!ContinuesRoute({}, route) && !ContinuesRoute(route, {}));
+    // Out and back on one road: past the tip only the way back is left.
+    const std::vector<RoadPoint> turnaround = {{0, 0}, {0, 100}, {0, 200}, {0, 100}, {0, 0}, {90, 0}};
+    assert(ContinuesRoute(turnaround, {{0, 200}, {0, 100}, {0, 0}, {90, 0}}));
 }
 
 }  // namespace

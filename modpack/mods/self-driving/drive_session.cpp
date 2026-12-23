@@ -101,8 +101,8 @@ void Step(CVehicle* vehicle, RideDriveMode mode, uint32_t now) {
 // The arrival radius ignores height, so a pin under a bridge must not end the trip on top of it.
 bool DestinationOnOtherLevel(CVehicle* vehicle) {
     const auto& driver = g_session.driver;
-    return driver.routeLocked && !driver.cachedRoute.empty() &&
-           std::fabs(vehicle->GetPosition().z - driver.cachedRoute.back().z) > drive::kDeckTolerance;
+    return driver.hasRoute && !driver.route.empty() &&
+           std::fabs(vehicle->GetPosition().z - driver.route.back().z) > drive::kDeckTolerance;
 }
 
 float DistanceToTarget(CVehicle* vehicle) {
@@ -268,7 +268,7 @@ void __cdecl ApiDrive(const api::Command* command, api::Status* out) {
     out->handbrake = step.handbrake;
     out->recording = g_recorder.Recording();
     out->destinationOnOtherLevel = DestinationOnOtherLevel(vehicle);
-    out->routeNodes = uint32_t(g_session.driver.cachedRoute.size());
+    out->routeNodes = uint32_t(g_session.driver.route.size());
     out->steerAngle = step.steerAngle;
     out->gasPedal = step.gasPedal;
     out->brakePedal = step.brakePedal;
@@ -378,7 +378,7 @@ int GetPlannerProbeState(probe::PlannerState* out) {
     out->actorCount = step.plannerActors;
     out->objectCount = step.plannerObjects;
     out->contactRiskCount = step.plannerContactRisks;
-    out->routeNodes = uint32_t(g_session.driver.cachedRoute.size());
+    out->routeNodes = uint32_t(g_session.driver.route.size());
     out->lastPlanMs = g_session.driver.planner.lastPlanMs;
     out->targetSpeedMps = step.targetSpeedMps;
     out->lateralErrorM = step.plannerLateralErrorM;
@@ -392,7 +392,7 @@ int GetSessionProbeState(probe::SessionState* out) {
     if (!out || out->size != sizeof(probe::SessionState)) return 0;
     *out = {sizeof(*out), uint8_t(g_session.phase), g_session.hurry, g_recorder.Recording(),
             g_session.last.usingDirectPhysics, g_session.vehHandle,
-            uint32_t(g_session.driver.cachedRoute.size())};
+            uint32_t(g_session.driver.route.size())};
     return 1;
 }
 

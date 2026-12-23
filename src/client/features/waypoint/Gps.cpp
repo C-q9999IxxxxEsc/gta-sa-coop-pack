@@ -1,14 +1,24 @@
 // The road routes on the radar in a car, as GTA V and the SA GPS mods draw them: red to the player's own waypoint (or to
 // the other player's when there is none), in the colour of the player who set it when it chose one for its mark (10.11),
 // and yellow to the mission's destination. Both routes coexist when both targets are active so placing a map waypoint does
-// not override an active quest route. Routes are planned via A* directly over ThePaths' loaded vehicle nodes (filtering
-// invalid, water, disabled, roadblock, non-road, and parking nodes, and pushing cleanly to the furthest valid road
-// frontier when a target lies outside loaded areas); Waypoints' hook of CRadar::DrawBlips draws them first, under blips.
+// not override an active quest route. Routes are read out of a table of the time from every road of the map to the target
+// (RoadTable.h), made once per target from the installed nodes*.dat. Without those files, or when the game's loaded roads
+// differ from them, they are planned via A* over ThePaths' loaded vehicle nodes instead, up to the furthest valid road
+// when a target lies outside loaded areas. Waypoints' hook of CRadar::DrawBlips draws them first, under blips.
 #include "features/waypoint/Gps.h"
 
+#include <windows.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <future>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include "common/lib/log/Log.h"
@@ -16,6 +26,7 @@
 #include "entities/player/Players.h"
 #include "entities/vehicle/Vehicles.h"
 #include "features/waypoint/GpsLogic.h"
+#include "features/waypoint/RoadTable.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
 #include "shared/lib/core/Core.h"
@@ -141,17 +152,158 @@ public:
     }
 };
 
-void Search(RouteSlot& r, const CVector& from, CVector2D to, bool sameTarget) {
-    // Keep the active route stable while still on-route so 1 Hz A* tie-breaks, corner-cutting,
-    // or brief overtaking / reversing maneuvers never make the radar GPS flicker onto another street.
-    bool locked = sameTarget && TrimOnRoute(r, {from.x, from.y, from.z});
-    float endDist = locked ? Dist(XY(r.nodes.back()), to) : 0.f;
-    if (locked && endDist <= 30.f && r.reach >= 1.f) return;
-    ThePathsGraph graph;
-    PlannedRoute planned = PlanRoadRoute(graph, from, to);
-    if (locked && (planned.positions.empty() ||
-                   (Dist(XY(planned.positions.back()), to) + 15.f >= endDist && planned.reach <= r.reach + .05f &&
-                    !(planned.exactTarget && r.reach < 1.f)))) return;
+using NetworkPtr = std::shared_ptr<const RoadNetwork>;
+using TablePtr = std::shared_ptr<const RouteTable>;
+
+// On its own thread, detached: one still running when the game exits must not hold the exit up.
+template <class Work>
+auto Background(Work work) {
+    auto task = std::make_shared<std::packaged_task<decltype(work())()>>(std::move(work));
+    auto result = task->get_future().share();
+    try {
+        std::thread([task] { (*task)(); }).detach();
+    } catch (const std::system_error&) {
+        (*task)();
+    }
+    return result;
+}
+
+template <class T>
+bool Ready(const std::shared_future<T>& f) {
+    return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+NetworkPtr ReadNetwork() {
+    try {
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring path(exe);
+        path = path.substr(0, path.find_last_of(L"\\/") + 1) + L"models\\gta3.img";
+        std::ifstream img(path.c_str(), std::ios::binary);
+        RoadMap map;
+        if (img && RoadMap::Read(img, map)) {
+            auto network = std::make_shared<const RoadNetwork>(std::move(map));
+            LOGI("GPS: the whole road map, %u segments", (unsigned)network->Segments());
+            return network;
+        }
+    } catch (const std::exception&) {
+    }
+    LOGW("GPS: no road files in models\\gta3.img, routes over the loaded roads only");
+    return nullptr;
+}
+
+std::shared_future<NetworkPtr> g_networkRead;
+bool g_networkRefused = false;               // the game's own roads differ from the files
+uint8_t* g_areasChecked[node_flags::kExteriorAreaCount] = {};
+
+// Road mods may give the game other roads than the archive holds (modloader): then its loaded ones are right.
+bool MatchesLoadedRoads(const RoadMap& map) {
+    ThePathsGraph live;
+    for (uint32_t area = 0; area < node_flags::kExteriorAreaCount; ++area) {
+        uint8_t* nodes = AreaNodes(area);
+        if (nodes == g_areasChecked[area]) continue;
+        g_areasChecked[area] = nodes;
+        if (!nodes) continue;
+        const uint32_t count = AreaNumVehicleNodes(area);
+        bool same = count == map.AreaSize(area);
+        for (uint32_t id = 0; same && id < count; ++id) {
+            RoadNodeInfo a, b;
+            same = live.GetNode(area | id << 16, a) && map.GetNode(area | id << 16, b) && a.pos.x == b.pos.x &&
+                   a.pos.y == b.pos.y && a.pos.z == b.pos.z && a.floodFill == b.floodFill &&
+                   (a.flags & node_flags::kNumLinksMask) == (b.flags & node_flags::kNumLinksMask);
+        }
+        if (same) continue;
+        LOGW("GPS: the game's roads of area %u are not those of models\\gta3.img, routes over the loaded roads only", area);
+        return false;
+    }
+    return true;
+}
+
+// Null while the files are being read (`loading`), and when they cannot be used.
+NetworkPtr Network(bool* loading = nullptr) {
+    if (loading) *loading = false;
+    if (g_networkRefused) return nullptr;
+    if (!g_networkRead.valid()) g_networkRead = Background(ReadNetwork);
+    if (!Ready(g_networkRead)) {
+        if (loading) *loading = true;
+        return nullptr;
+    }
+    NetworkPtr network = g_networkRead.get();
+    if (!network || !MatchesLoadedRoads(network->Map())) {
+        g_networkRefused = true;
+        g_networkRead = {};
+        return nullptr;
+    }
+    return network;
+}
+
+// The last few targets' tables: the quest's, the waypoint's and a ride's are asked for in turn.
+struct TableEntry {
+    uint32_t goal = kNoNode;
+    uint64_t usedMs = 0;
+    std::shared_future<TablePtr> table;
+};
+TableEntry g_tables[4];
+
+const std::shared_future<TablePtr>& Table(const NetworkPtr& network, uint32_t goal) {
+    TableEntry* entry = &g_tables[0];
+    for (TableEntry& e : g_tables) {
+        if (e.goal == goal && e.table.valid()) {
+            entry = &e;
+            break;
+        }
+        if (e.usedMs < entry->usedMs) entry = &e;
+    }
+    if (entry->goal != goal || !entry->table.valid()) {
+        entry->goal = goal;
+        entry->table = Background([network, goal]() -> TablePtr {
+            try {
+                return std::make_shared<const RouteTable>(network->Build(goal));
+            } catch (const std::exception&) {
+                return nullptr;
+            }
+        });
+    }
+    entry->usedMs = NowMs();
+    return entry->table;
+}
+
+struct GoalChoice {
+    CVector2D target{1e9f, 1e9f};
+    uint32_t goal = kNoNode;  // kNoNode: choose again
+    uint32_t made = kNoNode;  // the one the segment belongs to
+};
+
+enum class Lookup { Done, Pending, Unavailable };
+
+// The route from the table. `wait` for a caller that has no later try: about 10 ms, once per target.
+Lookup ReadRoute(GoalChoice& choice, int& segment, const CVector& from, float headingRad, CVector2D to, bool wait,
+                 PlannedRoute& out) {
+    bool loading = false;
+    const NetworkPtr network = Network(&loading);
+    if (!network) return loading ? Lookup::Pending : Lookup::Unavailable;
+    if (choice.goal == kNoNode || Dist(choice.target, to) > .5f) {
+        RoadNodeInfo start{};
+        network->Map().GetNode(SelectStartRoadNode(network->Map(), from), start);
+        const uint32_t goal = SelectTargetRoadNode(network->Map(), to, start.floodFill);
+        if (goal != choice.made) segment = -1;
+        choice = {to, goal, goal};
+    }
+    const auto& future = Table(network, choice.goal);
+    if (!wait && !Ready(future)) return Lookup::Pending;
+    const TablePtr table = future.get();
+    if (!table) return Lookup::Unavailable;
+    segment = network->Locate(*table, segment, from, headingRad);
+    out = network->Route(*table, segment, from, to);
+    // Far from every road that leads there: perhaps on another network now (an airfield's), with its own nearest goal.
+    if (drive::MatchRoad({from.x, from.y, from.z}, out.positions, 0, 2).distance > 30.f) choice.goal = kNoNode;
+    return Lookup::Done;
+}
+
+GoalChoice g_questGoal, g_waypointGoal, g_driveGoal;
+int g_driveSegment = -1;
+
+void SetRoute(RouteSlot& r, PlannedRoute&& planned, CVector2D to) {
     r.nodes = std::move(planned.positions);
     r.nodeAddrs = std::move(planned.nodeAddrs);
     float reach = r.nodes.size() >= 2 ? planned.reach : -1.0f;
@@ -165,6 +317,34 @@ void Search(RouteSlot& r, const CVector& from, CVector2D to, bool sameTarget) {
                   reach * 100.0f, to.x, to.y);
     }
     r.reach = reach;
+}
+
+void SearchLoaded(RouteSlot& r, const CVector& from, CVector2D to, bool sameTarget) {
+    // Keep the active route stable while still on-route so 1 Hz A* tie-breaks, corner-cutting,
+    // or brief overtaking / reversing maneuvers never make the radar GPS flicker onto another street.
+    bool locked = sameTarget && TrimOnRoute(r, {from.x, from.y, from.z});
+    float endDist = locked ? Dist(XY(r.nodes.back()), to) : 0.f;
+    if (locked && endDist <= 30.f && r.reach >= 1.f) return;
+    ThePathsGraph graph;
+    PlannedRoute planned = PlanRoadRoute(graph, from, to);
+    if (locked && (planned.positions.empty() ||
+                   (Dist(XY(planned.positions.back()), to) + 15.f >= endDist && planned.reach <= r.reach + .05f &&
+                    !(planned.exactTarget && r.reach < 1.f)))) return;
+    SetRoute(r, std::move(planned), to);
+}
+
+// False while the table is being made: try again at once.
+bool Search(RouteSlot& r, GoalChoice& goal, const CVector& from, float headingRad, CVector2D to, bool sameTarget) {
+    PlannedRoute planned;
+    switch (ReadRoute(goal, r.segment, from, headingRad, to, false, planned)) {
+        case Lookup::Pending:
+            if (!sameTarget) r.nodes.clear(), r.nodeAddrs.clear();
+            return false;
+        case Lookup::Unavailable: SearchLoaded(r, from, to, sameTarget); return true;
+        case Lookup::Done: break;
+    }
+    SetRoute(r, std::move(planned), to);
+    return true;
 }
 
 RequestRect EngineRequestRect() {
@@ -184,7 +364,7 @@ void ReleaseRequest() {
     g_requested = false;
 }
 void Request(const CVector& from, const CVector2D* targets, size_t count) {
-    if (count == 0) {
+    if (count == 0 || Network()) {  // the whole map needs none loaded
         ReleaseRequest();
         return;
     }
@@ -280,9 +460,11 @@ public:
     void OnGameShutdown() override {
         DropAll();
         g_partnerOn = false;
+        for (auto& nodes : g_areasChecked) nodes = nullptr;  // another game's areas may load at the same address
     }
 
     void OnPostProcess() override {
+        if (!g_networkRead.valid() && !g_networkRefused) Network();  // read long before the first route
         CPlayerPed* me = core::IsPlayerReady() ? FindPlayerPed(0) : nullptr;
         CVehicle* car = me ? me->VehicleIfIn() : nullptr;
         int type = car ? car->VehicleSubClass() : -1;
@@ -336,7 +518,10 @@ public:
         r.on = true;
         r.colour = target.colour;
         Request(from, activeTargets, activeCount);
-        Search(r, from, target.pos, sameTarget);
+        if (!Search(r, slot == SlotKind::Quest ? g_questGoal : g_waypointGoal, from, car->GetHeading(), target.pos, sameTarget)) {
+            if (!sameTarget) r.searchMs = 0;
+            return;
+        }
         r.offAtSearch = r.nodes.size() >= 2 ? drive::MatchRoad(position, r.nodes, 0, 16).distance : 0.f;
     }
 
@@ -411,6 +596,14 @@ uint32_t gps::CopyWaypointRoute(drive::RoadPoint* outPoints, uint32_t capacity, 
     return count;
 }
 
+static uint32_t CopyPlanned(const PlannedRoute& planned, drive::RoadPoint* outPoints, uint32_t capacity, float* outReach) {
+    if (planned.positions.size() < 2) return 0u;
+    if (outReach) *outReach = planned.reach;
+    uint32_t count = static_cast<uint32_t>(std::min<size_t>(planned.positions.size(), capacity));
+    std::copy_n(planned.positions.begin(), count, outPoints);
+    return count;
+}
+
 uint32_t gps::PlanRoadRouteNow(float fromX, float fromY, float fromZ, float toX, float toY, drive::RoadPoint* outPoints,
                                uint32_t capacity, float* outReach) {
     if (outReach) *outReach = -1.0f;
@@ -418,16 +611,17 @@ uint32_t gps::PlanRoadRouteNow(float fromX, float fromY, float fromZ, float toX,
 
     CVector from{fromX, fromY, fromZ};
     CVector2D target{toX, toY};
+    PlannedRoute planned;
+    // The callers drive the car the player sits in; the API does not pass its heading.
+    CPlayerPed* me = FindPlayerPed(0);
+    CVehicle* car = me ? me->VehicleIfIn() : nullptr;
+    if (car && (car->GetPosition() - from).Length() < 10.f &&
+        ReadRoute(g_driveGoal, g_driveSegment, from, car->GetHeading(), target, true, planned) == Lookup::Done)
+        return CopyPlanned(planned, outPoints, capacity, outReach);
     Request(from, &target, 1);
 
     ThePathsGraph graph;
-    PlannedRoute planned = PlanRoadRoute(graph, from, target);
-    if (planned.positions.size() < 2) return 0u;
-    if (outReach) *outReach = planned.reach;
-
-    uint32_t count = static_cast<uint32_t>(std::min<size_t>(planned.positions.size(), capacity));
-    std::copy_n(planned.positions.begin(), count, outPoints);
-    return count;
+    return CopyPlanned(PlanRoadRoute(graph, from, target), outPoints, capacity, outReach);
 }
 
 int gps::FindNearestRoadPoint(float x, float y, float z, float* outX, float* outY, float* outZ, float* outHeadingRad) {

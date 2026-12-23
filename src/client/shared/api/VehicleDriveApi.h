@@ -37,8 +37,8 @@ struct Api {
     // Returns the number of points written (up to capacity).
     uint32_t(__cdecl* copyWaypointRoute)(RoadPoint* outPoints, uint32_t capacity, RouteMeta* outMeta);
 
-    // Plans a road route directly over ThePaths using GpsLogic::PlanRoadRoute (also requests nodes ahead
-    // if safe to do so). Useful immediately on boarding or when radar GPS drawing is disabled.
+    // Plans a road route for the car the player sits in, from the whole-map table (RoadTable.h), or over the loaded
+    // roads without it. Useful immediately on boarding or when radar GPS drawing is disabled.
     // Returns the number of points written (up to capacity).
     uint32_t(__cdecl* planRoadRoute)(float fromX, float fromY, float fromZ, float toX, float toY,
                                      RoadPoint* outPoints, uint32_t capacity, float* outReach);

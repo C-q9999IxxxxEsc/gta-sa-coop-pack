@@ -150,6 +150,7 @@ inline UprightBox Upright(const Pose& pose, const SolidPart& part, Vec3 origin) 
 struct Knot {
     Vec2 p, tangent;
     float z{}, curvature{};
+    float station{};
 };
 
 struct Segment {
@@ -194,6 +195,22 @@ inline std::vector<Segment> Corridor(const RoadAhead& road, Vec3 origin, float p
         if (start > 0) result.push_back(std::move(seg));
     }
     return result;
+}
+
+// Height of the road nearest to a point. The station range keeps a ramp from taking the height
+// of the road it crosses.
+inline float RoadHeight(const std::vector<Segment>& segments, Vec2 p, float from = -1e6f, float to = 1e6f) {
+    float best = 1e12f, z = 0.f;
+    for (const auto& s : segments) {
+        if (s.end < from || s.start > to) continue;
+        const float along = std::clamp(Dot(p - s.origin, s.axis), 0.f, s.end - s.start);
+        const Vec2 aside = p - s.origin - s.axis * along;
+        const float d2 = Dot(aside, aside);
+        if (d2 >= best) continue;
+        best = d2;
+        z = s.z0 + (s.z1 - s.z0) * along / (s.end - s.start);
+    }
+    return z;
 }
 
 // Adjacent offset links need not meet at the GPS node. Join their lane
@@ -243,7 +260,7 @@ struct Guide {
         float fraction = (station - s->start) / (s->end - s->start);
         float speedSq = std::max(0.25f, Dot(first, first));
         return {p, tangent, s->z0 + (s->z1 - s->z0) * fraction,
-                Dot(Left(tangent), second) / speedSq};
+                Dot(Left(tangent), second) / speedSq, station};
     }
 };
 
@@ -279,7 +296,7 @@ struct Quintic {
 // Local builder only; no buffers or state survive the call. Integrate arc length
 // on a finer grid, then evaluate the polynomial at the requested spacing.
 struct Sampler {
-    Vec3 origin;
+    const std::vector<Segment>& road;
     float spacing;
     CandidatePath path;
     float distance{}, next{};
@@ -290,29 +307,33 @@ struct Sampler {
         Quintic curve(from, to, chord);
         int steps = std::max(12, static_cast<int>(std::ceil(3.f * chord / spacing)));
         Vec2 prev = from.p;
-        float dz = (to.z - from.z) / steps;
+        float prevZ = from.z;
         for (int i = 1; i <= steps; ++i) {
             float t = float(i) / steps;
             Vec2 point = curve.Position(t);
             Vec2 delta = point - prev;
+            // A long curve can span a crest or a dip, so follow the road instead of a line between its ends.
+            const float z = RoadHeight(road, point, from.station - 1.f, to.station + 1.f);
+            const float dz = z - prevZ;
             float ds = std::sqrt(Dot(delta, delta) + dz * dz);
             float end = distance + ds;
             if (!std::isfinite(end) || end > 1000.f) return false;
             while (next <= end || (last && i == steps && end - path.LengthM() > .001f)) {
                 float at = std::min(next, end);
-                float u = ds > 0 ? (i - 1 + (at - distance) / ds) / steps : t;
+                const float part = ds > 0 ? (at - distance) / ds : 1.f;
+                float u = (i - 1 + part) / steps;
                 Vec2 v = curve.Velocity(u);
                 float speed = Length(v);
                 if (!(speed > .0001f)) return false;
                 float curvature = Dot(Left(v), curve.Acceleration(u)) / (speed * speed * speed);
-                Vec2 xy = curve.Position(u) + XY(origin);
-                float z = origin.z + from.z + (to.z - from.z) * u;
-                path.points.push_back({{xy.x, xy.y, z}, std::atan2(-v.x, v.y), curvature, at});
+                Vec2 xy = curve.Position(u);
+                path.points.push_back({{xy.x, xy.y, prevZ + dz * part}, std::atan2(-v.x, v.y), curvature, at});
                 path.maxAbsCurvaturePerM = std::max(path.maxAbsCurvaturePerM, std::abs(curvature));
                 next += spacing;
             }
             distance = end;
             prev = point;
+            prevZ = z;
         }
         return true;
     }

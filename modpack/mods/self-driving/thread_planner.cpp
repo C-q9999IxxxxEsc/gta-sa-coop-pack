@@ -16,6 +16,13 @@ CandidatePaths SteeringFan(const WorldSnapshot& world, const GenerationConfig& c
     std::erase_if(fan, [](const auto& p) {
         return p.id.family != PathFamily::Straighten && p.id.family != PathFamily::Turn;
     });
+    // The fan is level, which on a hill makes walls out of the road ahead or drives over obstacles.
+    const Vec3 origin = world.ego.motion.pose.position;
+    const auto road = geometry::Corridor(world.road, origin, 30.f);
+    const float here = geometry::RoadHeight(road, {});
+    for (auto& path : fan)
+        for (auto& point : path.points)
+            point.position.z = origin.z - here + geometry::RoadHeight(road, XY(point.position)-XY(origin));
     return fan;
 }
 

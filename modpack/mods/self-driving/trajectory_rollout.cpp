@@ -469,7 +469,9 @@ LeaderInfo FindPathLeader(const CandidatePath& path, const WorldSnapshot& world,
 std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
                                                      const DrivingPlan* prev,
                                                      const TrajectoryConfig& cfg,
-                                                     const AxlePhysics& physics) {
+                                                     const AxlePhysics& physics,
+                                                     const RoadElevation& elevation,
+                                                     RoadElevation::Track height) {
     if (!prev || prev->status != PlanStatus::FeasibleOptimal || prev->gear != Gear::Forward) return std::nullopt;
     const auto* sel = prev->Selected();
     if (!sel || sel->trajectory.samples.size() < 2) return std::nullopt;
@@ -551,7 +553,7 @@ std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
     a.inertiaRatio = ego.transmissionInertiaRatio;
     a.inertiaSmooth = ego.transmissionAccelSmooth;
     float steer = ego.steerRad, distance = 0.f;
-    auto last = startOld;
+    float lastZ = ego.motion.pose.position.z, lastM = 0.f;
     cand.samples.push_back({0.f, ego.motion.pose.position, ego.motion.pose.headingRad,
                             static_cast<float>(a.speedMps), startOld.accelMps2,
                             startOld.curvaturePerM, steer, ego.gas, ego.brake, 0.f});
@@ -559,9 +561,14 @@ std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
     const float h = dt / subSteps;
     for (int k = 1; k <= numSteps; ++k) {
         auto ref = sampleOld(shiftSec + k * dt);
-        float grade = std::clamp((ref.position.z - last.position.z) /
-                                 std::max(.1f, ref.distanceM - last.distanceM), -.35f, .35f);
         auto s = ref;
+        // The old plan knows no road beyond its end. Kept again and again, the tail would run on level.
+        s.position.z = elevation.Advance(height, {ref.position.x, ref.position.y,
+                                                  ref.position.z + ego.motion.pose.position.z - startOld.position.z});
+        const float refM = ref.distanceM - startOld.distanceM;
+        const float grade = std::clamp((s.position.z - lastZ) / std::max(.1f, refM - lastM), -.35f, .35f);
+        lastZ = s.position.z;
+        lastM = refM;
         s.tSec = k * dt;
         double v0 = a.speedMps;
         for (int j = 0; j < subSteps; ++j) {
@@ -581,10 +588,8 @@ std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
         s.steerRad = steer;
         s.distanceM = distance;
         s.curvaturePerM = std::abs(a.speedMps) > .5 ? static_cast<float>(a.yawRateRadS / a.speedMps) : 0.f;
-        s.position.z += ego.motion.pose.position.z - startOld.position.z;
         cand.maxTrackingErrorM = std::max(cand.maxTrackingErrorM, Length(XY(s.position) - XY(ref.position)));
         cand.samples.push_back(s);
-        last = ref;
     }
     cand.remainingPathClearM -= std::max(0.f, cand.samples.back().distanceM + startOld.distanceM -
                                               oldSamples.back().distanceM);
@@ -700,7 +705,7 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
     }
 
     // Independently revalidate remaining tail of previous plan (if consistent)
-    if (auto tail = BuildPreviousTail(world, previousPlan, config, physics)) {
+    if (auto tail = BuildPreviousTail(world, previousPlan, config, physics, elevation, startHeight)) {
         out.push_back(std::move(*tail));
     }
 

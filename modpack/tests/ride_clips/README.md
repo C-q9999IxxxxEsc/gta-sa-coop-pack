@@ -29,5 +29,8 @@ The other clips, and `wrong`, belong to `test_ride_encounters.py`, which lists e
 in the recording. Names starting with `old-` are v10 rides, the rest v11. They are compressed with LZMA,
 which makes them about a third of the size that `ride_clip cut` writes.
 
+Clips near the bridge support at (-1830, -40) carry the heights of scenery above the ground,
+added with `python -m tools.gameplay_tests.ride_ground <clip> --instance <instance>`.
+
 The bridge captures include unfiltered traffic and have no command timeline.
 The ride clips retain commands between replans and omit recorded candidate paths.

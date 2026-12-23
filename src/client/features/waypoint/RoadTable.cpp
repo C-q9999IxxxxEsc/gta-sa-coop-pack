@@ -196,7 +196,7 @@ RoadNetwork::RoadNetwork(RoadMap map) : map_(std::move(map)) {
             segments_.push_back({static_cast<int>(i), j, k, length, dx / length, dy / length, wrongWay});
             for (const ClosingLine& line : kClosingLines) {
                 const float ex = line.bx - line.ax, ey = line.by - line.ay, det = dx * ey - dy * ex;
-                if (std::fabs(det) < 1e-3f) continue;
+                if (std::fabs(det) < 1e-3f || (IsGate(line.closure) && det < 0.0f)) continue;
                 const float ox = line.ax - a.info.pos.x, oy = line.ay - a.info.pos.y;
                 const float t = (ox * ey - oy * ex) / det, u = (ox * dy - oy * dx) / det;
                 const float z = a.info.pos.z + t * (b.info.pos.z - a.info.pos.z);

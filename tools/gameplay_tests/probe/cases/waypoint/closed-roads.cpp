@@ -19,7 +19,7 @@ struct ClosedRoads final : Scenario {
     static constexpr uint32_t kStreetNode = 505u << 16 | 25u;
     static constexpr int kFlyingSkill = 223;
 
-    int car = -1, oldSkill = 0, switched = 0;
+    int car = -1, oldSkill = 0, oldGate = 0, switched = 0;
     bool oldGps = true, prepared = false, streetOff = false;
     float endX = 0, endY = 0, reach = 0;
     size_t closedNodes = 0;
@@ -27,6 +27,8 @@ struct ClosedRoads final : Scenario {
     bool AllowInVehicle() const override { return true; }
 
     static void SetSkill(int value) { game::script::Cmd(0x0629).I(kFlyingSkill).I(value).Run(); }  // SET_INT_STAT
+
+    static int32_t& MissionGate() { return game::Ref<int32_t>(game::addr::ScriptSpace + 7200); }  // $7200
 
     // SWITCH_ROADS_OFF or SWITCH_ROADS_BACK_TO_ORIGINAL round the one node.
     static void Street(uint16_t opcode) {
@@ -66,8 +68,10 @@ struct ClosedRoads final : Scenario {
         oldGps = Cfg().gps;
         Cfg().gps = true;
         game::script::Cmd(0x0652).I(kFlyingSkill).Out(&oldSkill).Run();  // GET_INT_STAT
+        oldGate = MissionGate();
         prepared = true;
         SetSkill(0);
+        MissionGate() = 0;
         fixture.QuietStreet();
         fixture.Teleport({kCar.x + 3.0f, kCar.y, kCar.z});
         Setup("freeway", "a car on the freeway, the pin on the airfield", 15000, [this] {
@@ -83,6 +87,17 @@ struct ClosedRoads final : Scenario {
             if (!Route() || reach != drive::kRoadClosed || closedNodes < 2 ||
                 std::hypot(endX - kGateStop.x, endY - kGateStop.y) > 2.0f) return false;
             Record("ends at the gate");
+            MissionGate() = 1;
+            return true;
+        });
+        Wait("mission-gate", "Mike Toreno's gate is open at any skill", 4000, [this] {
+            if (!Route() || reach != 1.0f || closedNodes != 0) return false;
+            Record("goes through the mission's gate");
+            MissionGate() = oldGate;
+            return true;
+        });
+        Wait("gate-shut-again", "without the mission the gate is shut", 4000, [this] {
+            if (!Route() || reach != drive::kRoadClosed) return false;
             SetSkill(200);
             return true;
         });
@@ -118,6 +133,7 @@ struct ClosedRoads final : Scenario {
         if (streetOff) Street(0x091D);
         streetOff = false;
         SetSkill(oldSkill);
+        MissionGate() = oldGate;
         pedride::ClearMapWaypoint();
         Cfg().gps = oldGps;
     }

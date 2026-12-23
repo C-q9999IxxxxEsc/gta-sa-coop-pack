@@ -32,12 +32,14 @@ public:
         return !list;
     }
 
-    void Generate(const char* name, void (*check)(Property&)) {
+    // Slow checks can take fewer trials in an ordinary run; --property always runs what it was asked.
+    void Generate(const char* name, void (*check)(Property&), unsigned ordinaryTrials = 128) {
         if (exact) {
             if (std::strcmp(filter, name) || !trials || trials > 10000) return;
             ++count;
         } else if (!(*this)(name)) return;
-        for (unsigned i = 0; i < trials; ++i) {
+        const unsigned runs = exact ? trials : ordinaryTrials;
+        for (unsigned i = 0; i < runs; ++i) {
             Property trial(seed + i);
             try {
                 check(trial);

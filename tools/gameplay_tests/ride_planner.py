@@ -6,7 +6,7 @@ import re
 FAMILIES = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")
 PROFILES = ("cruise", "moderate", "slow", "follow", "comfort_stop", "emergency_stop", "prev_tail", "reverse_escape")
 STATUSES = ("feasible", "fallback", "none")
-MODES = ("FLOW", "THREAD", "UNSTICK")
+MODES = ("FLOW", "THREAD", "MANOEUVRE")
 
 
 def build_planner(name):
@@ -14,7 +14,7 @@ def build_planner(name):
     mod = native.ROOT / "modpack/mods/self-driving"
     sources = (
         "planner_config", "planner_runtime", "plan_follower", "trajectory_planning", "trajectory_rollout",
-        "actor_tracker", "arbiter_sensors", "driving_arbiter", "thread_planner", "unstick_planner",
+        "actor_tracker", "scenery", "arbiter_sensors", "driving_arbiter", "thread_planner", "push_planner", "manoeuvre_search", "manoeuvre_planner",
         "world_prediction", "local_paths", "path_generation", "vehicle_physics",
     )
     return native.compile_cached(name, [native.HERE / f"{name}.cpp", *(mod / f"{s}.cpp" for s in sources)],

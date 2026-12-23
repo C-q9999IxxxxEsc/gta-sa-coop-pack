@@ -105,7 +105,8 @@ command that will move it to the next tick.
   simulated displacement. The live and offline planners share the 3.5 m deck check.
   A rejected match leaves the car at its current elevation. The model has no ground
   mesh, suspension or free fall.
-- **Contact audit:** static objects must reach 45 cm above the vehicle bottom.
+- **Contact audit:** static objects count as in the planner: by their height above the ground if measured, otherwise from
+  45 cm above the vehicle bottom.
   An overlap deeper than 5 cm counts as contact. The audit
   observes the simulated pose independently of the planner's collision predictions.
   It applies no collision forces. After the recording ends, only static geometry remains.

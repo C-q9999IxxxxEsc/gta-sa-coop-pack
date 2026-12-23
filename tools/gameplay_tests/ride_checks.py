@@ -10,8 +10,8 @@ from .ride_sim import run_simulation, sim_exe
 from .ride_trajectories import run_batch
 from .ride_tune import OVERLAP_M, progress, separation, shipped
 
-# A retaining wall whose top is level with the road. Recorded cars drive over it, but the planner and the
-# simulator's audit treat it as solid.
+# A support whose top ends just under the road. Cars drive over it, but without heights above the ground
+# (ride_ground.py) the planner takes it for a wall.
 FALSE_WALL = 10754, (-1830., -40.), 60.
 LEVEL_M = 3.0             # height difference of actors on another level, as in the simulator's audit
 PEDESTRIAN = 0., 0., .35, .35
@@ -194,7 +194,7 @@ def nearest(snapshots, second):
 
 def drive(recording, starts):
     """Simulate from each start to the end of the clip, with full steering and yielding traffic."""
-    snapshots = without_false_wall(recording.snapshots())
+    snapshots = list(recording.snapshots())
     boxes, settings = footprints(snapshots), tuning()
     exe = sim_exe()  # once: parallel drives must not build it together
 
@@ -243,7 +243,7 @@ class Decision:
 
 def decisions(recording, handle, start, end):
     """Replan on the recorded poses, with planner history from the start of the clip, and compare with what happened."""
-    snapshots = without_false_wall(recording.snapshots())
+    snapshots = list(recording.snapshots())
     boxes, path = footprints(snapshots), track(snapshots, handle)
     model = next(v.profile.model_id for s in snapshots for v in s.vehicles if v.handle == handle)
     ego = boxes[snapshots[0].ego.profile.model_id]

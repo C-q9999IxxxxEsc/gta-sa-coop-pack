@@ -48,8 +48,8 @@ DECISIONS = {
 }
 FALSE_WALL = "downhill-r4", "stopped-r5"
 
-BROKEN = {*CRASHES, *LANES, *STUCK, *UTURNS, *WRONG_WAY, *DECISIONS, *FALSE_WALL} - {
-    "crest-new", "parked-hill"}
+BROKEN = {*CRASHES, *LANES, *STUCK, *UTURNS, *WRONG_WAY, *DECISIONS} - {
+    "crest-new", "parked-hill", "stuck-wall", "uturn-a", "uturn-b", "wrong"}
 
 
 class EncounterTests(unittest.TestCase):

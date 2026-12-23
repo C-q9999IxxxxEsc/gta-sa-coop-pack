@@ -39,6 +39,7 @@ class Native:
     fixture: Path | None
     replay: Replay | None = None
     mutations: tuple[Mutation, ...] = ()
+    optimized: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,7 @@ def live_suite(data, build, replay=None, deps=()):
 
 
 def native_suite(data, directory, entry, replay=None, *, common=None):
-    optional = ("named", "fixture", "mutations")
+    optional = ("named", "fixture", "mutations", "optimized")
     fields(data, ("sources",), optional + (("common",) if common else ()))
     names = filenames(data["sources"], r"[\w-]+(?:/[\w-]+)*\.cpp")
     sources = tuple(directory / name for name in names)
@@ -101,8 +102,9 @@ def native_suite(data, directory, entry, replay=None, *, common=None):
         shared = filenames(data.get("common", []), r"[\w-]+(?:/[\w-]+)*\.cpp")
         sources += tuple(common / name for name in shared)
     named = data.get("named", False)
-    if not isinstance(named, bool):
-        raise ValueError("named must be a boolean")
+    optimized = data.get("optimized", False)
+    if not isinstance(named, bool) or not isinstance(optimized, bool):
+        raise ValueError("named and optimized must be booleans")
     fixture = None
     if "fixture" in data:
         if named:
@@ -126,7 +128,7 @@ def native_suite(data, directory, entry, replay=None, *, common=None):
                 or spec["before"] == spec["after"]):
             raise ValueError(f"invalid mutation: {name}")
         mutations.append(Mutation(name, **(spec | {"source": directory / spec["source"]})))
-    return Native(directory, entry, sources, named, fixture, replay, tuple(mutations))
+    return Native(directory, entry, sources, named, fixture, replay, tuple(mutations), optimized)
 
 
 def discover(root=mod_registry.ROOT):

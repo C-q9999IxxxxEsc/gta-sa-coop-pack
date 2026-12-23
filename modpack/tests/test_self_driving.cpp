@@ -1,10 +1,13 @@
 #include <cassert>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "config.h"
@@ -21,6 +24,8 @@
 #include "world_prediction.h"
 #include "../../src/client/entities/vehicle/PlayerSteering.h"
 #include "../../src/client/shared/api/VehicleDriveApi.h"
+#include "NativeCases.h"
+#include "SelfDrivingProperties.h"
 
 namespace {
 
@@ -1146,7 +1151,7 @@ void TestStartInsideMargin() {
             namespace c = p::collision;
             const auto body = c::MakeFootprint(c::BoundsToPart(*w.ego.profile.bounds), {float(car.x),float(car.y)},
                                                float(car.headingRad), 0.f);
-            const c::Box2D box{{part.center.x,part.center.y},{1,0},{0,1},{part.half.x,part.half.y},-2.f,2.f};
+            const c::Box2D box{{part.center.x,part.center.y},{1,0},{0,1},{part.half.x,part.half.y},-2.f,2.f,1.55f};
             out.closestM = std::min(out.closestM, body.Gap(box));
             out.forwardM = float(car.y);
         }
@@ -1190,27 +1195,19 @@ void TestArbiterSensorsAndTransitions() {
     assert(!sense(1500).obliqueNpcLock);
     auto s = sense(1501);
     assert(s.obliqueNpcLock && std::abs(s.clearAheadM-2.f)<.001f);
-    assert(std::abs(s.initialFixedGapM-2.f)<.001f);
     car.motion.pose.position.x = .51f;
     assert(!sense(1600).obliqueNpcLock); // cumulative displacement, not frame-to-frame
     car.hasDriver = false;
     assert(sense(1700).obliqueNpcLock);
     car.motion.pose.position.z = 8.f;
     assert(sense(1800).clearAheadM > 18.f);
-    car.motion.pose.position = {0,-4.5f,0};
-    car.motion.pose.headingRad = 0.f;
-    assert(std::abs(sense(1900).clearBehindM-.5f)<.001f);
     world.vehicles.clear();
-    assert(sense(2000).clearBehindM > 5.f);
-    world.pedestrians.emplace_back().motion.pose.position.y = -2.9f;
-    assert(sense(2020).clearBehindM < .8f);
-    world.pedestrians.clear();
 
     p::DrivingArbiter arbiter;
     p::FlowDiagnostics flow{true,25.f,0.f};
     p::ThreadDiagnostics thread{true,true,7.f};
-    uint32_t now = 0;
-    auto tick = [&] { return arbiter.Update(s,flow,thread,now+=75); };
+    auto tick = [&] { return arbiter.Update(s,flow); };
+    auto stuck = [&] { return arbiter.Stuck(s,thread); };
     s = sense(2100);
     s.egoSpeedMps = 5.f;
     s.clearAheadM = 5.f;
@@ -1232,34 +1229,33 @@ void TestArbiterSensorsAndTransitions() {
     s.clearAheadM = 2.f;
     s.obliqueNpcLock = true;
     thread.hasLateralBypass = false;
-    assert(tick() == Mode::Unstick);
-    assert(arbiter.Retreat().targetReverseDistM == 3.f);
-    s.egoPos.x = .4f;
-    assert(tick() == Mode::Unstick && arbiter.Retreat().reversedDistM == 0.f);
-    s.egoPos.y = -1.f;
-    assert(tick() == Mode::Unstick);
-    s.egoPos.y = -3.f;
-    assert(tick() == Mode::Thread);
-    assert(tick() == Mode::Unstick && arbiter.Retreat().targetReverseDistM == 4.f);
+    assert(stuck());
+    s.egoSpeedMps = 1.f;
+    assert(!stuck());
+    s.egoSpeedMps = 0.f;
     thread.hasLateralBypass = true;
-    s.clearAheadM = 8.f;
-    assert(tick() == Mode::Thread);
-    s.egoPos.y += 1.6f;
-    assert(tick() == Mode::Thread && arbiter.Retreat().attempt == 0);
+    assert(!stuck());
+    thread.hasArcOver2_5m = false;
+    assert(stuck());
+    s.allowManoeuvre = false;
+    assert(!stuck());
+    s.allowManoeuvre = thread.hasArcOver2_5m = true;
 
     // Neither elapsed time nor rocking without drive effort is a physics snag.
-    for (int i=0; i<100; ++i) assert(tick() == Mode::Thread);
+    for (int i=0; i<100; ++i) tick();
+    assert(!stuck());
     s.commandedThrottle = 1.f;
     s.expectedSpeedMps = 1.f;
     s.dt = .075f;
-    for (int i=0; i<10; ++i) assert(tick() == Mode::Thread);
+    for (int i=0; i<10; ++i) tick();
+    assert(!stuck());
     s.egoSpeedMps = 1.6f;
-    assert(tick() == Mode::Thread);
+    tick();
     s.egoSpeedMps = 0.f;
-    for (int i=0; i<10; ++i) assert(tick() == Mode::Thread);
-    assert(tick() == Mode::Unstick);
-    assert(tick() == Mode::Unstick); // already-open road cannot cancel a snag immediately
-}
+    for (int i=0; i<10; ++i) tick();
+    assert(!stuck());
+    tick();
+    assert(stuck());}
 
 // Which stopped cars may be driven round or backed away from as if they were walls.
 void TestStoppedCars() {
@@ -1377,156 +1373,218 @@ void TestCrawlReturnsToLane() {
     assert(end.position.x > -13.f && end.headingRad < -.3f);
 }
 
-void TestStaticReverseRecovery() {
+// Drives the shared planner against walls with the car model.
+class Bay {
+    static void Turn(planning::Pose& pose, float heading) {
+        pose.headingRad = heading;
+        pose.forward = {-std::sin(heading),std::cos(heading),0};
+        pose.right = {std::cos(heading),std::sin(heading),0};
+    }
+public:
+    planning::WorldSnapshot world;
+    PlannerRuntimeState state;
+    PlannerConfig config = MakePlannerConfig();
+    planning::AxleState car;
+    uint32_t ms = 1000, route = 1;
+    float reversedM{}, topReverseMps{};
+
+    explicit Bay(std::vector<drive::RoadPoint> road, float y = 0.f, float heading = 0.f) {
+        config.searchOnWorker = false;
+        world.ego.profile.bounds = planning::Bounds{{-1,-2,-1},{1,2,1}};
+        world.ego.profile.wheelbaseM = 3.f;
+        world.ego.profile.steeringLockRad = .52f;
+        car.y = y;
+        car.headingRad = heading;
+        world.ego.motion.pose.position = {0,y,0};
+        Turn(world.ego.motion.pose,heading);
+        BuildLiveRoadAhead(world, road, 1,1, road.back().x,road.back().y);
+        world.objects.emplace_back().collisionEnabled = true;
+        world.objects.front().solids.emplace();
+    }
+    void Wall(planning::SolidPart part) { world.objects.front().solids->push_back(part); }
+    planning::DrivingMode Mode() const { return state.supervisor.Mode(); }
+    // Smallest distance to any wall.
+    float Gap() const {
+        namespace c = planning::collision;
+        const auto body = c::MakeFootprint(c::BoundsToPart(*world.ego.profile.bounds), {float(car.x),float(car.y)},
+                                           float(car.headingRad), 0.f);
+        float gap = 1e6f;
+        for (const auto& part : *world.objects.front().solids)
+            gap = std::min(gap, body.Gap({{part.center.x,part.center.y},{1,0},{0,1},{part.half.x,part.half.y},-2.f,2.f,1.55f}));
+        return gap;
+    }
+    void Step() {
+        const auto physics = planning::AdmiralAxlePhysics();
+        ms += 40;
+        world.gameMs = world.elapsedMs = ms;
+        world.frame = state.frame+1;
+        const auto step = StepPlanner(world.ego, [&] { return world; }, route, false, config, state, ms, false, false);
+        const double x = car.x, y = car.y;
+        car = planning::SimulateAxles(car, step.control, physics, .04);
+        const float heading = float(car.headingRad), speed = float(car.speedMps);
+        if (speed < 0.f) reversedM += float(std::hypot(car.x-x,car.y-y));
+        topReverseMps = std::max(topReverseMps,-speed);
+        world.ego.motion.pose.position = {float(car.x),float(car.y),0};
+        Turn(world.ego.motion.pose,heading);
+        world.ego.motion.velocityMps = {-std::sin(heading)*speed,std::cos(heading)*speed,0};
+        world.ego.motion.angularVelocityRadS.z = float(car.yawRateRadS);
+        world.ego.steerRad = float(step.control.steerRad);
+        world.ego.gas = float(step.control.gas);
+        world.ego.gear = car.gear;
+    }
+    // Runs until `done`, and returns the seconds it took.
+    template<class Done> float Until(float seconds, Done done, float least = -.06f) {
+        const uint32_t from = ms;
+        while (ms - from < uint32_t(seconds*1000.f)) {
+            if (done()) return (ms - from) * .001f;
+            Step();
+            assert(Gap() > least);
+        }
+        return 1e6f;
+    }
+};
+
+const std::vector<drive::RoadPoint> kTwoWayRoad{{-1.75f,-60,0,1.75f,1,1},{-1.75f,60,0}};
+
+void TestManoeuvre() {
     namespace p = selfdrive::planning;
-    p::WorldSnapshot w;
-    w.ego.profile.bounds = p::Bounds{{-1,-2,-1},{1,2,1}};
-    w.ego.profile.wheelbaseM = 3.f;
-    w.ego.profile.steeringLockRad = .52f;
-    BuildLiveRoadAhead(w, {{0,0,0,0,1,0},{0,60,0}}, 1,1,0,60);
-    auto& wall = w.objects.emplace_back();
-    wall.collisionEnabled = true;
-    auto& parts = wall.solids.emplace();
-    parts.push_back({{0,2.12f,0},{5,.1f,2},0}); // two centimetres off the nose
-    p::TrajectoryConfig cfg;
-    cfg.reverseOnStaticStall = true;
-    cfg.hardPredictedCollisions = false;
-    cfg.horizonSec = 2.5f;
-    const auto physics = p::AdmiralAxlePhysics();
-    p::DrivingSupervisor driver;
-    auto plan = [&](uint32_t time, const p::DrivingPlan* prev, const p::WorldPrediction& actors = {}) {
-        if (!prev) driver = {};
-        w.gameMs = time;
-        driver.Observe(w);
-        return driver.Plan(w, actors, {}, cfg, physics, prev);
-    };
-    auto reverse = [](const p::DrivingPlan& result) {
-        return result.status == p::PlanStatus::FeasibleOptimal && result.Selected() &&
-               result.Selected()->trajectory.profile == p::SpeedProfileKind::ReverseEscape;
-    };
-    const auto launch = plan(1000,nullptr);
-    assert(reverse(launch) && launch.Output().useRearAxleTracking);
-    assert(launch.candidates.size()==7 && launch.gear==p::Gear::Reverse);
-    assert(launch.Selected()->trajectory.samples[1].gas < 0.f);
-    assert(std::abs(launch.Selected()->trajectory.samples.back().speedMps)<.05f);
-    w.ego.motion.velocityMps.y = -.6f;
-    w.ego.motion.pose.position.y = -.06f;
-    const auto backing = plan(1075,&launch);
-    assert(reverse(backing) && backing.candidates.size()==7);
-    w.ego.motion.velocityMps.y = 1.f;
-    assert(!reverse(plan(1700,nullptr)));
-    w.ego.motion = {};
-    parts.push_back({{0,-2.35f,0},{5,.1f,2},0});
-    assert(!reverse(plan(1500,nullptr)) && !reverse(plan(1600,&launch)));
-    parts.back().center.y = -3.5f;
-    // 1.4 m behind the car: use it and stop short of the wall, then swing the nose with what is left.
-    const auto shortened = plan(1500,nullptr);
-    assert(reverse(shortened) && shortened.candidates.size()==7);
-    const float used = shortened.Selected()->trajectory.samples.back().distanceM;
-    assert(used > .8f && used < 1.2f);
-    parts.back().center.y = -2.5f; // only 40 cm
-    const auto wiggle = plan(1500,nullptr);
-    assert(!reverse(wiggle) || wiggle.Selected()->trajectory.samples.back().distanceM < .2f);
-    w.ego.motion = {};
-    // A post beside the rear blocks straight backing, leaving a turning arc.
-    parts.back() = {{1.1f,-5.f,0},{.1f,.1f,2},0};
-    const auto arc = plan(1500,nullptr);
-    assert(reverse(arc) && arc.Selected()->trajectory.pathId.maneuver != 0);
-    assert(arc.candidates.front().trajectory.pathId.maneuver == 0 &&
-           (arc.candidates.front().feasibility.violations & p::kInfeasibleStatic));
-    parts.pop_back();
-    p::WorldPrediction prediction;
-    prediction.actors.reserve(2);
-    auto& actor = prediction.actors.emplace_back();
-    actor.kind = p::ActorKind::Pedestrian;
-    actor.bounds = {{-.35f,-.35f,-1},{.35f,.35f,1}};
-    actor.modes.emplace_back().samples.push_back({0,{0,-3.15f,0}});
-    assert(!reverse(plan(1500,nullptr,prediction)) && !reverse(plan(1600,&launch,prediction)));
-    parts.front().center.y = 2.09f;
-    assert(reverse(plan(1500,nullptr))); // touching the wall must not trap the car
-    parts.front() = {{1.12f,-1,0},{.1f,.1f,2},0};
-    const auto forward = plan(1500,nullptr);
-    assert(forward.status==p::PlanStatus::FeasibleOptimal && !reverse(forward));
-    actor.modes.front().samples.front().position.y = 3.f;
-    assert(!reverse(plan(1500,nullptr,prediction))); // only traffic prevents a forward escape
-    actor.modes.front().samples.front().position.y = -3.15f;
-
-    // People behind both corners veto every arc without being straight behind. The
-    // latch must open when they leave, with the space behind unchanged.
-    parts.front() = {{0,2.12f,0},{5,.1f,2},0};
-    actor.modes.front().samples.front().position = {1.5f,-2.6f,0};
-    prediction.actors.push_back(actor);
-    prediction.actors.back().modes.front().samples.front().position.x = -1.5f;
-    auto beside = plan(1500,nullptr,prediction);
-    for (uint32_t t=1575;t<=3000;t+=75) {
-        assert(!reverse(beside) || beside.Selected()->trajectory.samples.back().distanceM < .02f);
-        beside = plan(t,&beside,prediction);
+    using Mode = p::DrivingMode;
+    // Two centimetres off a wall across the lane: back off once until 10 m of it are free, then go round.
+    {
+        Bay bay({{0,-40,0,0,1,0},{0,80,0}});
+        bay.Wall({{0,2.12f,0},{3,.1f,2},0});
+        assert(bay.Until(12.f, [&] { return bay.car.y > 10.; }) < 9.f);
+        assert(bay.reversedM > 1.f && bay.reversedM < 13.f);
     }
-    assert(driver.Mode()==p::DrivingMode::Thread);
-    beside = plan(3075,&beside);
-    beside = plan(3150,&beside);
-    assert(reverse(beside));
-    prediction.actors.pop_back();
-    prediction.actors.front().modes.front().samples.front().position = {0,-3.15f,0};
-
-    // Holding is feasible outside the margin, but a geometric deadlock
-    // immediately requests reverse. A crossing pedestrian alone does not.
-    parts.front() = {{0,3,0},{5,.1f,2},0};
-    const auto retreat = plan(2000,nullptr);
-    assert(reverse(retreat));
-    assert(!reverse(plan(3500,nullptr,prediction)));
-    w.coverage.objectsAtCapacity = true;
-    assert(!reverse(plan(3500,nullptr)));
-    w.coverage.objectsAtCapacity = false;
-    // Wasted reverse effort triggers a bounded wiggle without restarting it.
-    auto stuck = plan(3500,nullptr);
-    w.ego.gas = -.8f;
-    for (uint32_t t=3575;t<=7000;t+=75) {
-        stuck = plan(t,&stuck);
-        if (t>=5300) assert(!reverse(stuck));
+    // The end of a narrow alley: only a long way back leads to the road.
+    {
+        Bay bay({{8,-40,0,0,1,0},{8,80,0}});
+        bay.Wall({{0,2.5f,0},{2.3f,.1f,2},0});
+        for (float x : {-2.3f,2.3f}) bay.Wall({{x,-11.f,0},{.1f,13.5f,2},0});
+        assert(bay.Until(25.f, [&] { return bay.car.x > 6. && bay.car.y > 0.; }) < 20.f);
+        assert(bay.reversedM > 22.f && bay.topReverseMps < 6.5f);
     }
-    w.ego.gas = 0.f;
-    wall.collisionEnabled = false;
-    actor.modes.front().samples.front().position.y = 3.f;
-    assert(!reverse(plan(3500,nullptr,prediction)));
-    assert(!reverse(plan(3600,&retreat)));
-    wall.collisionEnabled = true;
-    cfg.reverseOnStaticStall = false;
-    assert(!reverse(plan(3500,nullptr)));
-    cfg.reverseOnStaticStall = true;
-
-    // Full control loop: clear the nose, restore normal margins, then brake
-    // and hand back to ordinary planning without another reverse launch.
-    parts.front().center.y = 2.12f;
-    p::AxleState car;
-    p::FollowState follower;
-    auto current = plan(1400,nullptr);
-    bool cleared = false, finished = false;
-    // The wall spans the road, so a later forward attempt may need a longer retreat.
-    for (uint32_t t=1500;t<=3800;t+=100) {
-        current = plan(t,&current);
-        assert(current.status==p::PlanStatus::FeasibleOptimal);
-        if (reverse(current)) {
-            assert(!finished);
-            if (driver.Sensors().initialFixedGapM >= cfg.hardStaticMarginM) cleared = true;
-        } else {
-            assert(cleared);
-            finished = true;
-        }
-        for (uint32_t dt : {0u,50u}) {
-            const auto follow = p::FollowPlan(w.ego,current.Output(),t+dt,0.f,follower,physics);
-            follower = follow.nextState;
-            car = p::SimulateAxles(car,follow.control,physics,.05);
-            w.ego.motion.pose.position = {float(car.x),float(car.y),0};
-            w.ego.motion.pose.headingRad = float(car.headingRad);
-            w.ego.motion.velocityMps.y = float(car.speedMps);
-            w.ego.steerRad = float(follow.control.steerRad);
-            w.ego.gear = car.gear;
-        }
+    // The route leads away behind the car: turn round, without waiting to be stuck.
+    {
+        Bay bay(kTwoWayRoad, 0.f, 3.1415927f);
+        assert(bay.Until(12.f, [&] { return std::abs(p::collision::WrapAngle(float(bay.car.headingRad))) < .5f; }) < 8.f);
+        assert(bay.Until(6.f, [&] { return bay.Mode() != Mode::Manoeuvre; }) < 6.f);
     }
-    assert(finished && car.y < -1. && car.speedMps > -.1);
+    // A new route to the same place does not interrupt it, another destination does.
+    {
+        Bay bay(kTwoWayRoad, 0.f, 3.1415927f);
+        assert(bay.Until(3.f, [&] { return std::abs(bay.car.speedMps) > 1.; }) < 3.f && bay.Mode() == Mode::Manoeuvre);
+        bay.world.road.revision = bay.world.road.routeVersion = bay.route = 2;
+        bay.Step();
+        bay.Step();
+        assert(bay.Mode() == Mode::Manoeuvre && std::abs(bay.car.speedMps) > 1.);
+        // The other lane leads straight on to the new place.
+        BuildLiveRoadAhead(bay.world, {{1.75f,60,0,1.75f,1,1},{1.75f,-260,0}}, 3,3, 1.75f,-260);
+        bay.route = 3;
+        bay.Until(.3f, [] { return false; });
+        assert(bay.Mode() != Mode::Manoeuvre);
+    }
+    // Someone behind the car: wait for them to leave, then go.
+    {
+        Bay bay({{0,-40,0,0,1,0},{0,80,0}});
+        bay.Wall({{0,2.12f,0},{5,.1f,2},0});
+        for (float x : {-2.3f,2.3f}) bay.Wall({{x,-11.f,0},{.1f,13.f,2},0});
+        auto& person = bay.world.pedestrians.emplace_back();
+        person.handle = 9;
+        person.motion.pose.position = {0,-3.f,0};
+        bay.Until(5.f, [] { return false; });
+        assert(bay.reversedM < .3f);
+        bay.world.pedestrians.clear();
+        bay.Until(6.f, [] { return false; });
+        assert(bay.reversedM > 5.f);
+    }
+    // Walled in: no way out, so no rocking to and fro. It finds one once a wall is gone.
+    {
+        Bay bay(kTwoWayRoad);
+        for (float y : {-3.f,3.f}) bay.Wall({{0,y,0},{4,.1f,2},0});
+        for (float x : {-2.f,2.f}) bay.Wall({{x,0,0},{.1f,4,2},0});
+        bay.Until(6.f, [] { return false; });
+        assert(std::abs(bay.car.y) < 1.2);
+        bay.world.objects.front().solids->erase(bay.world.objects.front().solids->begin()+1);
+        assert(bay.Until(8.f, [&] { return bay.car.y > 10.; }) < 8.f);
+    }
 }
 
+// Steps count by their height above the ground on either side.
+void TestManoeuvreSteps() {
+    namespace p = selfdrive::planning;
+    const auto physics = p::AdmiralAxlePhysics();
+    auto search = [&](float low, float high, float top, bool climb) {
+        Bay bay({{0,20,0,0,1,0},{0,80,0}});
+        for (float x : {-6.f,6.f}) bay.Wall({{x,0,0},{.1f,10,2},0});
+        bay.Wall({{0,-10,0},{6,.1f,2},0});
+        // The fourth side is the step.
+        bay.Wall({{0,10,top-1.f},{6,.1f,1.f},0,low,high});
+        auto problem = p::BuildManoeuvre(bay.world, nullptr, physics);
+        if (!climb) problem.boxes.insert(problem.boxes.end(), problem.steps.begin(), problem.steps.end());
+        return p::SearchManoeuvre(problem).has_value();
+    };
+    const float ground = -.9f; // below the origin of a car with these bounds
+    assert(search(.3f,.1f,ground+.3f,false));                                        // a curb
+    assert(!search(.37f,0.f,ground+.37f,false) && search(.37f,0.f,ground+.37f,true)); // only in need
+    assert(!search(.8f,0.f,ground+.8f,true));                                        // a retaining wall, from below
+    assert(!search(2.f,0.f,ground,true));                                            // and from above: a drop
+}
+
+void TestManoeuvreSearch() {
+    namespace p = selfdrive::planning;
+    namespace c = p::collision;
+    using namespace p::collision;
+    p::ManoeuvreProblem problem;
+    problem.car = {{0,0,0},{1,2,1}};
+    problem.goals.push_back({{3,-60},{0,1},120.f,10.f,10.f});
+    problem.boxes = {{{0,3},{1,0},{0,1},{2.f,.2f},-1,1,1}, {{-2,-4},{1,0},{0,1},{.1f,8.f},-1,1,1}};
+    const auto path = p::SearchManoeuvre(problem);
+    assert(path && !path->climbs && path->points.size() > 5);
+    const auto axle = [&](const p::ManoeuvrePoint& at) { return at.position + c::HeadingDir(at.headingRad)*problem.rearAxleYM; };
+    for (size_t i = 0; i < path->points.size(); ++i) {
+        const auto& at = path->points[i];
+        const auto car = c::MakeFootprint(problem.car, at.position, at.headingRad, 0.f);
+        for (const auto& box : problem.boxes) assert(car.Gap(box) > .15f);
+        assert(std::abs(at.curvature) <= problem.maxCurvature + 1e-4f);
+        if (!i) continue;
+        const auto& from = path->points[i-1];
+        assert(p::collision::Length(axle(at)-axle(from)) < p::kManoeuvreStepM + .01f);
+        const float ds = at.reverse ? -p::kManoeuvreStepM : p::kManoeuvreStepM;
+        assert(std::abs(p::collision::WrapAngle(at.headingRad-from.headingRad-at.curvature*ds)) < .001f);
+    }
+    const auto& end = path->points.back();
+    assert(!end.reverse && std::abs(end.position.x-3.f) < 1.3f && std::abs(end.headingRad) < .35f);
+
+    // It has to start the other way when the car is held in one direction.
+    problem.boxes.clear();
+    assert(!p::SearchManoeuvre(problem)->points[1].reverse);
+    problem.blockedGear = 1;
+    assert(p::SearchManoeuvre(problem)->points[1].reverse);
+
+    problem.goals.clear();
+    assert(!p::SearchManoeuvre(problem));
+    problem.goals.push_back({{200,0},{0,1},10.f,1.f,1.f}); // out of reach: every pose is tried
+    std::atomic<bool> cancel{true};
+    assert(!p::SearchManoeuvre(problem, &cancel));
+}
+
+// The game searches on a thread. It must give the same way out and stop when the ride ends meanwhile.
+void TestManoeuvreWorker() {
+    using Mode = planning::DrivingMode;
+    for (bool finish : {true,false}) {
+        Bay bay(kTwoWayRoad, 0.f, 3.1415927f);
+        bay.config.searchOnWorker = true;
+        assert(bay.Until(1.f, [&] { return bay.Mode() == Mode::Manoeuvre; }) < 1.f);
+        if (!finish) continue; // destroyed while the thread may still run
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (std::abs(bay.car.speedMps) < 1. && std::chrono::steady_clock::now() < until) {
+            bay.Step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        assert(bay.Until(12.f, [&] { return std::abs(planning::collision::WrapAngle(float(bay.car.headingRad))) < .5f; }) < 12.f);
+    }
+}
 void TestCliffCollision() {
     namespace p = selfdrive::planning;
     p::Pose pose;
@@ -1610,6 +1668,81 @@ void TestSolidsHugTheFace() {
     const std::array<p::Vec3,3> hill{{{-1410.84f,-835.05f,102.87f},{-1441.07f,-829.55f,75.86f},{-1410.59f,-827.79f,80.44f}}};
     assert(topAt(hill,-1424.f,-825.6f) < 0.f);
     assert(topAt(hill,-1424.f,-829.3f) > 79.f);
+}
+
+// Heights beside a wall decide what it is, so that planned heights a little off do not.
+void TestWallsBesideTheGround() {
+    namespace p = selfdrive::planning;
+    // A face along x with its top at `top`, with ground at `left` for y > 0 and `right` for y < 0.
+    auto measured = [](float top, std::optional<float> left, std::optional<float> right) {
+        p::SolidPart part{{0, 0, top - 2.f}, {5, .025f, 2}, 0.f};
+        p::MeasureSides(p::Pose{}, part, [&](float, float y, float z) {
+            const auto ground = y > 0 ? left : right;
+            return ground && *ground <= z ? ground : std::nullopt;
+        });
+        return part;
+    };
+    // The bottom of the car's box when it stands on the ground.
+    auto solid = [](const p::SolidPart& part, float top, float ground, float error = 0.f) {
+        return ground - p::kBoxBelowRoadM + error <= p::PassHeight(part, top);
+    };
+    // Model 10754, San Fierro: a support whose top ends just under the road on both sides.
+    const auto buried = measured(13.96f, 14.18f, 14.11f);
+    for (float error : {-1.f, 0.f, 1.f}) assert(!solid(buried, 13.96f, 14.18f, error));
+    // The tallest curb is driven over, from either side.
+    const auto curb = measured(.32f, .32f, 0.f);
+    for (float error : {-.3f, 0.f, .3f}) assert(!solid(curb, .32f, 0.f, error));
+    // Model 10044, a park: a step of .37 m blocks, but does not hold a car that is already on it.
+    const auto step = measured(6.19f, 6.19f, 5.82f);
+    for (float error : {-.5f, -.15f, 0.f, .15f}) assert(solid(step, 6.19f, 5.82f, error));
+    for (float error : {-.15f, 0.f, .5f}) assert(!solid(step, 6.19f, 6.19f, error));
+    // A retaining wall below the road: solid from below, and no wall for a car on the road planned 80 cm too low.
+    const auto retaining = measured(14.f, 14.f, 9.5f);
+    assert(solid(retaining, 14.f, 9.5f) && solid(retaining, 14.f, 9.5f, 2.f));
+    assert(!solid(retaining, 14.f, 14.f, -.8f) && solid(retaining, 14.f, 14.f, -1.5f));
+    // A wall with ground on both sides stays solid, also for a car planned a little too high.
+    const auto wall = measured(1.f, 0.f, 0.f);
+    assert(solid(wall, 1.f, 0.f, .6f) && !solid(wall, 1.f, 1.5f));
+    // Without ground on one side the old rule holds.
+    const auto unknown = measured(.4f, 0.f, std::nullopt);
+    assert(unknown.lowSideM < 0.f && !solid(unknown, .4f, 0.f, .1f) && solid(unknown, .6f, 0.f));
+}
+
+void TestSceneryMemory() {
+    namespace p = selfdrive::planning;
+    p::SceneryMemory memory;
+    p::WorldSnapshot w;
+    w.coverage.objectsM = 60;
+    auto object = [](int model, float y) {
+        p::WorldObject o;
+        o.model.modelId = model;
+        o.collisionEnabled = true;
+        o.pose.position = {0, y, 0};
+        o.solids = std::vector<p::SolidPart>{{{0, 0, 1}, {2, .1f, 1}, 0.f}};
+        return o;
+    };
+    auto at = [&](float y, std::vector<p::WorldObject> objects) {
+        w.ego.motion.pose.position = {0, y, 0};
+        w.objects = std::move(objects);
+        memory.Observe(w);
+        return memory.Size();
+    };
+    const auto wall = object(1, 0), lamp = object(2, 5);
+    assert(at(0, {wall, lamp}) == 2);
+    memory.Find(wall)->measured[0] = true;
+    assert(at(80, {}) == 2);                     // out of view, still known
+    assert(at(0, {wall, lamp}) == 2 && memory.Find(wall)->measured[0]);
+    assert(at(0, {wall}) == 1 && !memory.Find(lamp)); // knocked away while in view
+    assert(at(0, {wall, object(2, 6)}) == 2);    // the lamp lies elsewhere now
+    w.coverage.objectsAtCapacity = true;
+    assert(at(0, {wall}) == 2);                  // the game did not list everything
+    assert(at(101, {}) == 2 && at(110, {}) == 0);
+    // A new route forgets the plan, not the scenery.
+    selfdrive::PlannerRuntimeState state;
+    state.hasPlan = true;
+    state.scenery.Observe(w = p::WorldSnapshot{.objects = {wall}});
+    selfdrive::ResetLivePlanner(state);
+    assert(!state.hasPlan && state.scenery.Size() == 1);
 }
 
 void TestUphillLampPass() {
@@ -1781,13 +1914,16 @@ void TestLiveOvertake() {
                std::all_of(t.samples.begin(),t.samples.end(),[](auto s){return s.speedMps>=32.f;});
     }));
 
-    // A flat direct curve cannot skip through a crest on the GPS route.
+    // A long direct curve goes over a crest on the GPS route, not flat through it.
     w.vehicles.clear();
     BuildLiveRoadAhead(w,{{0,0,0,2.1f},{0,12,4,2.1f},{0,80,0}},1,2,0,80);
     const auto hill=p::BuildLattice(w,cfg);
     assert(!hill.paths.empty());
-    for (auto e : hill.edges)
-        if (e.from==0 && e.status==0) assert(hill.nodes[e.to].point.y<20);
+    for (const auto& path : hill.paths)
+        for (const auto& q : path.points) {
+            const float y=q.position.y, z=y<12 ? y/3 : 4*(80-y)/68;
+            assert(std::abs(q.position.z-w.ego.motion.pose.position.z-z)<.1f);
+        }
 }
 
 
@@ -2474,85 +2610,6 @@ void TestTrackingCosts() {
     }
 }
 
-void TestReverseEscapeRollout() {
-    namespace p = selfdrive::planning;
-    p::TrajectoryConfig cfg;
-    cfg.dtSec = .05f;
-    cfg.horizonSec = 2.5f;
-    auto physics = p::AdmiralAxlePhysics();
-    p::WorldSnapshot w;
-    p::NearField field;
-    p::UnstickState retreat;
-    auto straight = [&](float speed, float grade) {
-        w.ego.motion.velocityMps.y = speed;
-        w.ego.motion.pose.forward.z = grade / std::sqrt(1.f + grade * grade);
-        field.Refresh(w);
-        auto plan = p::PlanUnstick(w, {}, cfg, physics, field, retreat);
-        for (auto& c : plan.candidates) {
-            if (c.trajectory.profile == p::SpeedProfileKind::ReverseEscape && c.trajectory.pathId.maneuver == 0)
-                return std::move(c.trajectory);
-        }
-        assert(false && "missing straight reverse escape");
-        return p::CandidateTrajectory{};
-    };
-
-    const auto rolling = straight(.8f, 0.f);
-    assert(rolling.samples[1].brake > 0.f && rolling.samples[1].gas == 0.f);
-    bool reversed = false;
-    for (size_t i = 1; i < rolling.samples.size(); ++i) {
-        if (rolling.samples[i].gas < 0.f) {
-            assert(rolling.samples[i-1].speedMps <= .1f && rolling.samples[i].brake == 0.f);
-            reversed = true;
-        }
-    }
-    assert(reversed && std::abs(rolling.samples.back().speedMps) < .05f);
-
-    const auto flat = straight(-1.f, 0.f);
-    const auto uphill = straight(-1.f, -.25f);
-    const auto downhill = straight(-1.f, .25f);
-    assert(uphill.samples[1].gas < -.45f && uphill.samples[1].gas < flat.samples[1].gas);
-    assert(downhill.samples[1].gas == 0.f && downhill.samples[1].brake > 0.f);
-    assert(uphill.samples[1].position.z > 0.f && downhill.samples[1].position.z < 0.f);
-    assert(std::abs(uphill.samples.back().speedMps) < .05f);
-    assert(std::abs(downhill.samples.back().speedMps) < .05f);
-    physics.vehicle.dragPerM = .1;
-    assert(straight(-1.f, 0.f).samples[1].gas < flat.samples[1].gas);
-    physics = p::AdmiralAxlePhysics();
-    physics.vehicle.brakeGainMps2 = 10.;
-    assert(straight(-3.2f, .25f).samples[1].brake > .35f);
-    physics = p::AdmiralAxlePhysics();
-
-    // Replan every 100 ms and execute two follower ticks per plan.
-    cfg.dtSec = .10f;
-    p::DrivingPlan previous;
-    p::FollowState follower;
-    p::AxleState car;
-    car.speedMps = .8;
-    for (w.gameMs = 0; w.gameMs <= 3000; w.gameMs += 100) {
-        retreat.reversedDistM = std::max(0.f,-float(car.y));
-        auto c = straight(float(car.speedMps), 0.f);
-        const auto& next = c.samples[1];
-        if (w.gameMs == 1200) assert(car.speedMps < -2.);
-        if (retreat.reversedDistM >= 3.f) assert(next.brake > 0.f && next.gas == 0.f);
-        if (w.gameMs >= 2400) assert(next.gas == 0.f && next.brake == 1.f);
-        previous = p::EvaluateTrajectories(w, {}, {c}, cfg);
-        previous.gear = p::Gear::Reverse;
-        assert(previous.status == p::PlanStatus::FeasibleOptimal);
-        for (uint32_t offset : {0u, 50u}) {
-            const auto follow = p::FollowPlan(w.ego, previous.Output(), w.gameMs + offset, 0.f, follower, physics);
-            if (car.speedMps > .1) assert(follow.control.gas == 0.f && follow.control.brake > 0.f);
-            if (w.gameMs >= 2500) assert(std::abs(car.speedMps) < .05 && follow.control.handbrake);
-            follower = follow.nextState;
-            car = p::SimulateAxles(car, follow.control, physics, .05);
-            w.ego.motion.pose.position.y = float(car.y);
-            w.ego.motion.velocityMps.y = float(car.speedMps);
-            w.ego.gear = car.gear;
-        }
-    }
-    for (const auto& c : p::GenerateTrajectories(w, {}, {}, cfg, physics, &previous))
-        assert(c.profile != p::SpeedProfileKind::ReverseEscape && c.profile != p::SpeedProfileKind::PreviousTail);
-}
-
 void TestReversePedals() {
     namespace p = selfdrive::planning;
     const auto physics = p::AdmiralAxlePhysics();
@@ -3090,50 +3147,68 @@ void TestRoutes() {
 
 }  // namespace
 
-int main() {
-    TestAxlePhysics();
-    TestPlayerSteeringFactor();
-    TestPlayerSteeringStub();
-    TestRuntimeHandlingPhysics();
-    TestLocalLattice();
-    TestSkipEdgeReturnToHome();
-    TestLatticeClearance();
-    TestSharedDefaults();
-    TestPlayerDriveHandoff();
-    TestRaisedBarrier();
-    TestStopsAtClosedRoad();
-    TestLatticeNonfiniteInputs();
-    TestStaticClearanceGracefulDegradation();
-    TestRecordedDecks();
-    TestForecastGrades();
-    TestDynamicHeightOnly();
-    TestTrafficOnGrades();
-    TestStartInsideMargin();
-    TestArbiterSensorsAndTransitions();
-    TestStoppedCars();
-    TestFanAtSpeed();
-    TestPushOutOfJam();
-    TestCrawlReturnsToLane();
-    TestStaticReverseRecovery();
-    TestCliffCollision();
-    TestSolidsHugTheFace();
-    TestUphillLampPass();
-    TestLiveOvertake();
-    TestSteeringFan();
-    TestConfig();
-    TestConfigUpgrade();
-    TestLegacySettings();
-    TestWaypoint();
-    TestRoutes();
-    TestWorldPrediction();
-    TestCollisionPriority();
-    TestTrajectoryPlanning();
-    TestCornerBraking();
-    TestTrackingCosts();
-    TestReverseEscapeRollout();
-    TestReversePedals();
-    TestDisturbanceObserver();
-    TestFollowPlanAndClosedLoop();
-    std::puts("SelfDriving C++ unit tests: OK");
-    return 0;
+int main(int argc, char** argv) {
+    NativeCases cases(argc, argv);
+    if (cases("axle-physics")) TestAxlePhysics();
+    if (cases("player-steering-factor")) TestPlayerSteeringFactor();
+    if (cases("player-steering-stub")) TestPlayerSteeringStub();
+    if (cases("runtime-handling-physics")) TestRuntimeHandlingPhysics();
+    if (cases("local-lattice")) TestLocalLattice();
+    if (cases("skip-edge-return-to-home")) TestSkipEdgeReturnToHome();
+    if (cases("lattice-clearance")) TestLatticeClearance();
+    if (cases("shared-defaults")) TestSharedDefaults();
+    if (cases("player-drive-handoff")) TestPlayerDriveHandoff();
+    if (cases("raised-barrier")) TestRaisedBarrier();
+    if (cases("stops-at-closed-road")) TestStopsAtClosedRoad();
+    if (cases("lattice-nonfinite-inputs")) TestLatticeNonfiniteInputs();
+    if (cases("static-clearance-graceful-degradation")) TestStaticClearanceGracefulDegradation();
+    if (cases("recorded-decks")) TestRecordedDecks();
+    if (cases("forecast-grades")) TestForecastGrades();
+    if (cases("dynamic-height-only")) TestDynamicHeightOnly();
+    if (cases("traffic-on-grades")) TestTrafficOnGrades();
+    if (cases("start-inside-margin")) TestStartInsideMargin();
+    if (cases("arbiter-sensors-and-transitions")) TestArbiterSensorsAndTransitions();
+    if (cases("stopped-cars")) TestStoppedCars();
+    if (cases("fan-at-speed")) TestFanAtSpeed();
+    if (cases("push-out-of-jam")) TestPushOutOfJam();
+    if (cases("crawl-returns-to-lane")) TestCrawlReturnsToLane();
+    if (cases("manoeuvre")) TestManoeuvre();
+    if (cases("manoeuvre-steps")) TestManoeuvreSteps();
+    if (cases("manoeuvre-search")) TestManoeuvreSearch();
+    if (cases("manoeuvre-worker")) TestManoeuvreWorker();
+    if (cases("cliff-collision")) TestCliffCollision();
+    if (cases("solids-hug-the-face")) TestSolidsHugTheFace();
+    if (cases("walls-beside-the-ground")) TestWallsBesideTheGround();
+    if (cases("scenery-memory")) TestSceneryMemory();
+    if (cases("uphill-lamp-pass")) TestUphillLampPass();
+    if (cases("live-overtake")) TestLiveOvertake();
+    if (cases("steering-fan")) TestSteeringFan();
+    if (cases("config")) TestConfig();
+    if (cases("config-upgrade")) TestConfigUpgrade();
+    if (cases("legacy-settings")) TestLegacySettings();
+    if (cases("waypoint")) TestWaypoint();
+    if (cases("routes")) TestRoutes();
+    if (cases("world-prediction")) TestWorldPrediction();
+    if (cases("collision-priority")) TestCollisionPriority();
+    if (cases("trajectory-planning")) TestTrajectoryPlanning();
+    if (cases("corner-braking")) TestCornerBraking();
+    if (cases("tracking-costs")) TestTrackingCosts();
+    if (cases("reverse-pedals")) TestReversePedals();
+    if (cases("disturbance-observer")) TestDisturbanceObserver();
+    if (cases("follow-plan-and-closed-loop")) TestFollowPlanAndClosedLoop();
+    using namespace planner_properties;
+    cases.Generate("property-context", Context);
+    cases.Generate("property-clear-of-scenery", ClearOfScenery);
+    cases.Generate("property-rollouts", Rollouts);
+    cases.Generate("property-more-obstacles", MoreObstacles);
+    cases.Generate("property-paths", Paths);
+    cases.Generate("property-forecasts", Forecasts);
+    cases.Generate("property-follower", Follower);
+    cases.Generate("property-journey", Journey, 24);
+    cases.Generate("property-hill-scenery", HillScenery, 8);
+    cases.Generate("property-moving-scenery", MovingScenery, 8);
+    cases.Generate("property-crossing-traffic", CrossingTraffic, 8);
+    cases.Generate("property-boxed-in", BoxedIn, 8);
+    cases.Generate("property-beside-the-route", BesideTheRoute, 8);
+    return cases.Result();
 }

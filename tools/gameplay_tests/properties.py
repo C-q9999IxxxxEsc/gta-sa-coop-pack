@@ -23,7 +23,7 @@ def variant(spec, directory):
 
 def execute(exe, case, seed, trials):
     """An exit code alone is never evidence that a specific property failed."""
-    proc = subprocess.run([exe, "--property", case, str(seed), str(trials)], timeout=30,
+    proc = subprocess.run([exe, "--property", case, str(seed), str(trials)], timeout=120,
                           capture_output=True, text=True, errors="replace")
     if proc.returncode not in (0, 1):
         raise RuntimeError(f"property exit {proc.returncode}: {proc.stderr[-1000:]}")

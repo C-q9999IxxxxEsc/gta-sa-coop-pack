@@ -1,5 +1,6 @@
 #pragma once
 // Owning values only. No game pointers, borrowed buffers, previous plans or driver decisions.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -12,9 +13,12 @@ namespace selfdrive::planning {
 struct Vec2 { float x{}, y{}; };
 struct Vec3 { float x{}, y{}, z{}; };
 
-// Anything lower above the ground passes under the car or its wheels climb it. The tallest road
-// curbs in San Andreas are about .32 m, and a car settles up to .1 m on its springs.
-constexpr float kStepHeightM = .45f;
+// Anything lower above the ground passes under the car or its wheels climb it. Road curbs in San Andreas
+// reach .356 m, and at .35 m some would block a lane. The park step at (-1582, 750) that traps cars is .367 m.
+constexpr float kStepM = .36f;
+constexpr float kClimbM = .4f;        // a car has climbed the park step at 5 m/s. Only for a car that has no other way out.
+constexpr float kBoxBelowRoadM = .1f; // how far a car's collision box reaches below the road
+constexpr float kStepHeightM = .45f;  // the same limit above that box, where the ground was not measured
 struct Bounds { Vec3 min, max; }; // local +X right, +Y forward, +Z up
 
 struct Pose {
@@ -90,7 +94,18 @@ struct Pedestrian {
 struct SolidPart {
     Vec3 center, half;
     float yaw{};
+    // Height of the top above the ground beside it, on its lowest and highest side. Negative: not measured.
+    float lowSideM{-1.f}, highSideM{-1.f};
 };
+
+// Whether a part is in the way must not depend on a few centimetres of planned height. Returns the height
+// that the bottom of the car has to exceed to pass over a part whose top is at `top`.
+inline float PassHeight(const SolidPart& part, float top, float stepM = kStepM) {
+    if (part.lowSideM >= 0.f && part.lowSideM <= stepM) return -1e6f; // a curb, or a support buried under the road
+    if (part.lowSideM < 0.f || part.highSideM < 0.f || part.highSideM > stepM) return top - kStepHeightM;
+    // A step or retaining wall: halfway between the ground it blocks and the ground above it.
+    return top - kBoxBelowRoadM - part.highSideM - std::min((part.lowSideM - part.highSideM) * .5f, 1.f);
+}
 
 struct WorldObject {
     Model model;

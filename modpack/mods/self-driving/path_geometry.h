@@ -150,6 +150,7 @@ inline UprightBox Upright(const Pose& pose, const SolidPart& part, Vec3 origin) 
 struct Knot {
     Vec2 p, tangent;
     float z{}, curvature{};
+    float station{};
 };
 
 struct Segment {
@@ -196,6 +197,17 @@ inline std::vector<Segment> Corridor(const RoadAhead& road, Vec3 origin, float p
     return result;
 }
 
+inline float HeightAt(const std::vector<Segment>& road, float station) {
+    const Segment* s = &road.back();
+    for (const auto& seg : road) {
+        if (station <= seg.end) {
+            s = &seg;
+            break;
+        }
+    }
+    return s->z0 + (s->z1 - s->z0) * (station - s->start) / (s->end - s->start);
+}
+
 // Adjacent offset links need not meet at the GPS node. Join their lane
 // midpoints to avoid a discontinuity moving through the sampling window.
 struct Guide {
@@ -233,17 +245,9 @@ struct Guide {
         Vec2 tangent = Unit(first, segments.front().axis);
         Vec2 p = (a + e + (b + d) * 2 + c * 3) * (1.f / 9);
         Vec2 second = ((a + e) * 2 - (b + d) - c * 2) * (1.f / 28);
-        const Segment* s = &segments.back();
-        for (const auto& seg : segments) {
-            if (station <= seg.end) {
-                s = &seg;
-                break;
-            }
-        }
-        float fraction = (station - s->start) / (s->end - s->start);
         float speedSq = std::max(0.25f, Dot(first, first));
-        return {p, tangent, s->z0 + (s->z1 - s->z0) * fraction,
-                Dot(Left(tangent), second) / speedSq};
+        return {p, tangent, HeightAt(segments, station),
+                Dot(Left(tangent), second) / speedSq, station};
     }
 };
 
@@ -279,7 +283,7 @@ struct Quintic {
 // Local builder only; no buffers or state survive the call. Integrate arc length
 // on a finer grid, then evaluate the polynomial at the requested spacing.
 struct Sampler {
-    Vec3 origin;
+    const std::vector<Segment>& road;
     float spacing;
     CandidatePath path;
     float distance{}, next{};
@@ -290,29 +294,33 @@ struct Sampler {
         Quintic curve(from, to, chord);
         int steps = std::max(12, static_cast<int>(std::ceil(3.f * chord / spacing)));
         Vec2 prev = from.p;
-        float dz = (to.z - from.z) / steps;
+        float prevZ = from.z;
         for (int i = 1; i <= steps; ++i) {
             float t = float(i) / steps;
             Vec2 point = curve.Position(t);
             Vec2 delta = point - prev;
+            // A long curve can span a crest or a dip, so follow the road instead of a line between its ends.
+            const float z = HeightAt(road, from.station + (to.station - from.station) * t);
+            const float dz = z - prevZ;
             float ds = std::sqrt(Dot(delta, delta) + dz * dz);
             float end = distance + ds;
             if (!std::isfinite(end) || end > 1000.f) return false;
             while (next <= end || (last && i == steps && end - path.LengthM() > .001f)) {
                 float at = std::min(next, end);
-                float u = ds > 0 ? (i - 1 + (at - distance) / ds) / steps : t;
+                const float part = ds > 0 ? (at - distance) / ds : 1.f;
+                float u = (i - 1 + part) / steps;
                 Vec2 v = curve.Velocity(u);
                 float speed = Length(v);
                 if (!(speed > .0001f)) return false;
                 float curvature = Dot(Left(v), curve.Acceleration(u)) / (speed * speed * speed);
-                Vec2 xy = curve.Position(u) + XY(origin);
-                float z = origin.z + from.z + (to.z - from.z) * u;
-                path.points.push_back({{xy.x, xy.y, z}, std::atan2(-v.x, v.y), curvature, at});
+                Vec2 xy = curve.Position(u);
+                path.points.push_back({{xy.x, xy.y, prevZ + dz * part}, std::atan2(-v.x, v.y), curvature, at});
                 path.maxAbsCurvaturePerM = std::max(path.maxAbsCurvaturePerM, std::abs(curvature));
                 next += spacing;
             }
             distance = end;
             prev = point;
+            prevZ = z;
         }
         return true;
     }

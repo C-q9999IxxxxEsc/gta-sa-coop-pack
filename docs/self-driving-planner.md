@@ -57,45 +57,49 @@ planning for comparison and records the player's inputs without applying the ove
 [StepPlanner](../modpack/mods/self-driving/planner_runtime.cpp) passes six inputs to
 `DrivingSupervisor::Plan`: the world snapshot, traffic prediction, path settings,
 trajectory settings, vehicle physics and an optional previous plan. The supervisor
-also remembers the current mode, recent progress and recovery attempts across ticks.
+also remembers the current mode, recent progress and a manoeuvre under way across ticks.
 
 ```mermaid
 flowchart TD
     World["WorldSnapshot<br/>Pose, speed, throttle, time<br/>Route, obstacles and actors"] --> Supervisor["DrivingSupervisor.Plan"]
     Forecast["WorldPrediction<br/>Forecast positions of<br/>vehicles and pedestrians"] --> Supervisor
     Setup["Path and trajectory settings<br/>Vehicle physics<br/>Previous plan if reusable"] --> Supervisor
-    Memory[("Current mode, lost motion<br/>Jam time and retreat history")] --> Supervisor
-    Supervisor --> Sense["ArbiterSensors<br/>Motion and vehicle gap<br/>Front and rear clearance<br/>Reverse permission"]
+    Memory[("Current mode, lost motion<br/>Manoeuvre and jam time")] --> Supervisor
+    Supervisor --> Sense["ArbiterSensors<br/>Motion and vehicle gap<br/>Front clearance<br/>Reverse permission"]
     Sense --> Jam{"Persistent jam?"}
     Jam -->|Yes| Push["PlanPush<br/>Try either gear"]
-    Jam -->|No| Trials["Run forward trials as needed"]
-    Push -->|No valid push| Trials
+    Jam -->|No| Way{"Manoeuvre under way,<br/>or route behind the car?"}
+    Way -->|Yes| Turn["Manoeuvre.Plan<br/>Search, then drive the path"]
+    Way -->|No| Trials["Run forward trials as needed"]
+    Push -->|No valid push| Way
     Trials --> Flow["FlowDiagnostics<br/>Viable path and heading error"]
     Trials --> Crawl["ThreadDiagnostics<br/>Clear arc length and side exit"]
-    Flow --> Mode["DrivingArbiter.Update<br/>Select FLOW, THREAD or UNSTICK"]
+    Flow --> Mode["DrivingArbiter<br/>Select FLOW or THREAD"]
     Crawl --> Mode
     Sense --> Mode
+    Mode -->|Stuck| Turn
     Mode -->|Plan for selected mode| Output["DrivingPlan"]
+    Turn --> Output
     Push -->|Valid push takes priority| Output
     classDef evidence fill:#ddf4ef,stroke:#167565,color:#103e36
     classDef retained fill:#e5edff,stroke:#4068ae,color:#183a72
     classDef priority fill:#ffede1,stroke:#aa5021,color:#73330f
     class Sense,Flow,Crawl evidence
     class Memory,Output retained
-    class Jam,Push priority
+    class Jam,Push,Way,Turn priority
 ```
 
 The arrows show data dependencies. The [supervisor](../modpack/mods/self-driving/driving_arbiter.cpp)
-checks for a push first. If it returns a valid push, it skips the normal mode decision.
+checks for a push first, then for a manoeuvre. Either one skips the normal mode decision.
 These [signals](../modpack/mods/self-driving/arbiter_sensors.h) guide the decision:
 
 | Signal | How it affects the choice |
 | --- | --- |
-| Motion and time | Compare measured speed with expected creep from throttle. Below 0.8 m/s, more than 0.8 m of missed forward travel can trigger UNSTICK. |
-| [Nearby obstacles](../modpack/mods/self-driving/arbiter_sensors.cpp) | Fixed objects and parked cars limit forward clearance. Rear clearance also includes moving vehicles and pedestrians. A gap under 0.3 m to a vehicle counts as contact for the jam check. |
+| Motion and time | Compare measured speed with expected creep from throttle. Below 0.8 m/s, more than 0.8 m of missed forward travel counts as stuck. |
+| [Nearby obstacles](../modpack/mods/self-driving/arbiter_sensors.cpp) | Fixed objects and parked cars limit forward clearance. A gap under 0.3 m to a vehicle counts as contact for the jam check. |
 | FLOW trial | Any feasible non-stop candidate traveling over 12 m and ending above 0.25 m/s establishes viability. Returning from THREAD also requires over 18 m clear and less than 25° of heading error. |
 | Forward escape | Seven steering probes test for an arc beyond 2.5 m and a way around an angled car. A simulated crawl can overturn the geometric result. Waiting for moving traffic alone does not establish a fixed blockage. |
-| Recovery state | The supervisor tracks time near one spot and retreat count. The arbiter tracks missed travel, reverse distance and whether space has opened since a blocked attempt. Reverse requires complete obstacle data and enabled static checks and recovery. |
+| Recovery state | The supervisor tracks time near one spot and where the last search found no way. Reverse requires complete obstacle data and enabled static checks and recovery. |
 
 For example, at 3 m/s with 10 m clear, the supervisor can skip the FLOW trial and
 choose THREAD. With 20 m clear, THREAD still needs a fresh viable FLOW trial and
@@ -112,12 +116,12 @@ flowchart TD
     Inputs["World snapshot + prediction<br/>Vehicle handling and nearby clearance"]
     Inputs --> Flow["FLOW · PlanDriving<br/>Local paths × speed profiles<br/>Previous inputs or steering fan"]
     Inputs --> Thread["THREAD · PlanThread<br/>Slow paths, steering fan<br/>or short forward moves"]
-    Inputs --> Recovery["UNSTICK or push override<br/>PlanUnstick or PlanPush<br/>Reverse arcs or short pushes"]
+    Inputs --> Recovery["MANOEUVRE or push<br/>Manoeuvre.Plan or PlanPush<br/>Searched path or short pushes"]
     Flow --> Roll["Simulate each candidate with the two-axle model"]
     Thread --> Roll
     Recovery --> Roll
     Roll --> Check["EvaluateTrajectories<br/>Check feasibility and score each rollout"]
-    Check --> Select["Select by rank and cost<br/>Recovery can reselect for open space"]
+    Check --> Select["Select by rank and cost"]
     Select --> Result["DrivingPlan<br/>Candidates, selected index, status and gear"]
     classDef mode fill:#ddf4ef,stroke:#167565,color:#103e36
     classDef result fill:#e5edff,stroke:#4068ae,color:#183a72
@@ -150,19 +154,18 @@ it faces our way and may be queueing. Leaving the snapshot discards its track.
 flowchart TD
     Flow(["FLOW · Follow the route"]) -->|Slow and blocked| Crawl(["THREAD · Crawl at up to 5 m/s"])
     Crawl -->|Clear, aligned and viable| Flow
-    Flow -->|Stuck below 0.8 m/s| Reverse(["UNSTICK · Back out"])
-    Crawl -->|Stuck below 0.8 m/s| Reverse
-    Reverse -->|Retreat ends| Crawl
+    Flow -->|Stuck, or route behind| Turn(["MANOEUVRE · Drive a searched path"])
+    Crawl -->|Stuck, or route behind| Turn
+    Turn -->|On the lane, or no way| Flow
     classDef forward fill:#ddf4ef,stroke:#167565,color:#103e36
     classDef retreat fill:#ffede1,stroke:#aa5021,color:#73330f
     class Flow,Crawl forward
-    class Reverse retreat
+    class Turn retreat
 ```
 
-`DrivingArbiter` owns these three modes. `DrivingSupervisor` checks for a persistent jam
-before normal mode selection. A valid [PlanPush](../modpack/mods/self-driving/unstick_planner.cpp)
-can temporarily take priority in any mode. When pushing ends, the arbiter resumes from
-its retained mode.
+`DrivingArbiter` chooses between FLOW and THREAD and reports when neither can move the car.
+`DrivingSupervisor` then starts a manoeuvre. In a persistent jam, a
+[push](../modpack/mods/self-driving/push_planner.cpp) takes priority over any mode.
 
 - **FLOW** runs the forward lattice. If that only offers stopping, it also tries the steering fan, as long as
   the turn stays near the route or the car is already across it. Below 5 m/s a blocked plan or less than 12 m of clear
@@ -173,44 +176,53 @@ its retained mode.
   clear. Its low lane cost only applies within 5 m of the
   lane, so it steers back from further out. Handback requires a fresh viable rollout and less than 25° of heading error.
   After a failed check it waits for a metre of displacement or a new opening before probing again.
-- **UNSTICK** can enter from either forward mode below 0.8 m/s if no forward arc clears
-  2.5 m, an opposing or sideways stopped vehicle blocks a lateral bypass, or more than 0.8 m
-  of commanded creep goes unfulfilled. Only throttle above 25% contributes to that distance;
-  moving above 1.5 m/s clears it. There is no elapsed stall or cooldown requirement.
+- **MANOEUVRE** starts below 0.8 m/s if no forward arc clears 2.5 m, an opposing or sideways stopped vehicle blocks
+  a lateral bypass, or more than 0.8 m of commanded creep goes unfulfilled. Only throttle above 25% counts; moving
+  above 1.5 m/s clears it. It also starts below 12 m/s when the route leads back for the next 15 m.
 
 Collision boxes are cruder than the real shapes, so a stopped car often starts inside a margin or touching
 something. In every mode it may then leave or slide along the obstacle, but the gap may not shrink by more
 than a centimetre. Once clear, the normal margin applies again. A static box the car appears to be more than
 half a metre inside is ignored, because it cannot match the real shape. Parked vehicles get no drift allowance
-in THREAD and UNSTICK. When the car is standing and fixed
+in THREAD. When the car is standing and fixed
 obstacles reject every THREAD departure, that counts as a deadlock; waiting for moving traffic
 does not. `ask-for-ride/reverse-out` forces a live retreat.
 
-With no room for a full crawl, THREAD drives each fan path up to 0.35 m from the obstacle and stops. UNSTICK
-does the same backwards when it cannot complete its full retreat. Alternating the two turns the car round in
-several points. These short moves are scored by the open road ahead of the pose they end in.
+### Manoeuvres
 
-When that does not help, the car pushes. After 3 s within 3 m of one spot, and only if it is touching a vehicle
-(under 0.3 m) or has retreated twice, it drives short legs forward and back at up to full lock, straight through
-vehicles if need be. The throttle rises to full over 1.5 s. A leg ends after 1.5 m or 4 s, all legs turn the nose
-the same way, and after four legs normal planning gets another 3 s. It never pushes people or a player's vehicle.
-A queue keeps its distance, so it is waited for. `self-driving/boxed-in` covers this in the game.
+[`SearchManoeuvre`](../modpack/mods/self-driving/manoeuvre_search.cpp) is a Hybrid A*: it tries forward and reverse
+arcs of 0.8 m within 90 m of the car until one ends on a lane of the route, facing along it with 10 m free ahead.
+It avoids scenery, parked and slow cars and standing people by 0.2 m. It uses the scenery the car has already
+driven past, not only the 60 m view. In the game it runs on its own thread while the car stands; replays search at
+once and wait 100 ms, so they give the same result every time.
 
-Automatic reverse requires `HardStaticObstacles=1` and a complete
-static-object query. UNSTICK checks seven reverse steering angles through braking and scores
-backing distance and open space in front of the resulting pose. The follower projects both
-the vehicle and trajectory onto the rear axle, brakes before changing direction and compensates
-for grade and drag in either gear. The initial reverse target is 3 m at up to 3.2 m/s.
-An opening or blocked rear can end it earlier. Failed departures increase the target to at most
-6 m and alternate steering preference; 1.5 m of forward progress resets escalation.
+[`Manoeuvre`](../modpack/mods/self-driving/manoeuvre_planner.cpp) then drives that path to its end, at up to 6 m/s in
+either gear. Every replan only checks it:
 
-If all seven arcs fail, the planner tries a one-second full-lock wiggle, reversing the steering
-halfway through. Both directions must pass the same checks to be selectable. An unsafe pulse
-leaves the brake applied. UNSTICK always hands back to THREAD. A boxed-in pose must gain
-space, move, register new wasted drive effort or have a reverse arc become safe before another
-attempt. Replanning preserves the reverse distance and wiggle start. Reverse enforces predicted
-traffic clearance even with `HardPredictedCollisions=0`.
-In offline simulation, set `trajectory.reverseOnStaticStall` to `false` to compare against forward-only recovery.
+- **Someone in the way:** stop at the last safe point and wait. If standing is no safer than going, drive on, but
+  never into a person. After 4 s, search again.
+- **New scenery in the way, more than 1 m off the path, or throttle without movement:** search again, at most four
+  times.
+- **New GPS route:** keep going while the destination stays within 15 m.
+- **No way out:** go back to FLOW and THREAD, and search again after 2 s or 2 m.
+
+Steps of 0.36 to 0.40 m count as walls at first. Only when there is no other way does a second search allow
+them, for example in the park at (-1582, 750), which a 0.367 m step closes on all sides.
+
+THREAD still drives each fan path up to 0.35 m from the obstacle when it has no room for a full crawl.
+
+### Pushing
+
+When there is no way out, the car pushes: after 3 s within 3 m of one spot if it is touching a vehicle (under
+0.3 m), or after 10 s if vehicles only box it in, because those are mostly queueing. It drives short legs forward and
+back at up to full lock, straight through vehicles if need be. The throttle rises to full over 1.5 s. A leg ends
+after 1.5 m or 4 s, all legs turn the nose the same way, and after four legs normal planning gets another try. It
+never pushes people or a player's vehicle. `self-driving/boxed-in` covers this in the game.
+
+Manoeuvres and pushes require `HardStaticObstacles=1` and a complete static-object query. The follower projects the
+vehicle and trajectory onto the rear axle, brakes before changing direction and compensates for grade and drag in
+either gear. `ask-for-ride/reverse-out` forces a live retreat. In offline simulation, set
+`trajectory.reverseOnStaticStall` to `false` to compare against forward-only recovery.
 
 ## Collisions
 
@@ -222,7 +234,7 @@ with closing speed and depth. When choosing among trajectories that pass the har
    charge favours a low impact speed. It never leaves its lane to go through someone.
 3. The car hits a vehicle or a co-op player on foot only if every option does, including stopping.
 
-Stopping behind a queue still competes on cost with driving round it. UNSTICK never backs into anyone; only a [push](#driving-modes) may touch a vehicle.
+Stopping behind a queue still competes on cost with driving round it. A manoeuvre never drives into a person; only a [push](#driving-modes) may touch a vehicle.
 
 ## Speed and braking
 
@@ -240,8 +252,27 @@ pedal travel to counter gravity.
 ## Vehicle and collision data
 
 Steep collision triangles become upright boxes along their contour lines. A curb on a slope is split along its
-length, so each piece has its local height. Anything lower than 0.45 m above the bottom of the car is driven over;
-the tallest road curbs are about 0.32 m. Objects keep their exact axes, so a raised crossing barrier stands up.
+length, so each piece has its local height. Objects keep their exact axes, so a raised crossing barrier stands up.
+
+What the car drives over depends on the wall, not on the planned height of the car, which can be off by a metre on hills:
+
+- [`MeasureSides`](../modpack/mods/self-driving/scenery.h) looks up the ground on both sides of each part of a building
+  once, for at most 1 ms per replan and first where the car will be soon.
+- **Up to 0.36 m above the ground on every side:** driven over. That covers road curbs (up to 0.356 m) and supports
+  buried under the road, such as model 10754 at (-1830, -40).
+- **Higher on one side only**, such as a retaining wall: solid from below, and open for a car on the high side.
+- **Higher on both sides, not measured yet, or a movable object:** solid if it reaches 0.45 m above the bottom of the
+  car's collision box, which is about 0.1 m below the road.
+
+There is no cost for driving over something: a part is either solid or free. A 5 cm edge, a 35 cm curb and the drop
+from the high side of a retaining wall all count the same. Only the lane cost keeps the car off curbs. Nothing checks
+how deep a drop is, although `lowSideM` holds the depth for measured walls; cliffs without a wall have no such data.
+
+The 0.36 m limit is tight. A [manoeuvre](#manoeuvres) may climb up to 0.40 m when nothing else leads out.
+
+`SceneryMemory` keeps scenery with these heights until it is 100 m behind, also across a new route. Something missing
+within 50 m has moved or broken and is forgotten. Driving still plans on the 60 m view; the memory saves reading
+the same models again and shows manoeuvres the way back out of a dead end.
 
 Models without collision data are ignored, as GTA ignores them. Vehicle collision boxes are read from `CEntity::GetColModel`; buildings use their collision solids
 instead of broad model-wide bounds. The two-axle model reads each vehicle's converted handling data,

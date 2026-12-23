@@ -127,30 +127,31 @@ class TrajectoryPlanningTests(unittest.TestCase):
         incomplete = replace(blocked, coverage=replace(blocked.coverage, objects_at_capacity=True))
         overrides = {"path": {"steerRateRadS": 3.2, "avoidDegrees": 25.},
                      "trajectory": {"hardParkedVehicles": True, "hardPeople": True, "dynamicContactPenalty": 9.}}
-        for first, mode in ((blocked, "UNSTICK"), (incomplete, "THREAD")):
+        for first, mode in ((blocked, "MANOEUVRE"), (incomplete, "THREAD")):
             with self.subTest(mode=mode):
                 snaps = [first, replace(first, frame=1, elapsed_ms=80, game_ms=1080)]
                 plan = rt.run_batch(snaps, config_overrides=overrides)[0]
                 step = ride_sim.run_simulation(rec, snaps, max_sim_sec=.08, config_overrides=overrides).steps[0]
                 self.assertEqual(plan.mode, mode)
                 self.assertEqual(plan.status, step.plan_status)
+                if mode == "MANOEUVRE":  # brakes while it searches
+                    self.assertEqual(plan.selected, -1)
+                    continue
                 self.assertGreaterEqual(plan.selected, 0)
                 selected = plan.candidates[plan.selected]
                 self.assertEqual(selected.profile, step.selected_profile)
-                self.assertEqual("reverse_escape" in selected.label, mode == "UNSTICK")
+                self.assertNotIn("reverse_escape", selected.label)
 
-        # The intervening wall triggers UNSTICK. On seeing clear road again the
-        # driver passes through THREAD before returning to FLOW.
-        # A rolling start gives FLOW a viable path longer than its 12 m threshold.
+        # The intervening wall triggers a manoeuvre, which is driven to its end.
         moving = replace(ego, motion=replace(ego.motion, velocity_mps=Vec3(0, 1, 0)))
         clear = replace(blocked, ego=moving, objects=())
         snaps = [replace(s, frame=i, game_ms=1000 + 80*i, elapsed_ms=80*i)
                  for i, s in enumerate((clear, blocked, clear, clear))]
-        self.assertEqual([p.mode for p in rt.run_batch(snaps)], ["FLOW", "UNSTICK", "THREAD", "FLOW"])
-        self.assertEqual([p.mode for p in rt.run_batch(snaps, stride=2)], ["FLOW", "THREAD"])
-        # A committed route clears the jam and recovery state; a trim does not.
+        self.assertEqual([p.mode for p in rt.run_batch(snaps)], ["FLOW"] + ["MANOEUVRE"] * 3)
+        self.assertEqual([p.mode for p in rt.run_batch(snaps, stride=2)], ["FLOW", "MANOEUVRE"])
+        # A new route to the same place does not interrupt it.
         snaps[2] = replace(snaps[2], road=replace(clear.road, revision=2))
-        self.assertEqual(rt.run_batch(snaps)[2].mode, "FLOW")
+        self.assertEqual(rt.run_batch(snaps)[2].mode, "MANOEUVRE")
 
     def test_pace_change_and_speed_override(self):
         from tools import build

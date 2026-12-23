@@ -1,3 +1,6 @@
 #!/bin/sh
 # Turn on once per clone: git config core.hooksPath .githooks
-exec python tools/doc_drift.py --pre-push
+refs=$(cat)
+# The free check first: it takes seconds and uses no model
+printf '%s\n' "$refs" | python tools/leftovers.py --pre-push || exit $?
+printf '%s\n' "$refs" | python tools/doc_drift.py --pre-push

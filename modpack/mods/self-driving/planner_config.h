@@ -14,6 +14,7 @@ struct PlannerConfig {
     planning::TrajectoryConfig trajectory;
     planning::FollowConfig follow;
     uint32_t replanIntervalMs{};
+    bool searchOnWorker{}; // in the game. Replays search at once, for the same result every time.
 };
 
 // Default settings reproduce the shipped INI and leave every struct at its own defaults.

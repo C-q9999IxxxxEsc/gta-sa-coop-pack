@@ -167,11 +167,6 @@ void Manoeuvre::Job::Run() {
     done = true;
 }
 
-Manoeuvre::Job::~Job() {
-    cancel = true;
-    if (thread.joinable()) thread.join();
-}
-
 void Manoeuvre::Start(const WorldSnapshot& world) {
     state_ = State::Stopping;
     target_ = world.road.target;

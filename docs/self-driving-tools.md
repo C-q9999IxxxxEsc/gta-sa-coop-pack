@@ -124,7 +124,6 @@ The last command runs the known planner bugs as expected failures:
 | `bug-hill-scenery` | Hits low solids on hills | `Sampler::Append` draws a long connection as a straight line in height, up to 1.5 m off the road, so the solid seems to pass under or over the car |
 | `bug-moving-scenery` | Hits solids moving faster than 0.25 m/s | `ExtractStaticBoxes` skips them and the prediction has no actors for them |
 | `bug-crossing-traffic` | Clips crossing cars, mostly by 5-35 cm | `EvaluateTrajectories` compares car boxes only every 0.1 s |
-| `bug-boxed-in` | Waits for ever between parked cars 0.31-0.65 m away | `WatchJam` calls it a jam below 0.3 m or after two retreats, while THREAD keeps choosing nudges that do not move |
 | `bug-beside-the-route` | Drives along 32-38 m right of the route and never joins it | THREAD does not value the lane enough to return, and the GPS plans a new route only beyond 40 m |
 Trial fixes confirmed the causes. Failures in seeds 0-399, before and after each one:
 
@@ -133,7 +132,6 @@ Trial fixes confirmed the causes. Failures in seeds 0-399, before and after each
 | `bug-hill-scenery` | 94 | 28 | Take the height of paths from the road |
 | `bug-moving-scenery` | 340 | 42 | Treat moving solids as standing still |
 | `bug-crossing-traffic` | 28 | 0 | Compare car boxes at five more moments between samples |
-| `bug-boxed-in` | 118 | 32 | Call it a jam when both gaps are below 0.7 m |
 | `bug-beside-the-route` | 104 | 0 | Raise THREAD's `wLane` to at least 2.5 |
 
 None of them changed the result of an incident test, alone (the first, third and last) or all together.
@@ -145,7 +143,7 @@ the unit tests noticed 48, the generated checks 12 and both together 51.
 `python -m tools.gameplay_tests.ride_trajectories <case> --frame 30` replays the
 observations through frame 30. Like **Trajectory planning → Offline planner** in
 the viewer, it calls `StepPlanner` once per recorded snapshot and shows the
-supervisor mode (FLOW, THREAD or UNSTICK). The next pose comes from the recording.
+supervisor mode (FLOW, THREAD or MANOEUVRE). The next pose comes from the recording.
 For imported rides both replay tools follow setting and pace changes in
 `decisions.jsonl`, falling back to the trigger settings if that file is missing.
 `--speed` overrides the desired speed throughout the replay.

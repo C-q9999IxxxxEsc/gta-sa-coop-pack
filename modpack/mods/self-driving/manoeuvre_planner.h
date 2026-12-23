@@ -37,7 +37,10 @@ private:
         std::thread thread;
         bool climb{};
         void Run();
-        ~Job();
+        ~Job() {
+            cancel = true;
+            if (thread.joinable()) thread.join();
+        }
     };
 
     void Search(const WorldSnapshot& world, const AxlePhysics& physics, const ManoeuvreSource& source, int blockedGear);

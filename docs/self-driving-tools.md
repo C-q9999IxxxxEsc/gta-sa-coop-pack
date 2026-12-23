@@ -101,6 +101,28 @@ Known failures are listed in `BROKEN` and reported as expected failures. When a 
 run reports an unexpected success: remove it from `BROKEN` in the same change. To see why a clip fails, remove it
 temporarily; the message names the start, the time and the car. The measurements are in `ride_checks.py`.
 
+### Generated worlds
+
+`modpack/tests/SelfDrivingProperties.h` generates roads, traffic and scenery from a seed and checks rules that
+must hold in all of them. Some rules judge a single decision, such as "one more obstacle cannot make a motion
+more acceptable". `journey` drives the shipped `StepPlanner` in the simulator and must arrive without contact,
+judged with its own collision geometry. The route is fixed: there is no GPS to plan a new one.
+
+```powershell
+python tools/test.py --properties self-driving
+python tools/test.py --properties self-driving/journey --seed 5000 --trials 1000
+python -m unittest -v modpack.tests.test_planner_properties
+```
+
+The last command runs the known planner bugs as expected failures:
+
+| Case | What goes wrong | Cause |
+| --- | --- | --- |
+| `bug-hill-scenery` | Hits low solids on hills | `Sampler::Append` draws a long connection as a straight line in height, up to 1.5 m off the road, so the solid seems to pass under or over the car |
+| `bug-moving-scenery` | Hits solids moving faster than 0.25 m/s | `ExtractStaticBoxes` skips them and the prediction has no actors for them |
+| `bug-crossing-traffic` | Clips crossing cars, mostly by 5-35 cm | `EvaluateTrajectories` compares car boxes only every 0.1 s |
+| `bug-boxed-in` | Waits for ever between parked cars 0.31-0.65 m away | `WatchJam` calls it a jam below 0.3 m or after two retreats, while THREAD keeps choosing nudges that do not move |
+| `bug-beside-the-route` | Drives along 32-38 m right of the route and never joins it | THREAD does not value the lane enough to return, and the GPS plans a new route only beyond 40 m |
 ## Inspecting a trajectory
 
 `python -m tools.gameplay_tests.ride_trajectories <case> --frame 30` replays the

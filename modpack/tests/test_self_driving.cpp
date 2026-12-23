@@ -21,6 +21,8 @@
 #include "world_prediction.h"
 #include "../../src/client/entities/vehicle/PlayerSteering.h"
 #include "../../src/client/shared/api/VehicleDriveApi.h"
+#include "NativeCases.h"
+#include "SelfDrivingProperties.h"
 
 namespace {
 
@@ -3090,50 +3092,64 @@ void TestRoutes() {
 
 }  // namespace
 
-int main() {
-    TestAxlePhysics();
-    TestPlayerSteeringFactor();
-    TestPlayerSteeringStub();
-    TestRuntimeHandlingPhysics();
-    TestLocalLattice();
-    TestSkipEdgeReturnToHome();
-    TestLatticeClearance();
-    TestSharedDefaults();
-    TestPlayerDriveHandoff();
-    TestRaisedBarrier();
-    TestStopsAtClosedRoad();
-    TestLatticeNonfiniteInputs();
-    TestStaticClearanceGracefulDegradation();
-    TestRecordedDecks();
-    TestForecastGrades();
-    TestDynamicHeightOnly();
-    TestTrafficOnGrades();
-    TestStartInsideMargin();
-    TestArbiterSensorsAndTransitions();
-    TestStoppedCars();
-    TestFanAtSpeed();
-    TestPushOutOfJam();
-    TestCrawlReturnsToLane();
-    TestStaticReverseRecovery();
-    TestCliffCollision();
-    TestSolidsHugTheFace();
-    TestUphillLampPass();
-    TestLiveOvertake();
-    TestSteeringFan();
-    TestConfig();
-    TestConfigUpgrade();
-    TestLegacySettings();
-    TestWaypoint();
-    TestRoutes();
-    TestWorldPrediction();
-    TestCollisionPriority();
-    TestTrajectoryPlanning();
-    TestCornerBraking();
-    TestTrackingCosts();
-    TestReverseEscapeRollout();
-    TestReversePedals();
-    TestDisturbanceObserver();
-    TestFollowPlanAndClosedLoop();
-    std::puts("SelfDriving C++ unit tests: OK");
-    return 0;
+int main(int argc, char** argv) {
+    NativeCases cases(argc, argv);
+    if (cases("axle-physics")) TestAxlePhysics();
+    if (cases("player-steering-factor")) TestPlayerSteeringFactor();
+    if (cases("player-steering-stub")) TestPlayerSteeringStub();
+    if (cases("runtime-handling-physics")) TestRuntimeHandlingPhysics();
+    if (cases("local-lattice")) TestLocalLattice();
+    if (cases("skip-edge-return-to-home")) TestSkipEdgeReturnToHome();
+    if (cases("lattice-clearance")) TestLatticeClearance();
+    if (cases("shared-defaults")) TestSharedDefaults();
+    if (cases("player-drive-handoff")) TestPlayerDriveHandoff();
+    if (cases("raised-barrier")) TestRaisedBarrier();
+    if (cases("stops-at-closed-road")) TestStopsAtClosedRoad();
+    if (cases("lattice-nonfinite-inputs")) TestLatticeNonfiniteInputs();
+    if (cases("static-clearance-graceful-degradation")) TestStaticClearanceGracefulDegradation();
+    if (cases("recorded-decks")) TestRecordedDecks();
+    if (cases("forecast-grades")) TestForecastGrades();
+    if (cases("dynamic-height-only")) TestDynamicHeightOnly();
+    if (cases("traffic-on-grades")) TestTrafficOnGrades();
+    if (cases("start-inside-margin")) TestStartInsideMargin();
+    if (cases("arbiter-sensors-and-transitions")) TestArbiterSensorsAndTransitions();
+    if (cases("stopped-cars")) TestStoppedCars();
+    if (cases("fan-at-speed")) TestFanAtSpeed();
+    if (cases("push-out-of-jam")) TestPushOutOfJam();
+    if (cases("crawl-returns-to-lane")) TestCrawlReturnsToLane();
+    if (cases("static-reverse-recovery")) TestStaticReverseRecovery();
+    if (cases("cliff-collision")) TestCliffCollision();
+    if (cases("solids-hug-the-face")) TestSolidsHugTheFace();
+    if (cases("uphill-lamp-pass")) TestUphillLampPass();
+    if (cases("live-overtake")) TestLiveOvertake();
+    if (cases("steering-fan")) TestSteeringFan();
+    if (cases("config")) TestConfig();
+    if (cases("config-upgrade")) TestConfigUpgrade();
+    if (cases("legacy-settings")) TestLegacySettings();
+    if (cases("waypoint")) TestWaypoint();
+    if (cases("routes")) TestRoutes();
+    if (cases("world-prediction")) TestWorldPrediction();
+    if (cases("collision-priority")) TestCollisionPriority();
+    if (cases("trajectory-planning")) TestTrajectoryPlanning();
+    if (cases("corner-braking")) TestCornerBraking();
+    if (cases("tracking-costs")) TestTrackingCosts();
+    if (cases("reverse-escape-rollout")) TestReverseEscapeRollout();
+    if (cases("reverse-pedals")) TestReversePedals();
+    if (cases("disturbance-observer")) TestDisturbanceObserver();
+    if (cases("follow-plan-and-closed-loop")) TestFollowPlanAndClosedLoop();
+    using namespace planner_properties;
+    cases.Generate("property-context", Context);
+    cases.Generate("property-clear-of-scenery", ClearOfScenery);
+    cases.Generate("property-rollouts", Rollouts);
+    cases.Generate("property-more-obstacles", MoreObstacles);
+    cases.Generate("property-paths", Paths);
+    cases.Generate("property-forecasts", Forecasts);
+    cases.Generate("property-follower", Follower);
+    cases.Generate("property-journey", Journey, 24);
+    cases.Known("bug-hill-scenery", HillScenery);
+    cases.Known("bug-moving-scenery", MovingScenery);
+    cases.Known("bug-crossing-traffic", CrossingTraffic);
+    cases.Known("bug-boxed-in", BoxedIn);
+    cases.Known("bug-beside-the-route", BesideTheRoute);
+    return cases.Result();
 }

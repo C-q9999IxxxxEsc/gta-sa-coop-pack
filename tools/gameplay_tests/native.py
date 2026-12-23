@@ -69,7 +69,7 @@ def binary(name, suite, *, replay=False, source=None):
         sources = [source.resolve() if source and path == spec.source else path for path in suite.sources]
         key = f"replay_{name}" + ("_comparison" if source else "")
         return compile_cached(key, [spec.adapter, *sources], includes)
-    return compile_cached(name, [suite.entry, *suite.sources], includes)
+    return compile_cached(name, [suite.entry, *suite.sources], includes, optimized=suite.optimized)
 
 
 def resolve_capture(path, catalog):

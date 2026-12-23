@@ -52,11 +52,6 @@ public:
         if (exact) std::printf("{\"case\":\"%s\",\"seed\":%u,\"trials\":%u}\n", name, seed, trials);
     }
 
-    // A generated check that is known to fail runs only when asked for by name.
-    void Known(const char* name, void (*check)(Property&)) {
-        if (exact) Generate(name, check);
-    }
-
     int Result() const {
         if (!count) std::fprintf(stderr, "No native case matches '%s'\n", filter);
         return !count ? 2 : failed ? 1 : 0;

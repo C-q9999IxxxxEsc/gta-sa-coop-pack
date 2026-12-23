@@ -16,6 +16,14 @@ CandidatePaths SteeringFan(const WorldSnapshot& world, const GenerationConfig& c
     std::erase_if(fan, [](const auto& p) {
         return p.id.family != PathFamily::Straighten && p.id.family != PathFamily::Turn;
     });
+    // The fan is level, which on a hill makes walls out of the road ahead or drives over obstacles.
+    const RoadElevation road(world.road);
+    const auto here = road.Ego(world.ego.motion.pose.position);
+    for (auto& path : fan) {
+        auto track = here;
+        float z = world.ego.motion.pose.position.z;
+        for (auto& point : path.points) point.position.z = z = road.Advance(track, {point.position.x, point.position.y, z});
+    }
     return fan;
 }
 
@@ -38,6 +46,10 @@ DrivingPlan PlanThread(const WorldSnapshot& world, const WorldPrediction& predic
     if (offLane < 5.f) {
         trajConfig.wLane = std::min(trajConfig.wLane, .15f);
         trajConfig.wOpposingLane = std::min(trajConfig.wOpposingLane, .8f);
+    } else {
+        // On the right no opposing cost leads back, and the usual lane weight loses to progress:
+        // the car would follow the route from afar.
+        trajConfig.wLane = std::max(trajConfig.wLane, 1.f);
     }
     trajConfig.wProgress = std::max(trajConfig.wProgress, 5.f);
     // One crawl profile per spatial option and one emergency stop. Avoid

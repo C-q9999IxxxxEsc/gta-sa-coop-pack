@@ -144,7 +144,9 @@ private:
         float station{}, z{}, overshoot{};
         bool valid{};
     };
-    Projection Project(Vec2 xy) const;
+    // The third lane of a two-way road is 13.5 m from its centre line. Traffic that far out can be on another road.
+    static constexpr float kReachM = 12.6f, kEgoReachM = 17.f;
+    Projection Project(Vec2 xy, float reachM = kReachM) const;
     std::vector<Link> links;
     std::vector<Group> groups;
     float matchedZ{}, elevationError{};

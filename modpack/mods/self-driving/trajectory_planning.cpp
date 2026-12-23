@@ -300,7 +300,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
         nearBoxes.clear();
         for (size_t i = 0; i < staticBoxes.size(); ++i) {
             const auto& b = staticBoxes[i];
-            const float r = nearRange + b.half.x + b.half.y;
+            const float r = nearRange + b.half.x + b.half.y + Length(b.velocity);
             if (b.center.x >= lo.x - r && b.center.x <= hi.x + r && b.center.y >= lo.y - r && b.center.y <= hi.y + r)
                 nearBoxes.push_back(i);
         }
@@ -321,7 +321,10 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
             float travel = Length(posRel - from);
             bool sweptHit = false;
             for (size_t boxIndex : nearBoxes) {
-                const auto& sb = staticBoxes[boxIndex];
+                auto sb = staticBoxes[boxIndex];
+                // Move the car's previous pose instead of sweeping both.
+                const Vec2 drift = sb.Drift(sk.tSec), before = from + drift - sb.Drift(prior.tSec);
+                sb.center = sb.center + drift;
                 auto& allowed = staticAllowed[boxIndex];
                 if (sb.bottom > egoBox.top + std::max(0.f, fromZ - zRel) ||
                     egoBox.bottom + std::min(0.f, fromZ - zRel) > sb.pass) continue;
@@ -335,7 +338,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                     sweptHit |= k && gap < allowed;
                 }
                 if (k && !sweptHit)
-                    sweptHit = SweptConflict(egoPart, sb, allowed, from, prior.headingRad, fromZ,
+                    sweptHit = SweptConflict(egoPart, sb, allowed, before, prior.headingRad, fromZ,
                                              posRel, sk.headingRad, zRel);
                 if (gap >= config.hardStaticMarginM) allowed = config.hardStaticMarginM;
             }
@@ -372,6 +375,18 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                     if (std::abs(actRel.x - posRel.x) > reach || std::abs(actRel.y - posRel.y) > reach) continue;
 
                     float dNom = egoBox.Gap(nomBox);
+                    // Two crossing cars can clip corners between samples, 0.1 s and up to 3 m apart.
+                    const float stepSec = sk.tSec - prior.tSec;
+                    if (k && dNom > 0.f && dNom < travel + std::abs(p.speedMps) * stepSec) {
+                        constexpr int kParts = 6;
+                        for (int part = 1; part < kParts; ++part) {
+                            const float f = float(part) / kParts;
+                            const auto then = InterpolateMode(mode, prior.tSec + f * stepSec);
+                            const auto us = MakeFootprint(egoPart, from + (posRel - from) * f,
+                                prior.headingRad + f * WrapAngle(sk.headingRad - prior.headingRad), zRel);
+                            dNom = std::min(dNom, us.Gap(MakeFootprint(da.part, XY(then.position) - XY(origin), then.headingRad, 0.f)));
+                        }
+                    }
                     auto& allowed = actorAllowed[actorIndex];
                     if (k == 0) allowed = std::min(allowed, AllowedGap(dNom, da.hardMargin));
                     allowed = std::min(allowed, da.hardMargin);

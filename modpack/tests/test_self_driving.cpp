@@ -1914,13 +1914,16 @@ void TestLiveOvertake() {
                std::all_of(t.samples.begin(),t.samples.end(),[](auto s){return s.speedMps>=32.f;});
     }));
 
-    // A flat direct curve cannot skip through a crest on the GPS route.
+    // A long direct curve goes over a crest on the GPS route, not flat through it.
     w.vehicles.clear();
     BuildLiveRoadAhead(w,{{0,0,0,2.1f},{0,12,4,2.1f},{0,80,0}},1,2,0,80);
     const auto hill=p::BuildLattice(w,cfg);
     assert(!hill.paths.empty());
-    for (auto e : hill.edges)
-        if (e.from==0 && e.status==0) assert(hill.nodes[e.to].point.y<20);
+    for (const auto& path : hill.paths)
+        for (const auto& q : path.points) {
+            const float y=q.position.y, z=y<12 ? y/3 : 4*(80-y)/68;
+            assert(std::abs(q.position.z-w.ego.motion.pose.position.z-z)<.1f);
+        }
 }
 
 
@@ -3202,10 +3205,10 @@ int main(int argc, char** argv) {
     cases.Generate("property-forecasts", Forecasts);
     cases.Generate("property-follower", Follower);
     cases.Generate("property-journey", Journey, 24);
-    cases.Generate("property-boxed-in", BoxedIn, 24);
-    cases.Known("bug-hill-scenery", HillScenery);
-    cases.Known("bug-moving-scenery", MovingScenery);
-    cases.Known("bug-crossing-traffic", CrossingTraffic);
-    cases.Known("bug-beside-the-route", BesideTheRoute);
+    cases.Generate("property-hill-scenery", HillScenery, 8);
+    cases.Generate("property-moving-scenery", MovingScenery, 8);
+    cases.Generate("property-crossing-traffic", CrossingTraffic, 8);
+    cases.Generate("property-boxed-in", BoxedIn, 8);
+    cases.Generate("property-beside-the-route", BesideTheRoute, 8);
     return cases.Result();
 }

@@ -181,10 +181,10 @@ bool CrossSections(const CandidatePath& path, const std::array<Section,kMaxLayer
 // moving or queued vehicle or a pedestrian makes the connection conditional.
 Edge Connect(int from, int to, const std::vector<Node>& nodes, const std::vector<Box>& boxes,
              SolidPart ego, float spacing, float limit, float startFixed,
-             float activeMargin, float hardMargin) {
+             float activeMargin, float hardMargin, const std::vector<Segment>& road) {
     const Knot& a = nodes[from].knot;
     const Knot& b = nodes[to].knot;
-    Sampler sample{{},spacing};
+    Sampler sample{road,spacing};
     sample.path.points.push_back({{a.p.x,a.p.y,a.z},std::atan2(-a.tangent.x,a.tangent.y),a.curvature,0});
     sample.next = spacing;
     if (!sample.Append(a,b,true) || sample.path.maxAbsCurvaturePerM > limit+kCurvatureTolerance)
@@ -391,7 +391,7 @@ Lattice BuildLatticePass(const WorldSnapshot& w, const GenerationConfig& cfg, fl
             const float scale = 1.f + mid.curvature*d;
             if (!std::isfinite(scale) || !(scale>0.f) ||
                 std::abs(mid.curvature) > (limit+kCurvatureTolerance)*scale) return;
-            const Knot k{mid.p+right*d,mid.tangent,mid.z,mid.curvature/scale};
+            const Knot k{mid.p+right*d,mid.tangent,mid.z,mid.curvature/scale,station};
             if (Finite(k)) add(k,d);
         };
         for (const auto& seg : segments) {
@@ -455,7 +455,7 @@ Lattice BuildLatticePass(const WorldSnapshot& w, const GenerationConfig& cfg, fl
             for (int j=begin;j<end;++j) {
                 const float startFixed = i == 0 ? initial.fixed : nodes[i].fixedClearance;
                 auto e=Connect(i,j,nodes,boxes,ego,spacing,limit,startFixed,
-                               activeMargin,kHardMargin);
+                               activeMargin,kHardMargin,segments);
                 out.edges.push_back({i,j,e.status});
                 if (directValid && i==directStart && j==begin) {
                     if (e.status!=3) direct.edges.push_back(int(edges.size()));
@@ -495,7 +495,7 @@ Lattice BuildLatticePass(const WorldSnapshot& w, const GenerationConfig& cfg, fl
         if (level>1) {
             for (int j=begin;j<end;++j) {
                 auto edge=Connect(0,j,nodes,boxes,ego,spacing,limit,initial.fixed,
-                                  activeMargin,kHardMargin);
+                                  activeMargin,kHardMargin,segments);
                 Branch skip;
                 if (edge.status<2 && !CrossSections(edge.curve,sections,level-1,skip)) continue;
                 out.edges.push_back({0,j,edge.status});

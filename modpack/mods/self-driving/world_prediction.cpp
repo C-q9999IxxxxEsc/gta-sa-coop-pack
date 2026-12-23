@@ -841,9 +841,9 @@ RoadElevation::RoadElevation(const RoadAhead& road) {
     }
 }
 
-RoadElevation::Projection RoadElevation::Project(Vec2 xy) const {
+RoadElevation::Projection RoadElevation::Project(Vec2 xy, float reachM) const {
     Projection best;
-    float limit = 12.6f * 12.6f;
+    float limit = reachM * reachM;
     // Keep the first tie, including at a shared endpoint.
     for (size_t g = 0; g < groups.size(); ++g) {
         const auto& box = groups[g];
@@ -870,7 +870,7 @@ RoadElevation::Projection RoadElevation::Project(Vec2 xy) const {
 }
 
 RoadElevation::Track RoadElevation::Ego(Vec3 position) const {
-    const auto p = Project(XY(position));
+    const auto p = Project(XY(position), kEgoReachM);
     return {XY(position), {}, position.z, 0.f, p.station, p.z, position.z - p.z, true,
             p.valid && std::abs(p.z - matchedZ) <= .01f};
 }
@@ -892,7 +892,7 @@ float RoadElevation::Advance(Track& track, Vec3 point) const {
     const Vec2 step = XY(point) - track.xy;
     if (track.trusted) {
         if (step.x == 0.f && step.y == 0.f) return track.z;
-        const auto p = Project(XY(point));
+        const auto p = Project(XY(point), track.ego ? kEgoReachM : kReachM);
         const float distance = std::sqrt(Dot(step, step));
         const bool aligned = track.ego
             ? distance < .05f || std::abs(Dot(step, p.tangent)) >= .70f * distance

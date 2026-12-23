@@ -34,6 +34,14 @@ struct Box2D {
     Vec2 center, right, forward, half;
     float bottom{}, top{};
     float pass{}; // a car whose bottom is higher drives over it
+    Vec2 velocity{};
+
+    // Loose objects slide to a stop.
+    Vec2 Drift(float tSec) const {
+        constexpr float kSlideSec = 1.f;
+        if (velocity.x == 0.f && velocity.y == 0.f) return {};
+        return velocity * (kSlideSec * (1.f - std::exp(-tSec / kSlideSec)));
+    }
 
     float Radius(Vec2 axis) const {
         return std::abs(Dot(right, axis)) * half.x + std::abs(Dot(forward, axis)) * half.y;

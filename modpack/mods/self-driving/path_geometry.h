@@ -213,6 +213,12 @@ inline float RoadHeight(const std::vector<Segment>& segments, Vec2 p, float from
     return z;
 }
 
+// The nearest link changes suddenly inside a bend, but the road has no step there.
+inline float FollowHeight(float before, float road, float distance) {
+    constexpr float kMaxGrade = .35f;
+    return before + std::clamp(road - before, -kMaxGrade * distance, kMaxGrade * distance);
+}
+
 // Adjacent offset links need not meet at the GPS node. Join their lane
 // midpoints to avoid a discontinuity moving through the sampling window.
 struct Guide {
@@ -313,7 +319,7 @@ struct Sampler {
             Vec2 point = curve.Position(t);
             Vec2 delta = point - prev;
             // A long curve can span a crest or a dip, so follow the road instead of a line between its ends.
-            const float z = RoadHeight(road, point, from.station - 1.f, to.station + 1.f);
+            const float z = FollowHeight(prevZ, RoadHeight(road, point, from.station - 1.f, to.station + 1.f), Length(delta));
             const float dz = z - prevZ;
             float ds = std::sqrt(Dot(delta, delta) + dz * dz);
             float end = distance + ds;

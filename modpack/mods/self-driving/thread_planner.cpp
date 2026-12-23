@@ -20,9 +20,15 @@ CandidatePaths SteeringFan(const WorldSnapshot& world, const GenerationConfig& c
     const Vec3 origin = world.ego.motion.pose.position;
     const auto road = geometry::Corridor(world.road, origin, 30.f);
     const float here = geometry::RoadHeight(road, {});
-    for (auto& path : fan)
-        for (auto& point : path.points)
-            point.position.z = origin.z - here + geometry::RoadHeight(road, XY(point.position)-XY(origin));
+    for (auto& path : fan) {
+        float z = 0.f;
+        for (size_t i = 1; i < path.points.size(); ++i) {
+            auto& at = path.points[i].position;
+            z = geometry::FollowHeight(z, geometry::RoadHeight(road, XY(at)-XY(origin)) - here,
+                                       Length(XY(at)-XY(path.points[i-1].position)));
+            at.z = origin.z + z;
+        }
+    }
     return fan;
 }
 

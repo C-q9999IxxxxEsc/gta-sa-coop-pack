@@ -885,8 +885,8 @@ int main(int argc, char** argv) {
     }
 
     if (cases("table-script-switches")) {
-        // Two equal ways round a block. Scripts switch the first off: the box holds one node, the switch runs on to the
-        // junctions, as in the game.
+        // Two ways round a block. A script switches the shorter off: the box holds one node, the switch runs on along the
+        // road but leaves the junctions, as in the game.
         Roads r;
         const uint32_t south = r.Add({0, 0, 10}), fork = r.Add({0, 100, 10});
         const uint32_t w1 = r.Add({-200, 100, 10}), w2 = r.Add({-200, 300, 10}), w3 = r.Add({-200, 500, 10});
@@ -903,7 +903,7 @@ int main(int argc, char** argv) {
         };
         const RoadSwitch west{-210, -190, 290, 310, 0, 20, true}, east{210, 230, 490, 510, 0, 20, false};
         const auto off = net.SwitchedOff({{west}, {}});
-        assert(off[w1 >> 16] && off[w2 >> 16] && off[w3 >> 16] && off[fork >> 16] && off[join >> 16]);
+        assert(off[w1 >> 16] && off[w2 >> 16] && off[w3 >> 16] && !off[fork >> 16] && !off[join >> 16]);
         assert(!off[south >> 16] && !off[pin >> 16] && !off[e1 >> 16] && off[e2 >> 16]);
         assert(passes({}, w2));
         assert(passes({{west, east}, {}}, e2));

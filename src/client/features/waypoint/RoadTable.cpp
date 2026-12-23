@@ -226,8 +226,9 @@ float RoadNetwork::TurnSeconds(int from, int to) const {
     return f.a == t.b ? kUTurnSeconds : BendSeconds(f.ux * t.ux + f.uy * t.uy);
 }
 
-// CPathFind::SwitchRoadsOffInAreaForOneRegion and SwitchOffNodeAndNeighbours (1.0 US 0x452820, 0x452160): the nodes in
-// the box, and from each the road on to both sides up to the next junction.
+// CPathFind::SwitchRoadsOffInAreaForOneRegion and SwitchOffNodeAndNeighbours (1.0 US 0x452820, 0x15646A0): the nodes in
+// the box, and from each the road on to both sides, without the junctions at its ends. gta-reversed counts the links of
+// the wrong node there and includes the junctions.
 std::vector<uint8_t> RoadNetwork::SwitchedOff(const RoadState& state) const {
     const auto& nodes = map_.nodes_;
     std::vector<uint8_t> off(nodes.size());
@@ -237,17 +238,25 @@ std::vector<uint8_t> RoadNetwork::SwitchedOff(const RoadState& state) const {
             nodes[static_cast<size_t>(i)].info.flags >> node_flags::kBehaviourShift & node_flags::kBehaviourMask;
         return behaviour != 1u && behaviour != node_flags::kBehaviourParking;
     };
+    auto junction = [&](int i) {
+        const auto& node = nodes[static_cast<size_t>(i)];
+        size_t neighbours = 0;
+        for (uint32_t k = node.first; k < node.first + node.count; ++k) {
+            const int j = map_.Index(map_.links_[k].to);
+            neighbours += j >= 0 && switchable(j);
+        }
+        return neighbours > 2;
+    };
     for (const RoadSwitch& s : state.switches) {
         auto turn = [&](int i) {  // the neighbours it goes on to
             const auto& node = nodes[static_cast<size_t>(i)];
             off[static_cast<size_t>(i)] = s.off;
             std::array<int, 2> ways{-1, -1};
-            size_t neighbours = 0, found = 0;
+            if (junction(i)) return ways;
+            size_t found = 0;
             for (uint32_t k = node.first; k < node.first + node.count; ++k) {
                 const int j = map_.Index(map_.links_[k].to);
-                if (j < 0 || !switchable(j)) continue;
-                if (++neighbours > ways.size()) return std::array<int, 2>{-1, -1};
-                if ((off[static_cast<size_t>(j)] != 0) != s.off) ways[found++] = j;
+                if (j >= 0 && switchable(j) && (off[static_cast<size_t>(j)] != 0) != s.off && !junction(j)) ways[found++] = j;
             }
             return ways;
         };

@@ -99,8 +99,8 @@ struct ClosedRoads final : Scenario {
             Street(0x01E8);
             streetOff = true;
             switched = SwitchedOffNodes() - before;
-            // RoadNetwork::SwitchedOff turns off the same 22 nodes: the street up to its junctions.
-            return Expect(switched == 22, "the game switched off other nodes than the GPS expects");
+            // RoadNetwork::SwitchedOff turns off the same 20 nodes: the street without its junctions.
+            return Expect(switched == 20, "the game switched off other nodes than the GPS expects");
         });
         Wait("street-off", "the route avoids the street", 4000, [this] {
             if (!Route() || ViaStreet() || closedNodes != 0 || reach != 1.0f) return false;

@@ -35,6 +35,7 @@ private:
         std::optional<ManoeuvrePath> path;
         std::atomic<bool> cancel{false}, done{false};
         std::thread thread;
+        bool climb{};
         void Run();
         ~Job();
     };
@@ -52,7 +53,7 @@ private:
     uint32_t searchMs_{}, lastMs_{}, blockedMs_{};
     float missedM_{};                  // travel the throttle asked for and the car did not make
     int searches_{};                   // since the start, without driving a path to its end
-    bool failed_{};
+    bool failed_{}, climbs_{}, snagged_{}; // the path climbs a step; one has held the car
 };
 
 } // namespace selfdrive::planning

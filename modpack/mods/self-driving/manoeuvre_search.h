@@ -21,6 +21,7 @@ struct ManoeuvreProblem {
     SolidPart car;
     float rearAxleYM = -1.7f, maxCurvature = .18f;
     std::vector<collision::Box2D> boxes; // solid at the height of the ground there
+    std::vector<collision::Box2D> steps; // solid as well, but the car can climb them if there is no other way
     std::vector<ManoeuvreGoal> goals;
     int blockedGear{};                   // +1 or -1: the car cannot start this way
 };
@@ -36,6 +37,7 @@ struct ManoeuvrePath {
     std::vector<ManoeuvrePoint> points; // the first is the car's own pose
     float seconds{};
     int expanded{};
+    bool climbs{};
 };
 
 inline constexpr float kManoeuvreStepM = .8f;

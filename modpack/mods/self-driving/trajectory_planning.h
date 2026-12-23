@@ -61,6 +61,7 @@ struct TrajectoryConfig {
 
     // Hard feasibility constraints (strictly separated from desirability)
     float hardStaticMarginM = 0.20f;
+    float stepM = kStepM; // the car drives over anything this low
     float hardVehicleMarginM = 0.15f;
     float hardPedMarginM = 0.40f;
     float hardUncSigmaScale = 0.20f; // bounded near-term uncertainty included in hard dynamic check

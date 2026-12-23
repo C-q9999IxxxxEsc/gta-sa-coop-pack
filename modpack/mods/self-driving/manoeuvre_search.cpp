@@ -12,7 +12,7 @@ constexpr float kForwardMps = 5.f, kReverseMps = 4.f, kShiftSec = 1.f, kSteerSec
 constexpr float kGoalSideM = 1.2f, kGoalTurnRad = .3f, kRunOutM = 10.f; // free road needed beyond the end
 constexpr float kGuessMps = 5.f, kTurnSec = .9f;      // per radian still to turn
 constexpr float kGuessWeight = 1.3f;                 // over 1: a slightly longer way, found much sooner
-constexpr int kMaxExpanded = 200000, kHeadings = 72, kSteers = 2;
+constexpr int kMaxExpanded = 100000, kHeadings = 72, kSteers = 2;
 constexpr float kNever = 1e30f;
 
 using Entry = std::pair<float, int>;

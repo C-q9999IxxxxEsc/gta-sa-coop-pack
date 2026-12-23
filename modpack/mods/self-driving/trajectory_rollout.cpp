@@ -11,7 +11,7 @@ using namespace collision;
 
 std::vector<Box2D> collision::ExtractStaticBoxes(const WorldSnapshot& w, float maxDistM,
                                       const std::vector<CandidateTrajectory>& candidates,
-                                      const SolidPart& ego, float buffer) {
+                                      const SolidPart& ego, float buffer, float stepM) {
     Vec3 origin = w.ego.motion.pose.position;
     // Cull distant terrain slices once for the whole batch. Enclose the
     // per-sample search below, including off-centre cars and swept motion.
@@ -43,7 +43,7 @@ std::vector<Box2D> collision::ExtractStaticBoxes(const WorldSnapshot& w, float m
         float r = reach + half.x + half.y;
         if (top < lo.z || bot > hi.z || p.x < lo.x-r || p.x > hi.x+r ||
             p.y < lo.y-r || p.y > hi.y+r) return;
-        const Box2D box{p, right, fwd, half, bot, top, PassHeight(part,top)};
+        const Box2D box{p, right, fwd, half, bot, top, PassHeight(part,top,stepM)};
         if (box.bottom <= car.top && car.bottom <= box.pass && car.Gap(box) < kFalseOverlapM) return;
         boxes.push_back(box);
     };

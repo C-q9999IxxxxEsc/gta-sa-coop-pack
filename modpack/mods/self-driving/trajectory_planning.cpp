@@ -191,7 +191,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
     }
 
     const auto staticBoxes = ExtractStaticBoxes(world, maxSearch, candidates, egoPart,
-                                                std::max(config.softStaticBufferM, config.hardStaticMarginM));
+                                                std::max(config.softStaticBufferM, config.hardStaticMarginM), config.stepM);
     // Clearance each box is owed. Shared by all candidates because they start at the same pose.
     std::vector<float> startAllowed;
     startAllowed.reserve(staticBoxes.size());

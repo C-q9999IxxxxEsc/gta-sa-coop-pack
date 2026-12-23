@@ -102,7 +102,7 @@ PrebuiltStatic BuildStatic(WorldObject obj) {
     const auto& pose = ps.obj.pose;
     auto addPart = [&](const SolidPart& part) {
         auto [c,pr,pf,half,bottom,top] = geometry::Upright(pose,part,{});
-        ps.worldBoxes.push_back({c, pr, pf, half, bottom, top, PassHeight(part,top)});
+        ps.worldBoxes.push_back({c, pr, pf, half, bottom, top, PassHeight(part,top,kClimbM)});
         float d = std::hypot(c.x - pose.position.x, c.y - pose.position.y) + half.x + half.y;
         ps.boundR = std::max(ps.boundR, d);
     };

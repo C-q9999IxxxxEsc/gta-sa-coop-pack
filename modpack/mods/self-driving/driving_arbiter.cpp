@@ -62,7 +62,7 @@ void DrivingSupervisor::Sense(const Vehicle& ego, uint32_t now, const Trajectory
 }
 
 void DrivingSupervisor::WatchJam(uint32_t now) {
-    constexpr uint32_t kJamMs = 3000, kLegMs = 4000;
+    constexpr uint32_t kTouchingJamMs = 3000, kJamMs = 10000, kLegMs = 4000;
     constexpr int kLegs = 4;
     constexpr float kLegM = 1.5f, kTouchingM = .3f;
     const bool touching = sensors_.vehicleGapM < kTouchingM;
@@ -81,8 +81,9 @@ void DrivingSupervisor::WatchJam(uint32_t now) {
             return;
         }
         push_ = PushState{now, sensors_.egoPos, push_->legs + 1, !push_->forward, push_->side, {}};
-    } else if (sensors_.allowManoeuvre && now - jamMs_ >= kJamMs && (touching || hopelessPos_)) {
-        // A queue keeps its distance and leaves a way out, so it is waited for.
+    } else if (sensors_.allowManoeuvre && ((touching && now - jamMs_ >= kTouchingJamMs) ||
+                                          (hopelessPos_ && now - jamMs_ >= kJamMs))) {
+        // Cars that box this one in without touching it are mostly queueing, so they get time to leave.
         push_ = PushState{now, sensors_.egoPos};
     }
 }

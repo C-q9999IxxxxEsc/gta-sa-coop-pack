@@ -16,6 +16,7 @@ struct Vec3 { float x{}, y{}, z{}; };
 // Anything lower above the ground passes under the car or its wheels climb it. Road curbs in San Andreas
 // reach .356 m, and at .35 m some would block a lane. The park step at (-1582, 750) that traps cars is .367 m.
 constexpr float kStepM = .36f;
+constexpr float kClimbM = .4f;        // a car has climbed the park step at 5 m/s. Only for a car that has no other way out.
 constexpr float kBoxBelowRoadM = .1f; // how far a car's collision box reaches below the road
 constexpr float kStepHeightM = .45f;  // the same limit above that box, where the ground was not measured
 struct Bounds { Vec3 min, max; }; // local +X right, +Y forward, +Z up
@@ -99,9 +100,9 @@ struct SolidPart {
 
 // Whether a part is in the way must not depend on a few centimetres of planned height. Returns the height
 // that the bottom of the car has to exceed to pass over a part whose top is at `top`.
-inline float PassHeight(const SolidPart& part, float top) {
-    if (part.lowSideM >= 0.f && part.lowSideM <= kStepM) return -1e6f; // a curb, or a support buried under the road
-    if (part.lowSideM < 0.f || part.highSideM < 0.f || part.highSideM > kStepM) return top - kStepHeightM;
+inline float PassHeight(const SolidPart& part, float top, float stepM = kStepM) {
+    if (part.lowSideM >= 0.f && part.lowSideM <= stepM) return -1e6f; // a curb, or a support buried under the road
+    if (part.lowSideM < 0.f || part.highSideM < 0.f || part.highSideM > stepM) return top - kStepHeightM;
     // A step or retaining wall: halfway between the ground it blocks and the ground above it.
     return top - kBoxBelowRoadM - part.highSideM - std::min((part.lowSideM - part.highSideM) * .5f, 1.f);
 }

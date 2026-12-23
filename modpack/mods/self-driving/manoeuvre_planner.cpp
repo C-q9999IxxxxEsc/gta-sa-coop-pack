@@ -50,7 +50,7 @@ public:
 // Whether a car on the ground beside the part runs into it. A step counts from both sides: the car must not drop off it.
 bool Blocks(const SolidPart& part, float bottom, float top, float ground) {
     if (part.lowSideM >= 0.f) {
-        if (part.lowSideM <= kStepM) return false;
+        if (part.lowSideM <= kStepM) return false; // a curb
         if (part.highSideM >= 0.f)
             return std::min(std::abs(top - part.lowSideM - ground), std::abs(top - part.highSideM - ground)) < 2.5f;
     }
@@ -83,7 +83,9 @@ ManoeuvreProblem BuildManoeuvre(const WorldSnapshot& world, const SceneryMemory*
         if (!Blocks(part, box.bottom, box.top, ground.At(origin + nearest)) &&
             (size < 3.f || !Blocks(part, box.bottom, box.top, ground.At(origin + box.center)))) return;
         const Box2D solid{box.center, box.right, box.forward, box.half, box.bottom, box.top, box.top};
-        if (car.Gap(solid) >= kFalseOverlapM) out.boxes.push_back(solid);
+        // Not known to be a step: solid.
+        const bool step = part.lowSideM >= 0.f && part.highSideM >= 0.f && part.lowSideM <= kClimbM;
+        if (car.Gap(solid) >= kFalseOverlapM) (step ? out.steps : out.boxes).push_back(solid);
     };
     auto object = [&](const WorldObject& o) {
         if (!o.collisionEnabled || (o.velocityMps && Length(XY(*o.velocityMps)) > .25f)) return;
@@ -117,6 +119,12 @@ ManoeuvreProblem BuildManoeuvre(const WorldSnapshot& world, const SceneryMemory*
         box.half.y += .5f * stopsIn;
         if (speed < .5f || car.Gap(box) > 0.f) out.boxes.push_back(box);
     }
+    for (const auto& person : world.pedestrians) {
+        const auto& at = person.motion.pose;
+        if (person.motion.SpeedMps() > .3f || std::abs(at.position.z - pose.position.z) > 3.f) continue;
+        const auto box = MakeFootprint({{}, {.6f, .6f, 1.f}}, XY(at.position) - origin, at.headingRad, 0.f);
+        if (car.Gap(box) > 0.f) out.boxes.push_back(box);
+    }
 
     float station = 0.f, end = 0.f; // along the route
     const auto& nodes = world.road.waypoints;
@@ -145,7 +153,14 @@ ManoeuvreProblem BuildManoeuvre(const WorldSnapshot& world, const SceneryMemory*
 
 void Manoeuvre::Job::Run() {
     try {
+        const size_t solid = problem.boxes.size();
+        problem.boxes.insert(problem.boxes.end(), problem.steps.begin(), problem.steps.end());
         path = SearchManoeuvre(problem, &cancel);
+        if (!path && climb && !problem.steps.empty() && !cancel) {
+            problem.boxes.resize(solid);
+            path = SearchManoeuvre(problem, &cancel);
+            if (path) path->climbs = true;
+        }
     } catch (const std::exception&) {
         path.reset(); // out of memory: the same as finding no way
     }
@@ -162,7 +177,7 @@ void Manoeuvre::Start(const WorldSnapshot& world) {
     target_ = world.road.target;
     lastMs_ = world.gameMs;
     searches_ = 0;
-    failed_ = false;
+    failed_ = snagged_ = false;
 }
 
 void Manoeuvre::Search(const WorldSnapshot& world, const AxlePhysics& physics, const ManoeuvreSource& source,
@@ -172,6 +187,7 @@ void Manoeuvre::Search(const WorldSnapshot& world, const AxlePhysics& physics, c
     searchMs_ = world.gameMs;
     searchedAt_ = XY(world.ego.motion.pose.position);
     job_ = std::make_unique<Job>();
+    job_->climb = !snagged_;
     job_->problem = BuildManoeuvre(world, source.scenery, physics, blockedGear);
     if (source.worker) {
         try {
@@ -339,6 +355,7 @@ std::optional<DrivingPlan> Manoeuvre::Plan(const WorldSnapshot& world, const Wor
             finish(true);
             return {};
         }
+        climbs_ = job_->path->climbs;
         path_ = std::move(job_->path->points);
         for (auto& p : path_) p.position = p.position + searchedAt_;
         job_.reset();
@@ -368,17 +385,23 @@ std::optional<DrivingPlan> Manoeuvre::Plan(const WorldSnapshot& world, const Wor
     // Something the boxes do not show holds the car.
     if (speed > 1.f || gear * ego.gas < .2f) missedM_ = 0.f;
     else missedM_ += std::max(0.f, 1.5f * std::abs(ego.gas) - speed) * std::min(.25f, since * .001f);
-    if (missedM_ > 1.2f) return again(int(gear));
+    if (missedM_ > 1.2f) {
+        snagged_ |= climbs_;
+        return again(int(gear));
+    }
 
     config.hardPredictedCollisions = config.hardParkedVehicles = config.hardStaticObstacles = true;
-    config.hardPedMarginM = std::max(0.f, config.hardPedMarginM);
+    // Slow enough to stop for anyone who steps closer.
+    config.hardPedMarginM = std::clamp(config.hardPedMarginM, 0.f, .2f);
+    config.hardPedUncertaintyScale *= .25f;
     config.hardVehicleMarginM = std::min(config.hardVehicleMarginM, .1f);
     config.hardStaticMarginM = .05f; // the search kept more; the rest is for following the path
+    config.stepM = climbs_ ? kClimbM : kStepM;
     config.wProgress = config.wLane = config.wOpposingLane = 0.f;
     config.desiredSpeedMps = kForwardMps;
     auto evaluate = [&](float stopAfterM, bool yield) {
         config.hardPredictedCollisions = yield;
-        config.hardPeople = true;
+        config.hardPeople = yield;
         std::vector<CandidateTrajectory> one;
         one.push_back(Rollout(ego, physics, config.steerRateRadS, stopAfterM));
         auto driven = EvaluateTrajectories(world, prediction, std::move(one), config);
@@ -391,14 +414,17 @@ std::optional<DrivingPlan> Manoeuvre::Plan(const WorldSnapshot& world, const Wor
         blockedMs_ = 0;
         return driven;
     }
+    auto standing = [&](const auto& actors) {
+        return std::any_of(actors.begin(), actors.end(), [&](const auto& a) {
+            return a.handle == way.conflictActorHandle && a.motion.SpeedMps() < .3f;
+        });
+    };
     // Scenery, or someone who stands there and may be waiting for us in turn.
     const bool fixed = (way.violations & kInfeasibleStatic) != 0 ||
-                       (way.conflictActorKind == ActorKind::Vehicle &&
-                        std::any_of(world.vehicles.begin(), world.vehicles.end(), [&](const auto& v) {
-                            return v.handle == way.conflictActorHandle && v.motion.SpeedMps() < .3f;
-                        }));
-    const auto standing = evaluate(0.f, true);
-    const auto& stand = standing.candidates.front().feasibility;
+                       (way.conflictActorKind == ActorKind::Vehicle ? standing(world.vehicles)
+                                                                     : standing(world.pedestrians));
+    const auto staying = evaluate(0.f, true);
+    const auto& stand = staying.candidates.front().feasibility;
     if (stand.Feasible()) {
         // Go as far as it stays safe to stand.
         auto collision = [](float at) { return at < 0.f ? 1e6f : at; };
@@ -421,7 +447,7 @@ std::optional<DrivingPlan> Manoeuvre::Plan(const WorldSnapshot& world, const Wor
         // Already in someone's way: unless they reach us sooner, clearing the road is no worse than standing in it.
         driven = evaluate(1e6f, false);
         const auto& go = driven.candidates.front().feasibility;
-        if (go.Feasible() && (go.firstDynamicCollisionS < 0.f ||
+        if (go.Feasible() && !go.pedestrianHits && (go.firstDynamicCollisionS < 0.f ||
                               go.firstDynamicCollisionS >= std::min(kGoOnSec, stand.firstDynamicCollisionS))) {
             blockedMs_ = 0;
             return driven;

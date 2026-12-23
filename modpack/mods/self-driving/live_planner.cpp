@@ -6,6 +6,7 @@
 #include "../../../src/client/shared/api/VehicleDriveApi.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <utility>
 
@@ -21,7 +22,8 @@ constexpr int kMaxVehicleActors = 64;
 constexpr int kMaxPedestrianActors = 96;
 constexpr int16_t kMaxObjectActors = 512;
 constexpr int kMaxRoadNodes = 96;
-constexpr int kGroundPartsPerReplan = 60;
+constexpr size_t kGroundPartsPerReplan = 60;
+constexpr auto kGroundTimePerReplan = std::chrono::milliseconds(1); // six lookups take about 0.1 ms
 
 float Length2D(float x, float y) { return std::hypot(x, y); }
 bool Finite(float v) { return std::isfinite(v); }
@@ -373,32 +375,39 @@ bool InRange(const p::Vec3& a, const p::Vec3& b, float range) {
     return std::abs(a.z - b.z) <= 5.f && Length2D(a.x - b.x, a.y - b.y) <= range;
 }
 
-// Look up the ground beside buildings and roads, nearest first and a few per replan. Objects can move,
+// Look up the ground beside buildings and roads, a few parts per replan and first where we will be soon. Objects can move,
 // so they keep the rule for unmeasured parts.
 void MeasureGround(p::WorldSnapshot& world, p::SceneryMemory& scenery) {
     struct Job { float away; p::WorldObject* object; p::SceneryMemory::Entry* entry; size_t part; };
     std::vector<Job> jobs;
     const auto ego = world.ego.motion.pose.position;
+    const auto speed = world.ego.motion.velocityMps;
     for (auto& object : world.objects) {
         auto* entry = object.entityType == 1 ? scenery.Find(object) : nullptr;
         if (!entry || entry->measured.size() != object.solids->size()) continue; // new: from the next replan
         for (size_t i = 0; i < entry->measured.size(); ++i) {
             if (entry->measured[i]) continue;
             const auto box = p::geometry::Upright(object.pose, (*object.solids)[i], ego);
-            const float away = Length2D(box.center.x, box.center.y) - Length2D(box.half.x, box.half.y);
-            if (away < kObjectRangeM) jobs.push_back({away, &object, entry, i});
+            const float size = Length2D(box.half.x, box.half.y);
+            const float away = Length2D(box.center.x, box.center.y) - size;
+            // Leave out roofs and foundations that no street within reach can touch.
+            const float rise = 3.f + .3f * std::max(0.f, away);
+            if (away < kObjectRangeM && box.bottom < rise && box.top > -rise)
+                jobs.push_back({Length2D(box.center.x - speed.x, box.center.y - speed.y) - size, &object, entry, i});
         }
     }
-    const size_t count = std::min<size_t>(jobs.size(), kGroundPartsPerReplan);
+    const size_t count = std::min(jobs.size(), kGroundPartsPerReplan);
     std::partial_sort(jobs.begin(), jobs.begin() + count, jobs.end(),
                       [](const Job& a, const Job& b) { return a.away < b.away; });
-    for (size_t i = 0; i < count; ++i) {
+    const auto end = std::chrono::steady_clock::now() + kGroundTimePerReplan;
+    for (size_t i = 0; i < count && std::chrono::steady_clock::now() < end; ++i) {
         const auto& job = jobs[i];
         p::MeasureSides(job.object->pose, (*job.object->solids)[job.part], [](float x, float y, float z) {
             // CWorld::FindGroundZFor3DCoord (1.0 US 0x5696C0) only tests buildings.
             bool found = false;
             const float ground = sa::Call<0x5696C0, float>(x, y, z, &found, static_cast<sa::CEntity**>(nullptr));
-            return found && Finite(ground) ? std::optional(ground) : std::nullopt;
+            // A line that starts inside another box or tree hits it at its start. That is not ground.
+            return found && Finite(ground) && ground < z - .01f ? std::optional(ground) : std::nullopt;
         });
         job.entry->measured[job.part] = true;
     }

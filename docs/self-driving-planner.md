@@ -245,7 +245,7 @@ length, so each piece has its local height. Objects keep their exact axes, so a 
 What the car drives over depends on the wall, not on the planned height of the car, which can be off by a metre on hills:
 
 - [`MeasureSides`](../modpack/mods/self-driving/scenery.h) looks up the ground on both sides of each part of a building
-  once, up to 60 parts per replan and nearest first.
+  once, for at most 1 ms per replan and first where the car will be soon.
 - **Up to 0.36 m above the ground on every side:** driven over. That covers road curbs (up to 0.356 m) and supports
   buried under the road, such as model 10754 at (-1830, -40).
 - **Higher on one side only**, such as a retaining wall: solid from below, and open for a car on the high side.

@@ -3061,6 +3061,8 @@ void TestRoutes() {
     assert(ContinuesRoute(route, route));
     assert(ContinuesRoute(route, {{0, 200}, {0, 500}, {80, 500}}));
     assert(ContinuesRoute(route, {{0, 200}, {0, 500}, {80, 500}, {160, 500}}));
+    // Knocked back along its road, the car gets the points it had passed again.
+    assert(ContinuesRoute({{0, 200}, {0, 500}, {80, 500}}, route));
     assert(!ContinuesRoute(route, {{0, 0}, {80, 100}, {80, 500}}));
     assert(!ContinuesRoute(route, {{0, 200}, {0, 500}, {-80, 500}}));
     assert(!ContinuesRoute(route, {{0, 200}, {0, 0}}));             // turned round

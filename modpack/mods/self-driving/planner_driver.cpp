@@ -168,15 +168,18 @@ bool IsDrivableGroundHit(float hitNormalZ, float hitZ, float vehicleZ, bool isVe
 }
 
 bool ContinuesRoute(const std::vector<drive::RoadPoint>& current, const std::vector<drive::RoadPoint>& next) {
-    if (next.size() < 2) return false;
+    if (current.size() < 2 || next.size() < 2) return false;
     auto same = [](const drive::RoadPoint& a, const drive::RoadPoint& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
-    for (size_t first = 0; first + 1 < current.size(); ++first) {
-        const size_t shared = std::min(current.size() - first, next.size());
-        size_t i = 0;
-        while (i < shared && same(current[first + i], next[i])) ++i;
-        if (i == shared) return true;
-    }
-    return false;
+    auto startsWithin = [&](const std::vector<drive::RoadPoint>& part, const std::vector<drive::RoadPoint>& whole) {
+        for (size_t first = 0; first + 1 < whole.size(); ++first) {
+            const size_t shared = std::min(whole.size() - first, part.size());
+            size_t i = 0;
+            while (i < shared && same(whole[first + i], part[i])) ++i;
+            if (i == shared) return true;
+        }
+        return false;
+    };
+    return startsWithin(next, current) || startsWithin(current, next);
 }
 
 void ResetPlannerDriverState(PlannerDriverState& state) {

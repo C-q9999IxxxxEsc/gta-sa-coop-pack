@@ -70,7 +70,7 @@ struct PlannerDriverState {
     bool hasRoute{};               // false: a straight line until the GPS has one
     drive::RoadPoint routeTarget{};
     float routeReach{-1.f};
-    uint32_t routeSinceMs{};       // unchanged while the GPS only drops points already passed
+    uint32_t routeSinceMs{};       // unchanged while the GPS stays on one route
     std::vector<drive::RoadPoint> route;
     PlannerRuntimeState planner;
 };
@@ -98,7 +98,8 @@ struct PlannerStepResult {
 
 bool IsDrivableGroundHit(float hitNormalZ, float hitZ, float vehicleZ, bool isVehicleEntity);
 
-// Whether next is current without the points already passed, or with more of them at its far end.
+// Whether both are one route: points passed are dropped, and come back when the car goes back along it. More may
+// also appear at the far end.
 bool ContinuesRoute(const std::vector<drive::RoadPoint>& current, const std::vector<drive::RoadPoint>& next);
 
 void ResetPlannerDriverState(PlannerDriverState& state);

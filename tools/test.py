@@ -10,18 +10,20 @@ import time
 import uuid
 
 if __package__:
-    from .gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, ride_world, warm
+    from .gameplay_tests import (diagnostics, host, native, network, pair, properties, registry, reload, ride_world,
+                                 route_batch, warm)
     from .modpack import ROOT, read_json, sha
 else:
-    from gameplay_tests import diagnostics, host, native, network, pair, properties, registry, reload, ride_world, warm
+    from gameplay_tests import (diagnostics, host, native, network, pair, properties, registry, reload, ride_world,
+                                route_batch, warm)
     from modpack import ROOT, read_json, sha
 
 atomic = warm.atomic
 
 DOWNTOWN = "ask-for-ride/downtown-traffic"
 JUNCTION = "ask-for-ride/downtown-junction"
-RIDE_TIMEOUTS = {DOWNTOWN: 190, JUNCTION: 95}
-RECORDABLE_WORLD = set(RIDE_TIMEOUTS) | {"ask-for-ride/waypoint-ride-and-exit"}
+RIDE_TIMEOUTS = {DOWNTOWN: 190, JUNCTION: 95, route_batch.CASE: route_batch.TIMEOUT}
+RECORDABLE_WORLD = {DOWNTOWN, JUNCTION} | {"ask-for-ride/waypoint-ride-and-exit"}
 
 
 def main():
@@ -54,12 +56,15 @@ def main():
     action.add_argument("--close", action="store_true", help="close this checkout's warm test host")
     parser.add_argument("--keep-open", action="store_true", help="reuse GTA across commands (15 min idle timeout)")
     parser.add_argument("--repeat", type=int, default=1, help="run N times in one GTA process, stopping on failure")
+    parser.add_argument("--routes", type=Path, metavar="FILE",
+                        help=f"with {route_batch.CASE}: drive every route and car in FILE, --repeat times")
+    parser.add_argument("--fresh", action="store_true", help="with --routes: start GTA again for every drive")
     parser.add_argument("--benchmark", action="store_true", help="five Downtown traffic rides; require four arrivals")
     parser.add_argument("--record-world", action="store_true", help="capture supported live ride worlds every game tick")
     parser.add_argument("--planner", action="store_true",
                         help="require an active AskForRide planner for waypoint or Downtown rides")
     parser.add_argument("--record-ride", action="store_true",
-                        help="capture a continuous .ride log with --planner")
+                        help="capture a continuous .ride log with --planner, or one per drive with --routes")
     parser.add_argument("--planner-settings", type=Path, metavar="FILE",
                         help="[Planner] lines to put in SelfDriving.ini, to compare settings (cold runs)")
     parser.add_argument("--instance", type=Path)
@@ -68,15 +73,22 @@ def main():
     binary.add_argument("--asi", type=Path, help="compare an isolated plugin binary instead of building it")
     binary.add_argument("--fair-police-asi", type=Path, help="legacy Fair Police alias for --asi")
     parser.add_argument("--timeout", type=int, help="process deadline in seconds (60 solo, 90 paired, 95 junction, 190 Downtown)")
+    parser.set_defaults(case_args="", route_file=None)  # set per drive by route_batch
     args = parser.parse_args()
     if args.record_world and not (args.rerun_last or (args.game and args.scenario in RECORDABLE_WORLD)):
         parser.error("--record-world requires a supported ride --game")
     if args.benchmark:
-        if not args.game or args.scenario not in RIDE_TIMEOUTS or args.repeat != 1 or args.keep_open:
+        if not args.game or args.scenario not in (DOWNTOWN, JUNCTION) or args.repeat != 1 or args.keep_open:
             parser.error("--benchmark requires a Downtown ride --game without --repeat or --keep-open")
         args.repeat = 5
-    if args.planner_settings and (args.keep_open or args.repeat != 1 or not args.game):
-        parser.error("--planner-settings requires --game without --benchmark, --repeat or --keep-open")
+    if args.planner_settings and (args.keep_open or not args.game or
+                                  not args.fresh and (args.repeat != 1 or args.routes)):
+        parser.error("--planner-settings requires --game without --benchmark, --repeat or --keep-open; "
+                     "add --fresh with --routes")
+    if args.routes and not (args.game and args.scenario == route_batch.CASE):
+        parser.error(f"--routes requires {route_batch.CASE} --game")
+    if args.fresh and (args.keep_open or not (args.routes or args.rerun_last)):
+        parser.error("--fresh requires --routes without --keep-open")
     if args.observer and not args.coop:
         parser.error("--observer requires --coop")
     if args.network and not args.coop:
@@ -167,8 +179,9 @@ def main():
                 for key in ("observer", "network", "direction", "seed", "timeout"):
                     setattr(args, key, last[key])
             args.keep_open |= last["keep_open"]
-            for key in ("instance", "save"):
-                if last[key] and not getattr(args, key):
+            args.fresh |= last.get("fresh", False)
+            for key in ("instance", "save", "routes"):
+                if last.get(key) and not getattr(args, key):
                     setattr(args, key, Path(last[key]))
             previous = last.get("asi") or last.get("fair_police_asi")
             if previous and not (args.asi or args.fair_police_asi):
@@ -182,8 +195,8 @@ def main():
         suite = cases[args.scenario]
         if args.planner and args.scenario not in RECORDABLE_WORLD:
             parser.error("--planner requires a waypoint or Downtown ride")
-        if args.record_ride and not args.planner:
-            parser.error("--record-ride requires --planner")
+        if args.record_ride and not (args.planner or args.routes):
+            parser.error("--record-ride requires --planner or --routes")
         if args.fair_police_asi and suite.plugin != "FairPolice":
             parser.error("--fair-police-asi requires a Fair Police scenario")
         args.asi = args.asi or args.fair_police_asi
@@ -196,7 +209,13 @@ def main():
                 parser.error("this suite has no two-client fixture")
             warm.close()
             return paired_case(args, suite)
-        args.warm = args.keep_open or args.repeat > 1
+        if args.scenario == route_batch.CASE and not args.routes:
+            parser.error(f"{route_batch.CASE} requires --routes FILE")
+        try:
+            drives = route_batch.load(args.routes, args.repeat) if args.routes else []
+        except (ValueError, OSError) as exc:
+            parser.error(f"--routes: {exc}")
+        args.warm = not args.fresh if args.routes else args.keep_open or args.repeat > 1
         if args.warm and suite.plugin and not suite.hot_reload:
             parser.error(f"{suite.plugin} does not support hot reload; use a cold run")
         build = None
@@ -204,6 +223,10 @@ def main():
         try:
             if args.benchmark:
                 return benchmark(args, suite)
+            if args.routes:
+                status, clean = route_batch.run(args, suite, drives, run_case)
+                keep = args.keep_open and clean
+                return status
             for index in range(args.repeat):
                 report = run_case(args, suite, build, index)
                 build = report.get("build")
@@ -331,7 +354,8 @@ def deploy(game, report, suite, mod, hot, planner=False):
 
 
 def warm_run(args, instance, save, artifacts, suite, mod, report, built):
-    game, job, reused = warm.acquire(instance, save, suite.plugin, artifacts, report["iteration"] > 1,
+    game, job, reused = warm.acquire(instance, save, suite.plugin, artifacts,
+                                     report["iteration"] > 1 and not args.routes,
                                      [plugin for _, plugin in suite.deps])
     try:
         with host.evidence(game, artifacts, suite.plugin, reused, outputs=suite.outputs):
@@ -353,7 +377,8 @@ def warm_run(args, instance, save, artifacts, suite, mod, report, built):
             finally:
                 report["reload_ms"] = round((time.monotonic() - ready) * 1000)
             report.update(step="launch", expected="fresh probe result")
-            atomic(game / "request.txt", f"{args.scenario} {report['run_id']} {report.get('shadow', '')}\n")
+            atomic(game / "request.txt",
+                   f"{args.scenario} {report['run_id']} {report.get('shadow', '')}\n{args.case_args}\n")
             host.wait(game, job, deadline, pid=pid)
             result = read_json(game / "result.json")
             if result["pid"] != pid or result["shadow"] != report.get("shadow", ""):
@@ -376,6 +401,10 @@ def run_case(args, suite, build, index):
         command.append("--record-ride")
     if args.record_world:
         command.append("--record-world")
+    if args.route_file:
+        command.extend(["--routes", str(args.route_file)])
+        if args.fresh:
+            command.append("--fresh")
     if args.warm:
         command.append("--keep-open")
     for key in ("instance", "save", "asi", "timeout", "planner_settings"):
@@ -394,6 +423,7 @@ def run_case(args, suite, build, index):
                         save=str(save) if args.save else None,
                         record_world=args.record_world,
                         planner=args.planner,
+                        routes=str(args.routes.resolve()) if args.routes else None, fresh=args.fresh,
                         asi=str(args.asi.resolve()) if args.asi else None)
             atomic(warm.LAST, json.dumps(last))
         report.update(instance=str(instance), step="build", expected="successful incremental build (see build.log)")
@@ -411,7 +441,7 @@ def run_case(args, suite, build, index):
         else:
             with host.sandbox(instance, save) as game, host.evidence(game, artifacts, suite.plugin, outputs=suite.outputs):
                 deploy(game, report, suite, mod, False, args.planner)
-                atomic(game / "request.txt", f"{args.scenario} {run}\n")
+                atomic(game / "request.txt", f"{args.scenario} {run}\n{args.case_args}\n")
                 launched = time.monotonic()
                 report.update(deploy_s=round(launched - built, 3), step="launch", expected="fresh probe result")
                 with host.process(game) as job:

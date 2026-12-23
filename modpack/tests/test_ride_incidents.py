@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 import os
 import struct
@@ -6,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools.gameplay_tests import native, ride_incidents, ride_physics, ride_sim
+from tools.gameplay_tests import native, ride_clip, ride_incidents, ride_physics, ride_sim, ride_trajectories
 from tools.gameplay_tests.ride_snapshot import Recording
 
 
@@ -25,6 +26,7 @@ class IncidentTests(unittest.TestCase):
             full, paused, first, second, capped = sorted(logs)
             out, summary = ride_incidents.import_log(full, root)
             self.assertEqual((summary["event"], summary["trigger_frame"], summary["frames"]), ("ride", 0, 46))
+            self.assertEqual(summary["recording_version"], 11)
             rec = Recording(out)
             frames = list(rec.snapshots())
             self.assertEqual((frames[0].game_ms, frames[-1].game_ms), (1000, 10000))
@@ -64,6 +66,7 @@ class IncidentTests(unittest.TestCase):
             self.assertEqual([round(s.t_sec * 1000) for s in result.steps], list(range(0, 9001, 100)))
             self.assertEqual(result.kpis["duration_sec"], 9)
             self.assertEqual(result.kpis["unrecorded_sec"], 0)
+            self.check_clip(root, full, rec, frames, rows)
             out, summary = ride_incidents.import_log(paused, root)
             samples = list(ride_physics.ticks(out, summary["run_id"]))
             self.assertEqual(len(samples), 15)
@@ -71,6 +74,9 @@ class IncidentTests(unittest.TestCase):
             self.assertNotEqual(samples[9].segment, samples[10].segment)
             self.assertFalse(samples[10].inputs)
             self.assertEqual(len(samples[11].inputs), 2)
+            ride_clip.cut(out, root / "pause.zip", 0, 7)
+            paused_clip = ride_clip.load(root / "pause.zip", root / "pause")
+            self.assertEqual(list(ride_physics.ticks(paused_clip.directory, paused_clip.run_id)), samples)
             trips = [ride_incidents.Reader(log.read_bytes(), log.stem).read()[2] for log in (first, second)]
             self.assertEqual([(w[0]["game_ms"], len(w)) for w in trips], [(30000, 5), (32000, 5)])
             out, _ = ride_incidents.import_log(first, root)
@@ -96,6 +102,39 @@ class IncidentTests(unittest.TestCase):
                 clip = raw[:8] + struct.pack("<II", 6000, kind) + raw[16:pos]
                 event, selected, _, _, _ = ride_incidents.Reader(clip, name).read()
                 self.assertEqual((event, selected["frame"]), (name, 25))
+
+    def check_clip(self, root, full, rec, frames, rows):
+        # A and B have identical layouts but different steering semantics.
+        original = frames[5:11]
+
+        def replay(recording, window):
+            return [(p.mode, p.status, p.selected, p.candidates)
+                    for p in ride_trajectories.run_batch(window, recording=recording)]
+
+        def drive(recording, window):
+            return [replace(step, plan_us=0, follow_us=0) for step in ride_sim.run_simulation(recording, window).steps]
+
+        reference = replay(rec, original)
+        # import_log annotates the first command with a diagnostic after planning.
+        commands = [[{k: v for k, v in t.items() if k != "reason"} for t in d["ticks"]] for d in rows[5:11]]
+        for version in (10, 11):
+            with self.subTest(version=version):
+                source = root / f"v{version}.ride"
+                source.write_bytes(f"RIDELOG{version:X}".encode() + full.read_bytes()[8:])
+                clip = root / f"v{version}.zip"
+                ride_clip.cut(source, clip, .95, 2)
+                loaded = ride_clip.load(clip, root / source.stem)
+                window = list(loaded.snapshots())
+                self.assertEqual(loaded.incident["recording_version"], version)
+                self.assertEqual(ride_physics.steering_cut(loaded.directory), version == 10)
+                self.assertEqual([s.ego for s in window], [s.ego for s in original])
+                self.assertEqual(replay(loaded, window), reference)
+                data = [json.loads(line) for line in (loaded.directory / "decisions.jsonl").read_text().splitlines()]
+                self.assertTrue(all("candidates" not in d and "predictions" not in d for d in data))
+                self.assertEqual([d["ticks"] for d in data], commands)
+                self.assertEqual(drive(loaded, window), drive(rec, original))
+        with self.assertRaisesRegex(ValueError, "no snapshots"):
+            ride_clip.cut(full, root / "empty.zip", 11, 12)
 
     def test_farther_progress_loses_on_comfort(self):
         def candidate(distance, progress, comfort):

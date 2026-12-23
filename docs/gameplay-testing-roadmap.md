@@ -50,6 +50,25 @@ python tools/test.py --close
 - A new client (including probe changes), server, reload host, save, game, loader, launcher or plugin selection requires a new process. A changed Fair Police binary reloads in place. The same mod also reloads between unchanged runs to clear its state. The [warm lifecycle](gameplay-test-architecture.md#warm-reruns) shows when the request can start.
 - Compare `game_pid`, `generation`, `shadow`, `sha256` and `reused` in the summaries. `DevHotReload.log` and `FairPolice.log` contain this iteration's new lines. A failed reload is a setup error. A failed reset, crash, timeout or invalid evidence closes the session.
 
+## Batches of self-driving routes
+
+```powershell
+# Every route and car in the file, three times, in one GTA process
+python tools/test.py self-driving/route-drive --game --routes tools/gameplay_tests/routes/san-fierro.json --repeat 3
+# The same drives with a new GTA for each one
+python tools/test.py self-driving/route-drive --game --routes tools/gameplay_tests/routes/san-fierro.json --repeat 3 --fresh
+```
+
+A route has a `name`, vehicle model IDs in `cars`, a `start`, a `heading` in degrees and a `pin`. The player's car drives it in Hurry with live traffic. Repeats are interleaved, so drift over a session affects all routes alike.
+
+- Each drive ends as `arrived`, `ended early`, `stuck` (within 8 m for 40 s), `wrecked` or `time limit` (180 s). Only `arrived` is a `PASS`, but every one of these counts as measured. After a clean ending, including a clean `stuck` or `time limit`, the batch goes on in the same game. If the case reports `clean: false`, the next drive starts a new one.
+- A crash, timeout or failed reset is recorded with its error. The next drive starts a new game. Three drives in a row without a measurement stop the batch.
+- `build/test-runs/<batch-id>/batch.json` is rewritten after every drive and holds the rows and a summary per route and car. Each drive's own folder has its timeline, logs and `summary.json`.
+- Nothing is recorded by default. Add `--record-ride` for a `.ride` file per drive, moved from `%TEMP%\SelfDriving` to the drive's folder. It takes about 1.4 MB per second of driving, or 70-200 MB per drive.
+- The exit code is 0 when every drive was measured, whatever the outcomes.
+- Every drive starts at noon in sunny weather with all traffic, wrecks and fires cleared. Afterwards the driving skill is restored and the wanted level cleared. Health and armour are restored if the player survived; a dead player is not revived. Traffic is random, so compare builds in the simulator, not by repeated live drives.
+- To compare builds, run one batch per build (`--asi PATH` for a plugin binary). `--planner-settings` needs `--fresh`.
+
 ## Offline dispatch and replay
 
 Use the Windows llvm-mingw toolchain from `tools/get-toolchain.ps1`. These commands need no game files, instance, save, running server or ASI.

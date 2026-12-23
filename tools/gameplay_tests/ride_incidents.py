@@ -26,7 +26,7 @@ CONFIG = {
 
 
 class Reader:
-    """RIDELOG versions 1–A, written by recorder.cpp on the game thread."""
+    """RIDELOG versions 1–B, written by recorder.cpp on the game thread."""
     def __init__(self, data, run):
         self.data = memoryview(data)
         self.pos = 0
@@ -195,9 +195,9 @@ class Reader:
             raise ValueError("invalid control timeline")
         return ticks
 
-    def read(self):
+    def read(self, *, inputs_only=False):
         magic, trigger_ms, event = self.take("8sII")
-        if magic[:7] != b"RIDELOG" or magic[7:] not in b"123456789A" or event not in TRIGGERS:
+        if magic[:7] != b"RIDELOG" or magic[7:] not in b"123456789AB" or event not in TRIGGERS:
             raise ValueError("unsupported incident file")
         version = self.version = int(magic[-1:], 16)
         worlds, routes, decisions = [], [], []
@@ -255,15 +255,23 @@ class Reader:
                 config["trajectory"]["wStaticBuffer"], = self.take("f")
             elif version >= 8:
                 self.take("f")  # retired clearance budget
+            decision = dict(run_id=self.run, frame=frame, live_frame=live_frame, game_ms=ms,
+                            relative_ms=ms-trigger_ms, hurry=hurry, replan_ms=interval, arrival_m=arrival,
+                            config=config, ticks=ticks)
+            decisions.append(decision)
+            if inputs_only:
+                # The remaining payload is planner output. Still read the next
+                # record: its leading controls belong to this decision.
+                if end < self.pos:
+                    raise ValueError(f"invalid record size at frame {frame}")
+                self.block(end - self.pos)
+                continue
             predictions = [self.prediction() for _ in range(self.count())]
             status, selected, count = self.take("BiI")
             candidates = [self.candidate(version) for _ in range(count)]
             if self.pos != end or not -1 <= selected < count or status >= len(STATUSES):
                 raise ValueError(f"invalid decision at frame {frame}")
-            decisions.append(dict(run_id=self.run, frame=frame, live_frame=live_frame, game_ms=ms,
-                                  relative_ms=ms-trigger_ms, hurry=hurry, replan_ms=interval, arrival_m=arrival,
-                                  config=config, predictions=predictions, status=STATUSES[status],
-                                  selected=selected, candidates=candidates, ticks=ticks))
+            decision.update(predictions=predictions, status=STATUSES[status], selected=selected, candidates=candidates)
         trigger = next((d for d in decisions if d["relative_ms"] == 0), None)
         if not trigger:
             raise ValueError("missing trigger frame")

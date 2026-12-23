@@ -20,6 +20,12 @@ wheel telemetry: speed initializes the gear, and brake demand above static grip 
 - Apply the summed impulses to velocity. The yaw rate increment is `−0.163 * sum(y * rightImpulse)` with the effective gain in m⁻². On the first ±0.11 rad step, 14.92 m/s² lateral acceleration and 4.22 rad/s² yaw acceleration at a 1.736 m lever arm give this ratio. Translate at the resulting world velocity, then rotate velocity into the updated body frame. The response is calibrated per game tick. Longer gaps are subdivided at 60 ms.
 - The effective grade coefficient interpolates between 20 at zero pedal and 15.71 at full power. If the preceding history covers less than one wheelbase, the oldest available body pitch supplies the missing fraction of the grade estimate. This uses the resting pitch during launch when available. Suspension motion, changing slopes and GPS errors still affect predictions.
 
+Steering inputs are the angle at the wheels. For a player driver (status 0) GTA 1.0 US multiplies the angle by
+`asin(min(1, 4 * grip / v²)) / lock`, at most 1 (`0x6B2928`-`0x6B2A34`), with `grip` the 29.25 m/s² above scaled by the
+car's traction multiplier. It keeps the whole angle at 0.5 m/s or less, under the handbrake, and while sliding faster
+than 2.5 m/s away from the turn. GTA also keeps it while both left wheels are in the air, which the model cannot tell. Our driver-seat override now bypasses this. `ControlInput::playerSteeringCut` applies
+it for rides recorded earlier.
+
 The model omits collisions, suspension, separate left/right wheels and changes of road material. The handbrake
 approximates full service braking. The limits are observed values, not guaranteed safety margins.
 

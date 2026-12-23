@@ -167,7 +167,7 @@ def recorded_clock(recording, snapshots, timeout):
 def encode_sim_packet(recording, snapshots, route, *, pred_model="road", traffic_mode="reactive",
                       hurry=False, sim_dt_sec=None, replan_ms=0, max_sim_sec=None, arrival_radius_m=ARRIVAL_RADIUS_M,
                       grip_scale=1.0, thrust_scale=1.0, brake_scale=1.0, config_overrides=None, schedule=None,
-                      routes=None):
+                      routes=None, steering_cut=False):
     if not ((sim_dt_sec is None or .01 <= sim_dt_sec <= .10) and replan_ms >= 0 and arrival_radius_m > 0):
         raise ValueError("invalid simulation step, replan interval or radius")
     rec_dur = max(1.0, (snapshots[-1].elapsed_ms - snapshots[0].elapsed_ms) * 1e-3)
@@ -177,7 +177,7 @@ def encode_sim_packet(recording, snapshots, route, *, pred_model="road", traffic
         raise ValueError("expected a positive simulation timeout of at most one hour")
 
     packet = RidePacket()
-    packet.put("I?BBI6f", 5, bool(getattr(recording, "incident", None)),
+    packet.put("IBBBI6f", 5, bool(getattr(recording, "incident", None)) | steering_cut << 1,
                PRED_MODELS[pred_model][0], TRAFFIC_MODES[traffic_mode][0],
                int(replan_ms), sim_dt_sec or .04, max_sim_sec, arrival_radius_m, grip_scale, thrust_scale, brake_scale)
     clock = recorded_clock(recording, snapshots, max_sim_sec) if sim_dt_sec is None else []
@@ -276,7 +276,8 @@ def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_di
 def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_model="road",
                    traffic_mode=None, hurry=False, sim_dt_sec=None, replan_ms=0, max_sim_sec=None,
                    arrival_radius_m=ARRIVAL_RADIUS_M, grip_scale=None, thrust_scale=None, brake_scale=1.0,
-                   config_overrides=None, exe=None):
+                   config_overrides=None, exe=None, steering_cut=False):
+    """steering_cut: drive as before recording version 11, when GTA narrowed a player driver's steering."""
     traffic, grip, thrust, _ = SIM_MODES[mode_name]
     snapshots = list(recording.snapshots()) if snapshots is None else snapshots
     if len(snapshots) < 2:
@@ -300,6 +301,7 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
         schedule=schedule, routes=routes, sim_dt_sec=sim_dt_sec, replan_ms=replan_ms, max_sim_sec=max_sim_sec,
         arrival_radius_m=arrival_radius_m, grip_scale=grip if grip_scale is None else grip_scale,
         thrust_scale=thrust if thrust_scale is None else thrust_scale, brake_scale=brake_scale,
+        steering_cut=steering_cut,
     )
     raw = subprocess.check_output([exe], input=packet, timeout=240)
     mv = memoryview(raw)
@@ -467,6 +469,8 @@ def main():
     parser.add_argument("--step-ms", type=int, choices=range(10, 101), metavar="10..100",
                         help="force a fixed step in milliseconds (default: recorded tick times)")
     parser.add_argument("--hurry", action="store_true", help="use HurrySpeedMps for captures without recorded settings")
+    parser.add_argument("--steering-cut", action="store_true",
+                        help="narrow the steering at speed, as GTA did for a player driver before recording version 11")
     parser.add_argument("--start-frame", type=int, default=0, help="start an incident replay at this recorded replan")
     parser.add_argument("--prediction-model", choices=list(PRED_MODELS), default="road")
     parser.add_argument("--config-json", type=Path, help="JSON overrides for path, prediction, trajectory and follow configs")
@@ -504,7 +508,8 @@ def main():
         for m in args.modes:
             res = run_simulation(rec, snaps, mode_name=m, pred_model=args.prediction_model,
                                  sim_dt_sec=args.step_ms / 1000 if args.step_ms else None,
-                                 hurry=args.hurry, config_overrides=config_overrides, exe=exe)
+                                 hurry=args.hurry, config_overrides=config_overrides, exe=exe,
+                                 steering_cut=args.steering_cut)
             if res is None:
                 print(f"{m:<11} (skipped: no GPS route)")
                 continue

@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <map>
+#include <sstream>
 
 #include "Scenario.h"
 #include "shared/api/net-session/Session.h"
@@ -36,11 +37,14 @@ struct Runtime final : Module {
 
     void Start() {
         std::ifstream request("request.txt");
-        std::string id, run, shadow;
-        if (!(request >> id >> run) || run.size() != 32 ||
+        std::string line, args, id, run, shadow;
+        std::getline(request, line);
+        std::getline(request, args);  // optional second line: the case's own input
+        std::istringstream header(line);
+        if (!(header >> id >> run) || run.size() != 32 ||
             run.find_first_not_of("0123456789abcdef") != std::string::npos) return;
         std::string role;
-        request >> shadow >> role;
+        header >> shadow >> role;
         if (shadow == "-") shadow.clear();
         if (!role.empty() && role != "observer" && role != "owner") return;
         request.close();
@@ -52,6 +56,7 @@ struct Runtime final : Module {
         active->id = id;
         active->run = run;
         active->shadow = shadow;
+        active->args = args;
         active->role = role;
         active->start = GetTickCount();
         active->trace.open("timeline.jsonl");

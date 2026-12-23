@@ -47,7 +47,10 @@ python -m tools.gameplay_tests.ride_physics $case --instance dist/ride-incidents
 ```
 
 `RIDELOGA` (version 10) adds `StaticBufferWeight` and each vehicle's player-driver flag.
-Earlier files use the configured default weight and assume no player drivers. The importer
+`RIDELOGB` (version 11) has the same layout and marks that a player driver's steering command reaches the wheels in full.
+For older files with the player driving, `ride_physics` narrows the recorded commands as GTA did. The simulator steers in
+full unless given `--steering-cut`.
+Files before version 10 use the configured default weight and assume no player drivers. The importer
 can still read versions 1–9. `RIDELOG9` added the handling profile, gear and inertia.
 For older cases, `--instance` reconstructs
 handling from `vehicles.ide` and `handling.cfg`; replay infers an unknown gear from speed and assumes
@@ -81,6 +84,22 @@ the GPS preview available at each rollout's start. Neither mode simulates collis
   prevents closed-loop simulation. The simulator starts without earlier plan history and cannot resample
    GTA wall sensors, compute new GPS routes or reproduce the full GTA physics response. Use the recorded
   decision view to establish what actually happened.
+
+### Incident tests
+
+`modpack/tests/test_ride_encounters.py` replays recorded incidents with the shipped settings and the target
+speed of the recording. Contacts, wide exits, getting stuck and turning round are driven in the simulator from
+several starts, and all of them must pass. Incidents that the simulator does not repeat reliably are checked
+one replan at a time against where the other car really went. The clips are in `modpack/tests/ride_clips`; set
+`RIDE_CLIPS` to a folder to try clips that are not committed. Tests without a clip are skipped:
+
+```powershell
+python -m unittest modpack.tests.test_ride_encounters
+```
+
+Known failures are listed in `BROKEN` and reported as expected failures. When a planner change fixes one, the
+run reports an unexpected success: remove it from `BROKEN` in the same change. To see why a clip fails, remove it
+temporarily; the message names the start, the time and the car. The measurements are in `ride_checks.py`.
 
 ## Inspecting a trajectory
 
@@ -186,7 +205,21 @@ python -m tools.gameplay_tests.ride_tune build/test-runs/<run_id> build/test-run
 ```
 
 `perturbed` removes 20% of grip and thrust, so include it to catch gains that depend on the
-simulated car. Keep some recordings out of the search and use them only to check the winner.
+simulated car.
+
+Three columns describe weaving. All of them should be low, but only compare them between settings
+on the same windows:
+
+| Column | Meaning |
+|---|---|
+| `swap` | Quick left-right flips of the wheel per minute |
+| `swing` | Sideways movements of 2 m or more per km, at 1 m/s or faster. An overtake counts as two: out and back. |
+| `jump` | Replans per second that put the planned position 1.5 s ahead more than 1.5 m off the previous plan's path. A change of speed alone does not count. |
+
+`swing` and `jump` leave out bends, turning round and driving off the route. `swing` also leaves out
+lanes that shift or split. Each cached window result lists its swings with start, end and size in metres (+ right).
+
+Keep some recordings out of the search and use them only to check the winner.
 
 Then confirm it in the game. `--planner-settings` adds `[Planner]` lines to the test's INI
 without changing the shipped one:

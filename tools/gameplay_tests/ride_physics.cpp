@@ -1,6 +1,7 @@
 // Batch replay of one continuous drive. The controls observed at the end of
 // each game tick are the ones applied during that tick. Only --measured-*
 // uses future motion, for offline diagnosis of prediction drift.
+// A command flagged as cut is what we asked for: GTA narrowed it for the player.
 #include "vehicle_physics.h"
 #include "world_snapshot.h"
 #include <algorithm>
@@ -83,8 +84,8 @@ int main(int argc, char** argv) {
         double right, gear, front, rear, pitchGrade, inertiaRatio, inertiaSmooth;
     };
     static_assert(sizeof(Tick) == 19*sizeof(double));
-    struct Command { double dt, steer, gas, brake, handbrake; };
-    static_assert(sizeof(Command) == 5*sizeof(double));
+    struct Command { double dt, steer, gas, brake, handbrake, cut; };
+    static_assert(sizeof(Command) == 6*sizeof(double));
     std::vector<std::vector<Command>> inputs;
     std::vector<Tick> ticks;
     std::vector<std::vector<Point>> roads;
@@ -96,7 +97,7 @@ int main(int argc, char** argv) {
         if (std::fread(&commands, sizeof(commands), 1, stdin) != 1 || commands > 1024) return 1;
         auto& interval = inputs.emplace_back(commands);
         if (commands && std::fread(interval.data(), sizeof(Command), commands, stdin) != commands) return 1;
-        if (interval.empty()) interval.push_back({t.dt, t.steer, t.gas, t.brake, t.handbrake});
+        if (interval.empty()) interval.push_back({t.dt, t.steer, t.gas, t.brake, t.handbrake, 0});
         if (route) {
             uint32_t count;
             if (std::fread(&count, sizeof(count), 1, stdin) != 1 || count > 21) return 1;
@@ -150,7 +151,7 @@ int main(int argc, char** argv) {
             if (measured) grade = grades[j];
             for (const auto& cmd : inputs[j]) {
                 if (route) grade = RoadGrade(roads[i], state, grades[i]);
-                ControlInput input{cmd.steer, cmd.gas, cmd.brake, cmd.handbrake != 0, grade};
+                ControlInput input{cmd.steer, cmd.gas, cmd.brake, cmd.handbrake != 0, grade, cmd.cut != 0};
                 // Diagnostic: apply longitudinal forces to speed along the
                 // slope. ds/dXY = sec(pitch). Project the resulting travel
                 // back to the map.

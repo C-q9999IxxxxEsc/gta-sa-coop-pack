@@ -10,7 +10,7 @@ using namespace planning;
 
 constexpr uint32_t kContinuousRide = 4;
 
-// RIDELOGA (version 10): little-endian, length-prefixed replans. The Python importer owns
+// RIDELOGB (version 11, laid out as 10; a player driver's command now reaches the wheels in full): little-endian, length-prefixed replans. The Python importer owns
 // formatting and analysis. Only plain numeric arrays go through block copies.
 struct Writer {
     std::vector<char>& data;
@@ -239,7 +239,7 @@ void RideRecorder::Observe(uint32_t now, float speed, const Config& settings,
     frame.reserve(128 * 1024);
     Writer w{frame};
     if (file.empty()) {
-        w.Block("RIDELOGA", 8);
+        w.Block("RIDELOGB", 8);
         w.Put(now, kContinuousRide);
     }
     const size_t header = frame.size();

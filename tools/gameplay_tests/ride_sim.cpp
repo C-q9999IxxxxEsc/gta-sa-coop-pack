@@ -266,7 +266,8 @@ struct StepOutput {
 
 void RunSimulation(RideReader in) {
     if (in.Get<uint32_t>() != 5) throw std::runtime_error("unsupported sim packet version");
-    const bool incident = in.Get<uint8_t>() != 0;
+    const uint8_t flags = in.Get<uint8_t>(); // 1 = incident, 2 = GTA narrows the player's steering
+    const bool incident = (flags & 1) != 0, steeringCut = (flags & 2) != 0;
     uint8_t predModelRaw = in.Get<uint8_t>();
     uint8_t trafficMode = in.Get<uint8_t>(); // 0 = raw, 1 = yielding
     const uint32_t replanMs = in.Get<uint32_t>(); // zero keeps the shipped interval
@@ -625,7 +626,10 @@ void RunSimulation(RideReader in) {
             (fol.replanned ? planUs : followUs) = us;
         }
         lastGas = float(fol.control.gas);
-        lastSteer = float(fol.control.steerRad);
+        ControlInput applied = fol.control;
+        applied.playerSteeringCut = steeringCut;
+        lastSteer = float(applied.steerRad);
+        if (steeringCut) lastSteer *= float(PlayerSteeringFactor(applied.steerRad, st, applied.handbrake, plantPhys));
         const auto* plan = !arrived && planner.hasPlan ? &planner.plan : nullptr;
 
         // Record step output
@@ -672,7 +676,7 @@ void RunSimulation(RideReader in) {
 
         // The last reported pose and distance must be for the same tick.
         if (step == maxSteps || (arrived && std::abs(st.speedMps) < 0.2 && routeIndex + 1 == routes.size())) break;
-        const auto next = SimulateAxles(st, fol.control, plantPhys, simDtSec);
+        const auto next = SimulateAxles(st, applied, plantPhys, simDtSec);
         // Integrate travel along the slope from the actual starting height. A
         // replacement route on another deck must never teleport the vehicle.
         curZ += static_cast<float>((next.x-st.x)*rp.segDir.x + (next.y-st.y)*rp.segDir.y) * rp.segSlope;

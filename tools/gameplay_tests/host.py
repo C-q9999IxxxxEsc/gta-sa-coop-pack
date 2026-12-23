@@ -145,8 +145,8 @@ firewall_prompt=0
         # Detach every asset before any recursive operation, even on a partial setup.
         for link in links:
             link.rmdir()
-        # Job accounting can reach zero just before Windows releases the last log handle.
-        deadline = time.monotonic() + 3
+        # Job accounting can reach zero just before Windows releases the last log handle, sometimes over 3 s.
+        deadline = time.monotonic() + 15
         while True:
             try:
                 shutil.rmtree(game)

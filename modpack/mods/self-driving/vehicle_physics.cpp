@@ -242,6 +242,15 @@ double FullThrottleMps2(AxleState state, const AxlePhysics& physics, bool revers
     return std::abs(GtaThrust(state, reverse ? -1. : 1., physics.vehicle));
 }
 
+double PlayerSteeringFactor(double steer, const AxleState& state, bool handbrake, const AxlePhysics& p) {
+    // GTA units: speeds are m/s / 50, so its 0.01 and 0.05 are 0.5 and 2.5 m/s.
+    const double v = state.speedMps, lock = p.vehicle.steeringLockRad;
+    if (v <= .5 || lock <= 0 || handbrake || (steer < 0 && state.rightMps > 2.5) ||
+        (steer > 0 && state.rightMps < -2.5)) return 1.;
+    // 16 * adhesion * traction in GTA units is four times the grip of all wheels together.
+    return std::min(1., std::asin(std::min(1., 4*p.gripMps2/(v*v)))/lock);
+}
+
 AxleState SimulateAxles(AxleState a, ControlInput u, const AxlePhysics& p, double dt) {
     const auto& car = p.vehicle;
     if (!(dt > 0 && dt <= 1 && car.wheelbaseM > 0 && car.launchDecayMps > 0 &&
@@ -249,7 +258,7 @@ AxleState SimulateAxles(AxleState a, ControlInput u, const AxlePhysics& p, doubl
           p.gripMps2 > 0 && p.slidingFraction > 0 && p.slidingFraction <= 1 &&
           p.frontGripShare > 0 && p.frontGripShare < 1 &&
           p.frontBrakeShare >= 0 && p.frontBrakeShare <= 1)) return a;
-    const double steer = std::clamp(u.steerRad, -car.steeringLockRad, car.steeringLockRad);
+    const double command = std::clamp(u.steerRad, -car.steeringLockRad, car.steeringLockRad);
     const double gas = std::clamp(u.gas, -1., 1.);
     const double brake = std::clamp(u.brake, 0., 1.);
     const double grade = GradeResistance(u.grade, std::lerp(car.gravityMps2, p.poweredGradeMps2, std::abs(gas)));
@@ -258,6 +267,7 @@ AxleState SimulateAxles(AxleState a, ControlInput u, const AxlePhysics& p, doubl
     const int steps = int(std::ceil(dt/.06));
     const double h = dt/steps;
     for (int step=0; step<steps; ++step) {
+        const double steer = u.playerSteeringCut ? command*PlayerSteeringFactor(command, a, u.handbrake, p) : command;
         const double drive = Thrust(a, gas, p)*h;
         const double speed = std::hypot(a.speedMps, a.rightMps);
         const double drag = std::max(0., 1-car.dragPerM*speed*h);

@@ -37,10 +37,17 @@ class Tick:
     inertia_ratio: float
     inertia_smooth: float
     handling: tuple
-    inputs: tuple = ()  # (dt, steer, gas, brake, handbrake) since previous snapshot
+    inputs: tuple = ()  # (dt, steer, gas, brake, handbrake, steering cut) since previous snapshot
 
 
-def incident_inputs(decision, end_ms):
+def steering_cut(directory):
+    """Before version 11 GTA narrowed our steering at speed when the player was the driver."""
+    path = Path(directory) / "summary.json"
+    version = json.loads(path.read_text(encoding="utf-8")).get("recording_version") if path.exists() else None
+    return version is not None and version < 11
+
+
+def incident_inputs(decision, end_ms, cut=False):
     """Commands are issued AFTER sampling a world, and last until the next tick."""
     commands = decision["ticks"]
     if not commands or commands[0]["game_ms"] != decision["game_ms"]:
@@ -53,7 +60,7 @@ def incident_inputs(decision, end_ms):
         dt = (until - c["game_ms"]) / 1000.
         if not 0 < dt <= 1:
             raise ValueError("invalid incident command timing")
-        result.append((dt, c["steer_rad"], c["gas"], c["brake"], c["handbrake"]))
+        result.append((dt, c["steer_rad"], c["gas"], c["brake"], c["handbrake"], cut))
     return tuple(result)
 
 
@@ -64,6 +71,7 @@ def ticks(directory, run, calibration=False, legacy_handling=None):
     decisions = None
     if not calibration and (Path(directory) / "decisions.jsonl").exists():
         decisions = records(directory, "decisions.jsonl", run)
+    old_steering = decisions is not None and steering_cut(directory)
     last_decision = None
     last_control_segment = None
     previous = None
@@ -95,7 +103,8 @@ def ticks(directory, run, calibration=False, legacy_handling=None):
         inputs = ()
         if decisions is not None:
             if last_decision is not None and control_segment == last_control_segment:
-                inputs = incident_inputs(last_decision, row["game_ms"])
+                inputs = incident_inputs(last_decision, row["game_ms"],
+                                         old_steering and car.get("status") == 0)
             last_control_segment = control_segment
             last_decision = next(decisions, None)
             if last_decision is None or last_decision["game_ms"] != row["game_ms"]:
@@ -168,7 +177,7 @@ def replay(segment, exe, *, grade_mode=None, roads=None):
                                   t.inertia_ratio, t.inertia_smooth))
         packet.extend(struct.pack("<I", len(t.inputs)))
         for command in t.inputs:
-            packet.extend(struct.pack("<5d", *command))
+            packet.extend(struct.pack("<6d", *command))
         if grade_mode in ("route-grade", "route-surface"):
             points = roads.get(t.route, ())
             packet.extend(struct.pack("<I", len(points)))

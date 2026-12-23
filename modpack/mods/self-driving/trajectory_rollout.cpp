@@ -35,26 +35,26 @@ std::vector<Box2D> collision::ExtractStaticBoxes(const WorldSnapshot& w, float m
     hi.z += ego.center.z + ego.half.z + .01f;
     std::vector<Box2D> boxes;
     const auto car = MakeFootprint(ego, {}, w.ego.motion.pose.headingRad, 0.f);
-    auto addPart = [&](const Pose& pose, const SolidPart& part) {
+    auto addPart = [&](const Pose& pose, const SolidPart& part, Vec2 velocity) {
         auto [p,right,fwd,half,bot,top] = geometry::Upright(pose,part,origin);
         Vec3 h = part.half;
         float pad = h.x + h.y + h.z;
         if (std::abs(p.x) > maxDistM + pad || std::abs(p.y) > maxDistM + pad) return;
-        float r = reach + half.x + half.y;
+        float r = reach + half.x + half.y + Length(velocity);
         if (top < lo.z || bot > hi.z || p.x < lo.x-r || p.x > hi.x+r ||
             p.y < lo.y-r || p.y > hi.y+r) return;
-        const Box2D box{p, right, fwd, half, bot, top, PassHeight(part,top)};
+        const Box2D box{p, right, fwd, half, bot, top, PassHeight(part,top), velocity};
         if (box.bottom <= car.top && car.bottom <= box.pass && car.Gap(box) < kFalseOverlapM) return;
         boxes.push_back(box);
     };
 
     for (const auto& o : w.objects) {
         if (!o.collisionEnabled) continue;
-        if (o.velocityMps && Length(XY(*o.velocityMps)) > 0.25f) continue;
+        const Vec2 velocity = o.velocityMps ? XY(*o.velocityMps) : Vec2{};
         if (o.solids) {
-            for (const auto& part : *o.solids) addPart(o.pose, part);
+            for (const auto& part : *o.solids) addPart(o.pose, part, velocity);
         } else if (o.model.bounds) {
-            addPart(o.pose, BoundsToPart(*o.model.bounds));
+            addPart(o.pose, BoundsToPart(*o.model.bounds), velocity);
         }
     }
     return boxes;

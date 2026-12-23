@@ -374,6 +374,7 @@ inline void Follower(Property& r) {
 struct Trip {
     double gap = 99; // smallest to anything solid
     bool arrived{};
+    bool frontal{}; // ran into scenery with the front, faster than it moved
 };
 
 inline Trip Drive(Property& r, World w, bool hurry, float seconds, bool stopOnContact = true) {
@@ -405,7 +406,12 @@ inline Trip Drive(Property& r, World w, bool hurry, float seconds, bool stopOnCo
         w.ego.gear = car.gear;
         const auto me = Place(w.ego.motion.pose, *w.ego.profile.bounds);
         for (const auto& o : w.solids)
-            if (const auto solid = Place(o); Level(me, solid)) trip.gap = std::min(trip.gap, Gap(me, solid));
+            if (const auto solid = Place(o); Level(me, solid)) {
+                const double gap = Gap(me, solid), dx = solid.x - me.x, dy = solid.y - me.y;
+                trip.gap = std::min(trip.gap, gap);
+                trip.frontal |= gap < -.05 && dy * me.rightX - dx * me.rightY > me.halfY / 2 &&
+                                car.speedMps > std::hypot(o.velocityMps->x, o.velocityMps->y);
+            }
         for (const auto& v : w.cars) trip.gap = std::min(trip.gap, Gap(me, Place(v.motion.pose, *v.profile.bounds)));
         r.Input("ms", int(ms) - 1000);
         r.Input("gap-mm", int(1000 * trip.gap));
@@ -469,22 +475,33 @@ inline void HillScenery(Property& r) {
     r.Check("no-contact", 1, Drive(r, w, false, 30).gap > -.05);
 }
 
-// A solid sliding to and fro across the lane at walking pace.
+// Loose things drift to and fro across the lane, or slide across it and slow down. They may run into us.
 inline void MovingScenery(Property& r) {
     World w = Road(r, .2f);
+    const bool slides = r.Input("slides", r.Pick(0, 1));
     w.AddSolid(Real(r, 45, 80), 0, 0, {Real(r, .3f, 1.3f), Real(r, .3f, 2), .8f});
     const auto home = w.solids[0].pose;
-    const float speed = .1f * r.Input("dm-per-s", r.Pick(3, 12));
+    const float speed = .1f * r.Input("dm-per-s", slides ? r.Pick(20, 80) : r.Pick(3, 12));
+    const float side = r.Pick(0, 1) ? 1.f : -1.f, start = Real(r, 0, 1), out = Real(r, 3, 12), friction = Real(r, 1, 4);
     auto clock = std::make_shared<float>();
     w.move = [=](World& s, float dt) {
         *clock += dt;
-        const float phase = std::fmod(*clock * speed, 4.f), side = phase < 2 ? phase - 1 : 3 - phase, v = phase < 2 ? speed : -speed;
+        float at, v;
+        if (slides) {
+            const float t = std::clamp(*clock - start, 0.f, speed / friction);
+            at = side * (speed * t - friction * t * t / 2 - out);
+            v = t > 0 ? side * (speed - friction * t) : 0;
+        } else {
+            const float phase = std::fmod(*clock * speed, 4.f);
+            at = phase < 2 ? phase - 1 : 3 - phase;
+            v = phase < 2 ? speed : -speed;
+        }
         auto& o = s.solids[0];
-        o.pose.position.x = home.position.x + side * home.right.x;
-        o.pose.position.y = home.position.y + side * home.right.y;
+        o.pose.position.x = home.position.x + at * home.right.x;
+        o.pose.position.y = home.position.y + at * home.right.y;
         o.velocityMps = p::Vec3{v * home.right.x, v * home.right.y, 0};
     };
-    r.Check("no-contact", 1, Drive(r, w, false, 30).gap > -.05);
+    r.Check("no-frontal-contact", 1, !Drive(r, w, false, 30).frontal);
 }
 
 // Cars cross our road at a constant speed. Their boxes are only compared every 0.1 s of a rollout.

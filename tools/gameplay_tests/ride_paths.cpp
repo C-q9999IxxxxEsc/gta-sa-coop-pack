@@ -47,13 +47,13 @@ void Run(RideReader in) {
         std::fwrite(p.points.data(), sizeof(PathPoint), p.points.size(), stdout);
     }
     if (local) {
-        static_assert(sizeof(LatticeNode)==12 && sizeof(LatticeEdge)==12 && sizeof(SolidPart)==28);
+        static_assert(sizeof(LatticeNode)==12 && sizeof(LatticeEdge)==12);
         Write(uint32_t(lattice.nodes.size()));
         Write(uint32_t(lattice.edges.size()));
         Write(uint32_t(lattice.obstacles.size()));
         for (auto node : lattice.nodes) Write(node);
         for (auto edge : lattice.edges) Write(edge);
-        for (auto box : lattice.obstacles) Write(box);
+        for (const auto& box : lattice.obstacles) Write(box.center), Write(box.half), Write(box.yaw);
     }
     std::fflush(stdout);
 }

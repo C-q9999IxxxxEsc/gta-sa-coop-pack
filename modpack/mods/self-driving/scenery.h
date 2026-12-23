@@ -18,7 +18,7 @@ void MeasureSides(const Pose& pose, SolidPart& part, Ground ground) {
         int n = 0;
         for (float at : {0.f, -.7f, .7f}) {
             if (at && half < .5f) break;
-            const Vec2 p = box.center + out * (depth + .3f) + along * (at * half);
+            const Vec2 p = box.center + out * (depth + .2f) + along * (at * half);
             if (const std::optional<float> z = ground(p.x, p.y, box.top + kStepM))
                 found[n++] = std::max(0.f, box.top - *z);
         }

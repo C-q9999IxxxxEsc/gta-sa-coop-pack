@@ -17,7 +17,7 @@ from zipfile import ZIP_LZMA, ZipFile
 
 from .ride_assets import Archive, model_names
 
-STEP_M = .35
+STEP_M = .36  # kStepM
 CELL_M = 8.
 
 
@@ -116,7 +116,7 @@ def sides(obj, part, ground):
         for sign in (1, -1):
             found = []
             for s in (0,) if reach < .5 else (0, -.7*reach, .7*reach):
-                d = sign * (half[i] + .3)
+                d = sign * (half[i] + .2)
                 z = ground(at[0] + out[0]*d + along[0]*s, at[1] + out[1]*d + along[1]*s, top + STEP_M)
                 if z is not None:
                     found.append(max(0., top - z))

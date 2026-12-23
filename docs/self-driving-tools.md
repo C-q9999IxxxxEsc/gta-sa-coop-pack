@@ -48,6 +48,9 @@ python -m tools.gameplay_tests.ride_physics $case --instance dist/ride-incidents
 
 `RIDELOGA` (version 10) adds `StaticBufferWeight` and each vehicle's player-driver flag.
 `RIDELOGB` (version 11) has the same layout and marks that a player driver's steering command reaches the wheels in full.
+`RIDELOGC` (version 12) adds the height of each solid part above the ground on its lowest and highest side. For older
+recordings, `python -m tools.gameplay_tests.ride_ground <case or clip> --instance <instance>` works them out from the game
+files. Without them the replay uses the old 45 cm rule.
 For older files with the player driving, `ride_physics` narrows the recorded commands as GTA did. The simulator steers in
 full unless given `--steering-cut`.
 Files before version 10 use the configured default weight and assume no player drivers. The importer
@@ -163,8 +166,8 @@ initial settings under `config_overrides` and later changes under `config_change
 the replay clock and GPS coverage.
 
 Arrival is first entry within 18 m of the actual pin, followed by braking. The audit includes
-braking through rest and counts overlaps deeper than 5 cm. Static obstacles must reach at least
-45 cm above the vehicle bottom, matching the planner. `collision_events` combines consecutive
+braking through rest and counts overlaps deeper than 5 cm. Static obstacles count as in the
+[planner](self-driving-planner.md#vehicle-and-collision-data). `collision_events` combines consecutive
 overlapping ticks, including rear contacts even if their classification changes. `clean_on_time`
 requires arrival within 35 s for the junction or 120 s for Downtown traffic and zero audited
 contacts. Diagnostic playback allows another 25 s before timeout. This offline measure differs
@@ -252,7 +255,7 @@ The probe samples every distinct game tick and saves `dt_s` (`game::TimeStep()/5
 | `roads.jsonl` | Join each route node by `id` (area in low 16 bits). Includes asset flags, traffic class hint and all connected `exits`, including side roads. Match `to` to the next node for the route segment. `navigation.lanes[].direction` is +1 along the exit or −1 against it. Lane centers are XY anchors; use node elevations for the road deck. |
 | `models.jsonl`, `profiles.json` | First observed local collision box and live vehicle handling per model, then profiles keyed by model ID with IDE names, dimensions and DFF wheel positions. Wheelbase uses the front and rear wheel frames. `estimated_radius_m` uses wheelbase / tan(steering lock) for four-wheel models. Handling coefficients are engine values; actual braking and lateral limits require calibration. |
 | `links.json` | Lookup for `autopilot_raw.link` and `next_link` by packed navigation address, including roads outside the route. These hints can be stale, particularly under direct physics control. Check proximity and motion before using them. |
-| `solids.json` | Object collision proxies from the managed instance's COL2/3 models. Each part stores local XYZ center, three half extents and yaw. Boxes, boxed spheres and steep faces are represented individually. For faces over 2 m high with more than 0.5 m of horizontal depth across the face, the extractor bounds each height band separately: 0.5 m bands over the top 2 m and up to 2 m below. Boxes follow the contour lines of the face, and a low face on a slope is split along its length. This keeps a cliff or curb from blocking the road beside it. Use `--refresh` to regenerate geometry for older probe recordings; this cannot recover entities missing from the original scan. |
+| `solids.json` | Object collision proxies from the managed instance's COL2/3 models. Each part stores local XYZ center, three half extents and yaw. `heights` holds, per placed object, when its heights above the ground were measured and a low and high side for each part (-1 = unknown). Boxes, boxed spheres and steep faces are represented individually. For faces over 2 m high with more than 0.5 m of horizontal depth across the face, the extractor bounds each height band separately: 0.5 m bands over the top 2 m and up to 2 m below. Boxes follow the contour lines of the face, and a low face on a slope is split along its length. This keeps a cliff or curb from blocking the road beside it. Use `--refresh` to regenerate geometry for older probe recordings; this cannot recover entities missing from the original scan. |
 
 `summary.json` includes `world_capture` counts and timing, missing GPS or bounds, full object buffers and disagreements between live GPS lane counts and asset geometry. The runner reads the managed instance's `gta3.img` and IDE files after the ride. `--refresh` on the viewer command rebuilds that metadata using the same instance path. The default viewer uses the extracted data offline.
 

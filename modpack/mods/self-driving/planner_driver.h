@@ -64,16 +64,14 @@ struct WhiskerReadings {
     float rearRightDist{6.5f};
 };
 
-// Route-locking state shared by the planner adapter and its route tests.
+// The GPS keeps the route stable. The driver follows its latest one.
 struct PlannerDriverState {
-    size_t lastClosestSeg{};
     uint32_t lastRoutePlanMs{};
-    bool routeLocked{};
-    drive::RoadPoint lockedRouteTarget{};
-    float lockedRouteReach{-1.f};
-    uint32_t routeLockedMs{};
-    uint32_t offRouteSinceMs{};
-    std::vector<drive::RoadPoint> cachedRoute;
+    bool hasRoute{};               // false: a straight line until the GPS has one
+    drive::RoadPoint routeTarget{};
+    float routeReach{-1.f};
+    uint32_t routeSinceMs{};       // unchanged while the GPS stays on one route
+    std::vector<drive::RoadPoint> route;
     PlannerRuntimeState planner;
 };
 
@@ -100,10 +98,12 @@ struct PlannerStepResult {
 
 bool IsDrivableGroundHit(float hitNormalZ, float hitZ, float vehicleZ, bool isVehicleEntity);
 
-bool ShouldAdoptNewRoute(const PlannerVehiclePose& pose, const DriveTarget& target,
-                         const PlannerDriverState& state,
-                         const std::vector<drive::RoadPoint>& candidate, float candidateReach,
-                         uint32_t nowMs, bool forceRefresh);
+// Whether both are one route: points passed are dropped, and come back when the car goes back along it. More may
+// also appear at the far end.
+bool ContinuesRoute(const std::vector<drive::RoadPoint>& current, const std::vector<drive::RoadPoint>& next);
+
+// The route ends at a closed road and the car is there: at its end, or held up just before it.
+bool AtClosedRoad(const PlannerDriverState& state, drive::RoadPoint position, float speedMps);
 
 void ResetPlannerDriverState(PlannerDriverState& state);
 

@@ -12,12 +12,15 @@ namespace drive {
 
 constexpr uint32_t Version = 1;
 
+// A route's reach when no open road leads to the target: the route ends in front of the closed road.
+constexpr float kRoadClosed = 2.0f;
+
 struct RouteMeta {
     uint8_t active;
     uint8_t pad[3];
     float targetX;
     float targetY;
-    float reach;  // [0..1] fraction of straight-line distance covered, or < 0 if none
+    float reach;  // [0..1] fraction of straight-line distance covered, < 0 if none, or kRoadClosed
 };
 
 struct ControlOverride {
@@ -37,8 +40,8 @@ struct Api {
     // Returns the number of points written (up to capacity).
     uint32_t(__cdecl* copyWaypointRoute)(RoadPoint* outPoints, uint32_t capacity, RouteMeta* outMeta);
 
-    // Plans a road route directly over ThePaths using GpsLogic::PlanRoadRoute (also requests nodes ahead
-    // if safe to do so). Useful immediately on boarding or when radar GPS drawing is disabled.
+    // Plans a road route for the car the player sits in, from the whole-map table (RoadTable.h), or over the loaded
+    // roads without it. Useful immediately on boarding or when radar GPS drawing is disabled.
     // Returns the number of points written (up to capacity).
     uint32_t(__cdecl* planRoadRoute)(float fromX, float fromY, float fromZ, float toX, float toY,
                                      RoadPoint* outPoints, uint32_t capacity, float* outReach);

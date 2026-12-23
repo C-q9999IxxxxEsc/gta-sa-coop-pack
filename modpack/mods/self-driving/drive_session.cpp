@@ -37,6 +37,7 @@ struct Session {
     int vehHandle = -1;
     bool hurry = false;
     bool refreshRoute = false;
+    bool roadClosed = false;  // why it stops
     DriveTarget target{};
     PlannerDriverState driver{};
     PlannerStepResult last{};
@@ -101,8 +102,13 @@ void Step(CVehicle* vehicle, RideDriveMode mode, uint32_t now) {
 // The arrival radius ignores height, so a pin under a bridge must not end the trip on top of it.
 bool DestinationOnOtherLevel(CVehicle* vehicle) {
     const auto& driver = g_session.driver;
-    return driver.routeLocked && !driver.cachedRoute.empty() &&
-           std::fabs(vehicle->GetPosition().z - driver.cachedRoute.back().z) > drive::kDeckTolerance;
+    return driver.hasRoute && !driver.route.empty() &&
+           std::fabs(vehicle->GetPosition().z - driver.route.back().z) > drive::kDeckTolerance;
+}
+
+bool AtClosedRoad(CVehicle* vehicle) {
+    const CVector pos = vehicle->GetPosition();
+    return selfdrive::AtClosedRoad(g_session.driver, {pos.x, pos.y, pos.z}, vehicle->MoveSpeed().Length() * 50.f);
 }
 
 float DistanceToTarget(CVehicle* vehicle) {
@@ -159,6 +165,7 @@ bool UpdateWaypoint(CVehicle* vehicle) {
             if (WaypointDistance(x, y, g_session.target.x, g_session.target.y) > 15.f) {
                 SetTarget(x, y);
                 g_session.phase = Phase::Driving;
+                g_session.roadClosed = false;
             }
             return true;
         case WaypointState::MissingAutoClearedAtArrival:
@@ -191,13 +198,18 @@ void TickPlayerSession(CPed* me, uint32_t now, bool hurryPressed) {
     if (g_session.phase == Phase::Driving && !DestinationOnOtherLevel(vehicle) &&
         HasArrivedAtWaypoint(DistanceToTarget(vehicle), g_cfg.arrivalRadius)) {
         g_session.phase = Phase::Stopping;
+    } else if (g_session.phase == Phase::Driving && AtClosedRoad(vehicle)) {
+        g_session.phase = Phase::Stopping;
+        g_session.roadClosed = true;
     }
     const bool stopping = g_session.phase == Phase::Stopping;
     if (stopping) g_recorder.EndTrip();
     Step(vehicle, stopping ? RideDriveMode::HoldStopped : driveMode, now);
 
     if (!g_session.last.usingDirectPhysics) TakeOver(Takeover::ManualInput, now);
-    else if (stopping && vehicle->MoveSpeed().Length() * 50.f < .25f) EndSession("ARRIVED - AI DRIVE OFF");
+    else if (stopping && vehicle->MoveSpeed().Length() * 50.f < .25f) {
+        EndSession(g_session.roadClosed ? "ROAD CLOSED - CAN'T GET CLOSER" : "ARRIVED - AI DRIVE OFF");
+    }
 }
 
 HudPanel BuildPanel() {
@@ -268,7 +280,8 @@ void __cdecl ApiDrive(const api::Command* command, api::Status* out) {
     out->handbrake = step.handbrake;
     out->recording = g_recorder.Recording();
     out->destinationOnOtherLevel = DestinationOnOtherLevel(vehicle);
-    out->routeNodes = uint32_t(g_session.driver.cachedRoute.size());
+    out->atClosedRoad = AtClosedRoad(vehicle);
+    out->routeNodes = uint32_t(g_session.driver.route.size());
     out->steerAngle = step.steerAngle;
     out->gasPedal = step.gasPedal;
     out->brakePedal = step.brakePedal;
@@ -378,7 +391,7 @@ int GetPlannerProbeState(probe::PlannerState* out) {
     out->actorCount = step.plannerActors;
     out->objectCount = step.plannerObjects;
     out->contactRiskCount = step.plannerContactRisks;
-    out->routeNodes = uint32_t(g_session.driver.cachedRoute.size());
+    out->routeNodes = uint32_t(g_session.driver.route.size());
     out->lastPlanMs = g_session.driver.planner.lastPlanMs;
     out->targetSpeedMps = step.targetSpeedMps;
     out->lateralErrorM = step.plannerLateralErrorM;
@@ -392,7 +405,7 @@ int GetSessionProbeState(probe::SessionState* out) {
     if (!out || out->size != sizeof(probe::SessionState)) return 0;
     *out = {sizeof(*out), uint8_t(g_session.phase), g_session.hurry, g_recorder.Recording(),
             g_session.last.usingDirectPhysics, g_session.vehHandle,
-            uint32_t(g_session.driver.cachedRoute.size())};
+            uint32_t(g_session.driver.route.size())};
     return 1;
 }
 

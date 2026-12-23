@@ -1,7 +1,7 @@
 {
   "name": "waypoint_gps",
   "native": {
-    "sources": ["GpsLogic.cpp"],
+    "sources": ["GpsLogic.cpp", "RoadTable.cpp"],
     "named": true,
     "mutations": {
       "skip-target-blip-guard": {

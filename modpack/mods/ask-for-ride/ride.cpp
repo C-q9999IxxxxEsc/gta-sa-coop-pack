@@ -198,7 +198,7 @@ void PushHudAction(pedrob::api::HudOverride& ov, int vk, const char* explicitKey
     a.justPressed = justPressed ? 1 : 0;
 }
 
-void TriggerArrival(CPed* driver, uint32_t now) {
+void TriggerArrival(CPed* driver, uint32_t now, bool roadClosed = false) {
     EndRecording();
     g_ride.phase = RidePhase::Arrived;
     DriveCar(Mode::Hold, now, true);
@@ -207,11 +207,14 @@ void TriggerArrival(CPed* driver, uint32_t now) {
     if (g_host) {
         if (g_host->saySafe) g_host->saySafe(driver, sp.defuse, sp.greet);
         if (g_host->showSubtitle) {
-            g_host->showSubtitle(DriverSpeakerName(g_ride.driverPedType), "Here we are! Watch yourself out there.",
+            g_host->showSubtitle(DriverSpeakerName(g_ride.driverPedType),
+                                 roadClosed ? "Road's closed. This is as close as I can get you."
+                                            : "Here we are! Watch yourself out there.",
                                  0xE8C266, now, 3000);
         }
         if (g_host->showFeedback) {
-            g_host->showFeedback("ARRIVED AT DESTINATION!", 0x7ED97E, now, 3200);
+            if (roadClosed) g_host->showFeedback("ROAD CLOSED - CAN'T GET CLOSER", 0xE8C266, now, 3200);
+            else g_host->showFeedback("ARRIVED AT DESTINATION!", 0x7ED97E, now, 3200);
         }
     }
 }
@@ -499,6 +502,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
             TriggerArrival(driver, now);
         } else {
             DriveCar(DriveMode(), now, forceRouteRefresh);
+            if (g_ride.car.atClosedRoad) TriggerArrival(driver, now, true);
         }
     } else {
         DriveCar(g_ride.phase == RidePhase::PulledOver ? Mode::PulledOver : Mode::Hold, now, false);

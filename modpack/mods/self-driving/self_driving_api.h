@@ -28,7 +28,8 @@ struct Status {
     uint8_t handbrake;
     uint8_t recording;
     uint8_t destinationOnOtherLevel;  // near the pin, but on another deck of the road
-    uint8_t reserved[3];
+    uint8_t atClosedRoad;  // no open road leads to the pin, and the car cannot get closer
+    uint8_t reserved[2];
     uint32_t routeNodes;
     float steerAngle;
     float gasPedal;

@@ -57,7 +57,7 @@ Speeds, arrival distance and recording are in [`SelfDriving.ini`](self-driving.m
 
 Run from the checkout with a managed instance and free-roam save:
 
-- `python tools/test.py waypoint/san-fierro-airport-decks --game` — keep one waypoint while moving the car from the access road to the expressway and back at `(-1510.375, -290.625)`. The route must start at area 25 nodes `746 → 409 → 746`, holding each selection through a GPS refresh. A second pin on the expressway must survive passing underneath and clear on the upper road.
+- `python tools/test.py waypoint/san-fierro-airport-decks --game` — keep one waypoint while moving the car from the access road to the expressway and back at `(-1510.375, -290.625)`. The route must start at area 25 nodes `746 → 408 → 746`, holding each selection through a GPS refresh (`409` without the whole-map table). A second pin on the expressway must survive passing underneath and clear on the upper road.
 - `python tools/test.py ask-for-ride/dense-traffic --game` — in Hurry mode, pass eight staggered cars on Grove Street, merge and reach the open stretch 32 m beyond the queue within 8.5 game seconds at 14 m/s or more. The probe checks vehicle health, clearance, GPS stability and minimum speed.
 
 ### Ambient traffic benchmarks

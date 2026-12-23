@@ -61,12 +61,12 @@ python tools/test.py self-driving/route-drive --game --routes tools/gameplay_tes
 
 A route has a `name`, vehicle model IDs in `cars`, a `start`, a `heading` in degrees and a `pin`. The player's car drives it in Hurry with live traffic. Repeats are interleaved, so drift over a session affects all routes alike.
 
-- Each drive ends as `arrived`, `ended early`, `stuck` (within 8 m for 40 s), `wrecked` or `time limit` (180 s). Only `arrived` is a `PASS`, but every one of these counts as measured and the batch goes on in the same game.
+- Each drive ends as `arrived`, `ended early`, `stuck` (within 8 m for 40 s), `wrecked` or `time limit` (180 s). Only `arrived` is a `PASS`, but every one of these counts as measured. After a clean ending, including a clean `stuck` or `time limit`, the batch goes on in the same game. If the case reports `clean: false`, the next drive starts a new one.
 - A crash, timeout or failed reset is recorded with its error. The next drive starts a new game. Three drives in a row without a measurement stop the batch.
 - `build/test-runs/<batch-id>/batch.json` is rewritten after every drive and holds the rows and a summary per route and car. Each drive's own folder has its timeline, logs and `summary.json`.
 - Nothing is recorded by default. Add `--record-ride` for a `.ride` file per drive, moved from `%TEMP%\SelfDriving` to the drive's folder. It takes about 1.4 MB per second of driving, or 70-200 MB per drive.
 - The exit code is 0 when every drive was measured, whatever the outcomes.
-- Every drive starts at noon in sunny weather with all traffic, wrecks and fires cleared. The player's health, armour, driving skill and wanted level are restored afterwards. Traffic is random, so compare several drives per side.
+- Every drive starts at noon in sunny weather with all traffic, wrecks and fires cleared. Afterwards the driving skill is restored and the wanted level cleared. Health and armour are restored if the player survived; a dead player is not revived. Traffic is random, so compare builds in the simulator, not by repeated live drives.
 - To compare builds, run one batch per build (`--asi PATH` for a plugin binary). `--planner-settings` needs `--fresh`.
 
 ## Offline dispatch and replay

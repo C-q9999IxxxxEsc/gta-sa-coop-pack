@@ -22,6 +22,7 @@ struct Box {
     Vec2 center, right, forward, half;
     float bottom, top;
     bool dynamic;
+    float pass; // a car whose bottom is higher drives over it
 
     float Radius(Vec2 axis) const {
         return std::abs(Dot(right, axis))*half.x + std::abs(Dot(forward, axis))*half.y;
@@ -43,7 +44,8 @@ SolidPart Part(Bounds b) {
 Box Footprint(SolidPart part, Vec2 p, Vec2 tangent, float z, bool dynamic) {
     Vec2 right{tangent.y, -tangent.x};
     Vec2 center = p + right*part.center.x + tangent*part.center.y;
-    return {center, right, tangent, XY(part.half), z+part.center.z-part.half.z, z+part.center.z+part.half.z, dynamic};
+    return {center, right, tangent, XY(part.half), z+part.center.z-part.half.z, z+part.center.z+part.half.z, dynamic,
+            z+part.center.z+part.half.z-kStepHeightM};
 }
 
 // Obstacle coordinates are relative to the starting pose, on north-up axes.
@@ -61,7 +63,7 @@ std::vector<Box> Obstacles(const WorldSnapshot& w, const std::vector<Segment>& s
         Vec3 h = part.half;
         float pad = h.x+h.y+h.z;
         if (std::abs(p.x)>horizon+width+pad || std::abs(p.y)>horizon+width+pad) return;
-        Box b{p, right, forward, half, bottom, top, dynamic};
+        Box b{p, right, forward, half, bottom, top, dynamic, PassHeight(part,top)};
         for (const auto& seg : segments) {
             float t = std::clamp(Dot(p-seg.origin,seg.axis), 0.f, seg.end-seg.start);
             float deck = seg.z0 + (seg.z1-seg.z0)*t/(seg.end-seg.start);
@@ -94,7 +96,7 @@ struct Clearance {
     float fixed = 1e6f, traffic = 1e6f;
     void Check(const Box& car, const std::vector<Box>& boxes) {
         for (const auto& b : boxes) {
-            if (b.bottom > car.top || b.top < car.bottom+kStepHeightM) continue;
+            if (b.bottom > car.top || car.bottom > b.pass) continue;
             Vec2 delta = b.center-car.center;
             float range = b.half.x+b.half.y+car.half.x+car.half.y+4;
             if (std::abs(delta.x)>range || std::abs(delta.y)>range) continue;
@@ -412,7 +414,7 @@ Lattice BuildLatticePass(const WorldSnapshot& w, const GenerationConfig& cfg, fl
         std::vector<std::pair<float,float>> intervals;
         bool obstructed=false;
         for (const auto& b : boxes) {
-            if (b.top<mid.z+ego.center.z-ego.half.z+kStepHeightM || b.bottom>mid.z+ego.center.z+ego.half.z) continue;
+            if (mid.z+ego.center.z-ego.half.z>b.pass || b.bottom>mid.z+ego.center.z+ego.half.z) continue;
             Vec2 delta = b.center-mid.p;
             if (std::abs(Dot(delta,mid.tangent))>step*.62f+b.Radius(mid.tangent)) continue;
             float d=Dot(delta,right), width=b.Radius(right)+ego.half.x+activeMargin;

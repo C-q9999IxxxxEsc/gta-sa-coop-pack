@@ -111,7 +111,8 @@ def collect_static_objects(snapshots):
                 continue
             p = o.pose.position
             key = (o.model.model_id, round(p.x * 4.0), round(p.y * 4.0), round(p.z * 4.0))
-            if key not in seen:
+            # Heights above the ground are measured while driving. Keep the last ones.
+            if key not in seen or o.solids is not seen[key].solids:
                 seen[key] = o
     return list(seen.values())
 

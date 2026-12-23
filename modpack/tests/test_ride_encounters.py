@@ -48,7 +48,7 @@ DECISIONS = {
 }
 FALSE_WALL = "downhill-r4", "stopped-r5"
 
-BROKEN = {*CRASHES, *LANES, *STUCK, *UTURNS, *WRONG_WAY, *DECISIONS, *FALSE_WALL} - {
+BROKEN = {*CRASHES, *LANES, *STUCK, *UTURNS, *WRONG_WAY, *DECISIONS} - {
     "crest-new", "parked-hill"}
 
 

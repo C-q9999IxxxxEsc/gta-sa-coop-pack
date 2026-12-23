@@ -29,7 +29,7 @@ from .ride_snapshot import Recording
 STEP = struct.Struct("<9f5B6fH")
 TAIL = struct.Struct("<IIfI?")
 ACTOR = struct.Struct("<ii6f")
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 OVERLAP_M = 0.05    # same as the simulator's audit
 SOLID_M = 0.15      # shallower contacts are scrapes: the boxes are a little larger than the cars
 SWING_M = 2.0       # sideways travel that counts as a swing
@@ -429,7 +429,8 @@ class Bench:
 
     def one(self, window, settings, options):
         # The scores can change without the simulation, so keep the measurements.
-        tag = json.dumps([CACHE_VERSION, self.build, window.key, window.seconds, settings, options], sort_keys=True)
+        body = hashlib.sha1(window.body).hexdigest()  # the same window can carry other scenery
+        tag = json.dumps([CACHE_VERSION, self.build, window.key, body, window.seconds, settings, options], sort_keys=True)
         path = self.store / (hashlib.sha1(tag.encode()).hexdigest() + ".json")
         if path.exists():
             return json.loads(path.read_text())

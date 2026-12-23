@@ -1148,7 +1148,7 @@ void TestStartInsideMargin() {
             namespace c = p::collision;
             const auto body = c::MakeFootprint(c::BoundsToPart(*w.ego.profile.bounds), {float(car.x),float(car.y)},
                                                float(car.headingRad), 0.f);
-            const c::Box2D box{{part.center.x,part.center.y},{1,0},{0,1},{part.half.x,part.half.y},-2.f,2.f};
+            const c::Box2D box{{part.center.x,part.center.y},{1,0},{0,1},{part.half.x,part.half.y},-2.f,2.f,1.55f};
             out.closestM = std::min(out.closestM, body.Gap(box));
             out.forwardM = float(car.y);
         }
@@ -1612,6 +1612,81 @@ void TestSolidsHugTheFace() {
     const std::array<p::Vec3,3> hill{{{-1410.84f,-835.05f,102.87f},{-1441.07f,-829.55f,75.86f},{-1410.59f,-827.79f,80.44f}}};
     assert(topAt(hill,-1424.f,-825.6f) < 0.f);
     assert(topAt(hill,-1424.f,-829.3f) > 79.f);
+}
+
+// Heights beside a wall decide what it is, so that planned heights a little off do not.
+void TestWallsBesideTheGround() {
+    namespace p = selfdrive::planning;
+    // A face along x with its top at `top`, with ground at `left` for y > 0 and `right` for y < 0.
+    auto measured = [](float top, std::optional<float> left, std::optional<float> right) {
+        p::SolidPart part{{0, 0, top - 2.f}, {5, .025f, 2}, 0.f};
+        p::MeasureSides(p::Pose{}, part, [&](float, float y, float z) {
+            const auto ground = y > 0 ? left : right;
+            return ground && *ground <= z ? ground : std::nullopt;
+        });
+        return part;
+    };
+    // The bottom of the car's box when it stands on the ground.
+    auto solid = [](const p::SolidPart& part, float top, float ground, float error = 0.f) {
+        return ground - p::kBoxBelowRoadM + error <= p::PassHeight(part, top);
+    };
+    // Model 10754, San Fierro: a support whose top ends just under the road on both sides.
+    const auto buried = measured(13.96f, 14.18f, 14.11f);
+    for (float error : {-1.f, 0.f, 1.f}) assert(!solid(buried, 13.96f, 14.18f, error));
+    // The tallest curb is driven over, from either side.
+    const auto curb = measured(.32f, .32f, 0.f);
+    for (float error : {-.3f, 0.f, .3f}) assert(!solid(curb, .32f, 0.f, error));
+    // Model 10044, a park: a step of .37 m blocks, but does not hold a car that is already on it.
+    const auto step = measured(6.19f, 6.19f, 5.82f);
+    for (float error : {-.5f, -.15f, 0.f, .15f}) assert(solid(step, 6.19f, 5.82f, error));
+    for (float error : {-.15f, 0.f, .5f}) assert(!solid(step, 6.19f, 6.19f, error));
+    // A retaining wall below the road: solid from below, and no wall for a car on the road planned 80 cm too low.
+    const auto retaining = measured(14.f, 14.f, 9.5f);
+    assert(solid(retaining, 14.f, 9.5f) && solid(retaining, 14.f, 9.5f, 2.f));
+    assert(!solid(retaining, 14.f, 14.f, -.8f) && solid(retaining, 14.f, 14.f, -1.5f));
+    // A wall with ground on both sides stays solid, also for a car planned a little too high.
+    const auto wall = measured(1.f, 0.f, 0.f);
+    assert(solid(wall, 1.f, 0.f, .6f) && !solid(wall, 1.f, 1.5f));
+    // Without ground on one side the old rule holds.
+    const auto unknown = measured(.4f, 0.f, std::nullopt);
+    assert(unknown.lowSideM < 0.f && !solid(unknown, .4f, 0.f, .1f) && solid(unknown, .6f, 0.f));
+}
+
+void TestSceneryMemory() {
+    namespace p = selfdrive::planning;
+    p::SceneryMemory memory;
+    p::WorldSnapshot w;
+    w.coverage.objectsM = 60;
+    auto object = [](int model, float y) {
+        p::WorldObject o;
+        o.model.modelId = model;
+        o.collisionEnabled = true;
+        o.pose.position = {0, y, 0};
+        o.solids = std::vector<p::SolidPart>{{{0, 0, 1}, {2, .1f, 1}, 0.f}};
+        return o;
+    };
+    auto at = [&](float y, std::vector<p::WorldObject> objects) {
+        w.ego.motion.pose.position = {0, y, 0};
+        w.objects = std::move(objects);
+        memory.Observe(w);
+        return memory.Size();
+    };
+    const auto wall = object(1, 0), lamp = object(2, 5);
+    assert(at(0, {wall, lamp}) == 2);
+    memory.Find(wall)->measured[0] = true;
+    assert(at(80, {}) == 2);                     // out of view, still known
+    assert(at(0, {wall, lamp}) == 2 && memory.Find(wall)->measured[0]);
+    assert(at(0, {wall}) == 1 && !memory.Find(lamp)); // knocked away while in view
+    assert(at(0, {wall, object(2, 6)}) == 2);    // the lamp lies elsewhere now
+    w.coverage.objectsAtCapacity = true;
+    assert(at(0, {wall}) == 2);                  // the game did not list everything
+    assert(at(101, {}) == 2 && at(110, {}) == 0);
+    // A new route forgets the plan, not the scenery.
+    selfdrive::PlannerRuntimeState state;
+    state.hasPlan = true;
+    state.scenery.Observe(w = p::WorldSnapshot{.objects = {wall}});
+    selfdrive::ResetLivePlanner(state);
+    assert(!state.hasPlan && state.scenery.Size() == 1);
 }
 
 void TestUphillLampPass() {
@@ -3120,6 +3195,8 @@ int main(int argc, char** argv) {
     if (cases("static-reverse-recovery")) TestStaticReverseRecovery();
     if (cases("cliff-collision")) TestCliffCollision();
     if (cases("solids-hug-the-face")) TestSolidsHugTheFace();
+    if (cases("walls-beside-the-ground")) TestWallsBesideTheGround();
+    if (cases("scenery-memory")) TestSceneryMemory();
     if (cases("uphill-lamp-pass")) TestUphillLampPass();
     if (cases("live-overtake")) TestLiveOvertake();
     if (cases("steering-fan")) TestSteeringFan();

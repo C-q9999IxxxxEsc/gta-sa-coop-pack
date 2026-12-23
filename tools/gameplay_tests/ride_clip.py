@@ -16,6 +16,7 @@ from pathlib import Path
 import shutil
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from .ride_ground import height_key
 from .ride_incidents import Reader
 from .ride_snapshot import Recording
 
@@ -32,7 +33,7 @@ def _inputs(source):
         summary = dict(run_id=source.stem, scenario=scenario, verdict="CAPTURE",
                        event=event, recording_version=reader.version)
         return (summary, worlds, routes, reader.nodes, decisions, reader.models, {},
-                dict(run_id=source.stem, models=reader.solids))
+                dict(run_id=source.stem, models=reader.solids, heights=reader.heights))
 
     def read(name):
         return json.loads((source / name).read_text(encoding="utf-8"))
@@ -101,6 +102,9 @@ def cut(source, output, start, end):
     files["profiles.json"] = {k: v for k, v in profiles.items() if int(k) in models}
     if solids is not None:
         solids["models"] = {k: v for k, v in solids["models"].items() if int(k) in models}
+        if heights := solids.get("heights"):
+            placed = {height_key(o["model"], o["pos"]) for w in window for o in w["objects"]}
+            solids["heights"] = {k: v for k, v in heights.items() if k in placed}
         files["solids.json"] = solids
     with output.open("xb") as file:
         try:

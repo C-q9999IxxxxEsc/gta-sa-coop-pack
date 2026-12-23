@@ -116,7 +116,7 @@ struct RideReader {
 
     WorldSnapshot World(bool trafficOnly = false) {
         static_assert(sizeof(Motion) == 19 * 4 && sizeof(Pose) == 13 * 4 && sizeof(RoadMatch) == 8 * 4 &&
-                      sizeof(Lane) == 5 * 4 && sizeof(Bounds) == 6 * 4 && sizeof(SolidPart) == 7 * 4 &&
+                      sizeof(Lane) == 5 * 4 && sizeof(Bounds) == 6 * 4 && sizeof(SolidPart) == 9 * 4 &&
                       sizeof(TransmissionGear) == 3 * 4);
         WorldSnapshot w;
         Traffic(w);

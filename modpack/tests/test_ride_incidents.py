@@ -26,7 +26,7 @@ class IncidentTests(unittest.TestCase):
             full, paused, first, second, capped = sorted(logs)
             out, summary = ride_incidents.import_log(full, root)
             self.assertEqual((summary["event"], summary["trigger_frame"], summary["frames"]), ("ride", 0, 46))
-            self.assertEqual(summary["recording_version"], 11)
+            self.assertEqual(summary["recording_version"], 12)
             rec = Recording(out)
             frames = list(rec.snapshots())
             self.assertEqual((frames[0].game_ms, frames[-1].game_ms), (1000, 10000))
@@ -79,6 +79,12 @@ class IncidentTests(unittest.TestCase):
             self.assertEqual(list(ride_physics.ticks(paused_clip.directory, paused_clip.run_id)), samples)
             trips = [ride_incidents.Reader(log.read_bytes(), log.stem).read()[2] for log in (first, second)]
             self.assertEqual([(w[0]["game_ms"], len(w)) for w in trips], [(30000, 5), (32000, 5)])
+            out, _ = ride_incidents.import_log(second, root)
+            walls = [s.objects[0].solids for s in Recording(out).snapshots()]
+            self.assertEqual([[p[7:] for p in w] for w in walls], [[()] * 2] * 3 + [[(.5, .25), (-1, -1)]] * 2)
+            ride_clip.cut(second, root / "wall.zip", .5, .7)
+            walls = [s.objects[0].solids for s in ride_clip.load(root / "wall.zip", root / "wall").snapshots()]
+            self.assertEqual([w[0][7:] for w in walls], [(.5, .25)])
             out, _ = ride_incidents.import_log(first, root)
             rows = [json.loads(line) for line in (out / "decisions.jsonl").read_text().splitlines()]
             ticks = [tick for row in rows for tick in row["ticks"]]
@@ -104,7 +110,7 @@ class IncidentTests(unittest.TestCase):
                 self.assertEqual((event, selected["frame"]), (name, 25))
 
     def check_clip(self, root, full, rec, frames, rows):
-        # A and B have identical layouts but different steering semantics.
+        # A and B have identical layouts but different steering semantics. Without scenery so has C.
         original = frames[5:11]
 
         def replay(recording, window):
@@ -117,7 +123,7 @@ class IncidentTests(unittest.TestCase):
         reference = replay(rec, original)
         # import_log annotates the first command with a diagnostic after planning.
         commands = [[{k: v for k, v in t.items() if k != "reason"} for t in d["ticks"]] for d in rows[5:11]]
-        for version in (10, 11):
+        for version in (10, 11, 12):
             with self.subTest(version=version):
                 source = root / f"v{version}.ride"
                 source.write_bytes(f"RIDELOG{version:X}".encode() + full.read_bytes()[8:])

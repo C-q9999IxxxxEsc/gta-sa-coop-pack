@@ -10,7 +10,7 @@ using namespace planning;
 
 constexpr uint32_t kContinuousRide = 4;
 
-// RIDELOGB (version 11, laid out as 10; a player driver's command now reaches the wheels in full): little-endian, length-prefixed replans. The Python importer owns
+// RIDELOGC (version 12: solid parts carry their height above the ground beside them): little-endian, length-prefixed replans. The Python importer owns
 // formatting and analysis. Only plain numeric arrays go through block copies.
 struct Writer {
     std::vector<char>& data;
@@ -49,7 +49,7 @@ struct Writer {
         Put(v.gear, v.transmissionInertiaRatio, v.transmissionAccelSmooth, v.playerDriven);
     }
     void World(const WorldSnapshot& w) {
-        static_assert(sizeof(Motion) == 76 && sizeof(Pose) == 52 && sizeof(SolidPart) == 28);
+        static_assert(sizeof(Motion) == 76 && sizeof(Pose) == 52 && sizeof(SolidPart) == 36);
         Put(w.frame, w.coverage.vehiclesM, w.coverage.pedestriansM, w.coverage.objectsM,
             w.coverage.objectsAtCapacity);
         Car(w.ego);
@@ -239,7 +239,7 @@ void RideRecorder::Observe(uint32_t now, float speed, const Config& settings,
     frame.reserve(128 * 1024);
     Writer w{frame};
     if (file.empty()) {
-        w.Block("RIDELOGB", 8);
+        w.Block("RIDELOGC", 8);
         w.Put(now, kContinuousRide);
     }
     const size_t header = frame.size();

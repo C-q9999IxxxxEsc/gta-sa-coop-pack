@@ -197,7 +197,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
     startAllowed.reserve(staticBoxes.size());
     const auto startBox = MakeFootprint(egoPart, {}, world.ego.motion.pose.headingRad, 0.f);
     for (const auto& b : staticBoxes) {
-        const bool level = b.bottom <= startBox.top && b.top >= startBox.bottom + kStepHeightM;
+        const bool level = b.bottom <= startBox.top && startBox.bottom <= b.pass;
         startAllowed.push_back(level ? AllowedGap(startBox.Gap(b), config.hardStaticMarginM) : config.hardStaticMarginM);
     }
 
@@ -324,13 +324,13 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                 const auto& sb = staticBoxes[boxIndex];
                 auto& allowed = staticAllowed[boxIndex];
                 if (sb.bottom > egoBox.top + std::max(0.f, fromZ - zRel) ||
-                    sb.top < egoBox.bottom + kStepHeightM + std::min(0.f, fromZ - zRel)) continue;
+                    egoBox.bottom + std::min(0.f, fromZ - zRel) > sb.pass) continue;
                 Vec2 d = sb.center - egoBox.center;
                 float r = sb.half.x + sb.half.y + egoBox.half.x + egoBox.half.y +
                           std::max(config.softStaticBufferM, config.hardStaticMarginM) + 0.5f + travel;
                 if (std::abs(d.x) > r || std::abs(d.y) > r) continue;
                 float gap = egoBox.Gap(sb);
-                if (sb.bottom <= egoBox.top && sb.top >= egoBox.bottom + kStepHeightM) {
+                if (sb.bottom <= egoBox.top && egoBox.bottom <= sb.pass) {
                     stepStaticGap = std::min(stepStaticGap, gap);
                     sweptHit |= k && gap < allowed;
                 }

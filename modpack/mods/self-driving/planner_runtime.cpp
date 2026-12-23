@@ -40,7 +40,9 @@ void ApplyMetrics(PlannerRuntimeOutput& out, PlannerRuntimeState& state) {
 }  // namespace
 
 void ResetLivePlanner(PlannerRuntimeState& state) {
+    auto scenery = std::move(state.scenery);
     state = PlannerRuntimeState{};
+    state.scenery = std::move(scenery);
 }
 
 PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::WorldSnapshot()>& sampleWorld,
@@ -74,6 +76,7 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
         auto world = sampleWorld();
         state.frame = world.frame;
         state.supervisor.Observe(world);
+        state.scenery.Observe(world);
         std::vector<const p::WorldSnapshot*> history;
         history.reserve(state.history.size());
         for (const auto& past : state.history) history.push_back(&past);

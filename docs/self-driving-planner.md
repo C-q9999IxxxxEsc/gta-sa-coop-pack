@@ -240,8 +240,27 @@ pedal travel to counter gravity.
 ## Vehicle and collision data
 
 Steep collision triangles become upright boxes along their contour lines. A curb on a slope is split along its
-length, so each piece has its local height. Anything lower than 0.45 m above the bottom of the car is driven over;
-the tallest road curbs are about 0.32 m. Objects keep their exact axes, so a raised crossing barrier stands up.
+length, so each piece has its local height. Objects keep their exact axes, so a raised crossing barrier stands up.
+
+What the car drives over depends on the wall, not on the planned height of the car, which can be off by a metre on hills:
+
+- [`MeasureSides`](../modpack/mods/self-driving/scenery.h) looks up the ground on both sides of each part of a building
+  once, for at most 1 ms per replan and first where the car will be soon.
+- **Up to 0.36 m above the ground on every side:** driven over. That covers road curbs (up to 0.356 m) and supports
+  buried under the road, such as model 10754 at (-1830, -40).
+- **Higher on one side only**, such as a retaining wall: solid from below, and open for a car on the high side.
+- **Higher on both sides, not measured yet, or a movable object:** solid if it reaches 0.45 m above the bottom of the
+  car's collision box, which is about 0.1 m below the road.
+
+There is no cost for driving over something: a part is either solid or free. A 5 cm edge, a 35 cm curb and the drop
+from the high side of a retaining wall all count the same. Only the lane cost keeps the car off curbs. Nothing checks
+how deep a drop is, although `lowSideM` holds the depth for measured walls; cliffs without a wall have no such data.
+
+The 0.36 m limit is tight. The step in the park at (-1582, 750) that traps cars is 0.367 m (model 10044).
+
+`SceneryMemory` keeps scenery with these heights until it is 100 m behind, also across a new route. Something missing
+within 50 m has moved or broken and is forgotten. Driving still plans on the 60 m view; the memory saves reading
+the same models again and is meant for finding a way out of a dead end.
 
 Models without collision data are ignored, as GTA ignores them. Vehicle collision boxes are read from `CEntity::GetColModel`; buildings use their collision solids
 instead of broad model-wide bounds. The two-axle model reads each vehicle's converted handling data,

@@ -147,7 +147,8 @@ class WorldObject:
     entity_type: int
     collision_enabled: bool
     velocity_mps: Vec3 | None
-    # Local center, half extents, yaw. None = no detailed collision model.
+    # Local center, half extents, yaw and, once measured, height above the lowest and highest side.
+    # None = no detailed collision model.
     solids: tuple[tuple[float, ...], ...] | None = None
 
 

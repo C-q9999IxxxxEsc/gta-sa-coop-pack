@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 
+from .ride_ground import height_key
 from .ride_model import (Bounds, Coverage, Lane, Model, Motion, NavigationHint, Pedestrian, Pose,
                          RoadAhead, RoadLink, RoadMatch, Route, Vec3, Vehicle, VehicleProfile, Waypoint,
                          WorldObject, WorldSnapshot)
@@ -167,6 +168,12 @@ class Recording:
             if parts["run_id"] != self.run_id:
                 raise ValueError("unrelated collision geometry")
             self.solids = {int(k): tuple(map(tuple, v)) for k, v in parts["models"].items()}
+        # Parts with their height above the ground, per placed object: [(from game_ms, parts), ...]
+        self.measured = {}
+        for key, rows in (parts.get("heights", {}) if self.solids else {}).items():
+            solids = self.solids[int(key.split()[0])]
+            self.measured[key] = [(ms, tuple(p + tuple(h) for p, h in zip(solids, heights, strict=True)))
+                                  for ms, heights in rows]
         self.profiles = {}
         for key, row in read("profiles.json").items():
             if row["run_id"] != self.run_id or row["model"] != int(key):
@@ -211,6 +218,14 @@ class Recording:
                        row.get("gear", -1), row.get("transmission_inertia_ratio", 0.0),
                        row.get("transmission_accel_smooth", 1.0), bool(row.get("player_driven", False)))
 
+    def object_solids(self, row, game_ms):
+        solids = self.solids.get(row["model"])
+        if self.measured:
+            for ms, parts in self.measured.get(height_key(row["model"], row["pos"]), ()):
+                if ms <= game_ms:
+                    solids = parts
+        return solids
+
     def snapshot(self, row, delta_ms=None, waypoints=20) -> WorldSnapshot:
         if row["version"] != 1 or row["run_id"] != self.run_id:
             raise ValueError("unrelated or unsupported capture")
@@ -230,7 +245,7 @@ class Recording:
                      for p in row["pedestrians"])
         objects = tuple(WorldObject(self.profiles[o["model"]], object_pose(o), o["type"], bool(o["collision"]),
                                     Vec3(*o["vel_mps"]) if "vel_mps" in o else None,
-                                    self.solids.get(o["model"])) for o in row["objects"])
+                                    self.object_solids(o, row["game_ms"])) for o in row["objects"])
         coverage = row["coverage"]
         rays = row["command"].get("rays_m")
         return WorldSnapshot(

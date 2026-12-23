@@ -880,8 +880,64 @@ int main(int argc, char** argv) {
         const PlannedRoute way = plan(round, shut, car, kNorth, pin, to);
         assert(way.closed.empty() && (way.nodeAddrs == std::vector<uint32_t>{a, south, w1, w2, pin}));
         RoadState other;
-        other[Closure::Barriers1] = other[Closure::AirportGates] = true;
+        other[Closure::Barriers1] = other[Closure::AirportGates] = other[Closure::SanFierroGate] = true;
         assert(plan(round, other, car, kNorth, pin, to).nodeAddrs == open.nodeAddrs);
+    }
+
+    if (cases("table-airport-gates-open-from-inside")) {
+        // A straight road through each gate; `in` as main.scm's gate headings have it.
+        struct Gate {
+            Closure closure;
+            CVector at;
+            CVector2D in;
+        };
+        for (const Gate& gate : {Gate{Closure::SanFierroGate, {-1545.5f, -430.5f, 5}, {.71f, .71f}},
+                                 Gate{Closure::AirportGates, {-1223, 54, 13}, {.71f, -.71f}},
+                                 Gate{Closure::AirportGates, {-1218, 69, 12}, {.71f, -.71f}},
+                                 Gate{Closure::AirportGates, {1705.5f, 1607.5f, 9}, {-.96f, .29f}}}) {
+            auto along = [&](float m) { return CVector{gate.at.x + gate.in.x * m, gate.at.y + gate.in.y * m, gate.at.z}; };
+            Roads r;
+            const uint32_t town = r.Add(along(-60)), field = r.Add(along(60));
+            r.Join(town, field);
+            const RoadNetwork net = r.Network();
+            const float inward = std::atan2(-gate.in.x, gate.in.y);
+            auto closed = [&](const RoadState& state, bool in) {
+                const CVector from = along(in ? -40.f : 40.f), end = along(in ? 60.f : -60.f);
+                const RouteTable table = net.Build(in ? field : town, state);
+                const int at = net.Locate(table, -1, from, in ? inward : inward + 3.1415927f);
+                return !net.Route(table, at, from, {end.x, end.y}).closed.empty();
+            };
+            RoadState shut, other;
+            shut[gate.closure] = true;
+            other[gate.closure == Closure::AirportGates ? Closure::SanFierroGate : Closure::AirportGates] = true;
+            assert(closed(shut, true) && !closed(shut, false));
+            assert(!closed({}, true) && !closed(other, true));
+        }
+    }
+
+    if (cases("moving-target-keeps-its-route-until-the-next")) {
+        RouteSlot s{"quest"};
+        s.target = {500, 0};
+        assert(!KeepWhilePending(s, {500, 0}));
+        s.on = true;
+        s.nodes = {{0, 0, 0}, {500, 0, 0}};
+        assert(KeepWhilePending(s, {500, 0}) && KeepWhilePending(s, {530, 0}));
+        assert(!KeepWhilePending(s, {700, 0}));  // another target
+        // Its target stays the old one meanwhile, so the next search is due at once.
+        assert(ShouldSearchNow(s, {530, 0}, s.colour, {100, 0, 0}, 1000));
+        s.nodes.clear();
+        assert(!KeepWhilePending(s, {500, 0}));
+    }
+
+    if (cases("table-route-is-not-kept-by-the-loaded-search")) {
+        // A road mod's area loads: the route over the archive's roads must not outlive the table.
+        RouteSlot s{"waypoint"};
+        s.nodes = {{0, 0, 0}, {100, 0, 0}, {200, 0, 0}};
+        s.nodeAddrs = {1, 2, 3};
+        s.segment = 7;
+        assert(!TrimOnRoute(s, {110, 0, 0}) && s.nodes.size() == 3);
+        s.segment = -1;
+        assert(TrimOnRoute(s, {110, 0, 0}) && s.nodes.size() == 2);
     }
 
     if (cases("table-script-switches")) {

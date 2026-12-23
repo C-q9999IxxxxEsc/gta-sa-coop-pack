@@ -13,7 +13,12 @@ bool SameColour(const game::CRGBA& a, const game::CRGBA& b) {
     return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
 }
 
+bool KeepWhilePending(const RouteSlot& slot, game::CVector2D to) {
+    return slot.on && slot.nodes.size() >= 2 && Dist(slot.target, to) <= kKeepWhilePending;
+}
+
 bool TrimOnRoute(RouteSlot& slot, drive::RoadPoint here) {
+    if (slot.segment >= 0) return false;
     auto match = drive::MatchRoad(here, slot.nodes, 0, 16);
     if (match.distance > 32.f || slot.nodes.size() != slot.nodeAddrs.size()) return false;
     slot.nodes.erase(slot.nodes.begin(), slot.nodes.begin() + match.segment);

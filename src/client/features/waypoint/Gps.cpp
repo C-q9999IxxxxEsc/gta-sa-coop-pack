@@ -247,6 +247,7 @@ bool IplLoaded(const char* name) {
 RoadState ReadRoadState() {
     constexpr uint32_t kMaxSwitches = 64;
     constexpr int kFlyingSkill = 223, kAirportSkill = 180;  // main.scm's APGATE
+    constexpr uint32_t kGateOpenGlobal = 7200;               // "Mike Toreno" sets it: APCHECK opens the main gate then
     RoadState out;
     const uint32_t count = std::min(Ref<uint32_t>(kPaths + 0x3568), kMaxSwitches);  // m_nNumNodeSwitches
     for (uint32_t i = 0; i < count; ++i) {
@@ -256,6 +257,7 @@ RoadState ReadRoadState() {
                                 Ref<float>(s + 20), Ref<uint8_t>(s + 0x18) != 0});
     }
     out[Closure::AirportGates] = Ref<int32_t>(0xB78E20 + kFlyingSkill * 4) < kAirportSkill;
+    out[Closure::SanFierroGate] = out[Closure::AirportGates] && Ref<int32_t>(addr::ScriptSpace + kGateOpenGlobal) != 1;
     out[Closure::Barriers1] = IplLoaded("BARRIERS1");
     out[Closure::Barriers2] = IplLoaded("BARRIERS2");
     return out;
@@ -266,7 +268,8 @@ std::shared_ptr<const RoadState> g_roadState;
 const std::shared_ptr<const RoadState>& CurrentRoadState() {
     RoadState now = ReadRoadState();
     if (!g_roadState || !(*g_roadState == now)) {
-        LOGI("GPS: airport gates %s, roadblocks %s and %s, %u road switches", now[Closure::AirportGates] ? "shut" : "open",
+        LOGI("GPS: San Fierro's airport gate %s, the other ones %s, roadblocks %s and %s, %u road switches",
+             now[Closure::SanFierroGate] ? "shut" : "open", now[Closure::AirportGates] ? "shut" : "open",
              now[Closure::Barriers1] ? "up" : "gone", now[Closure::Barriers2] ? "up" : "gone", (unsigned)now.switches.size());
         g_roadState = std::make_shared<const RoadState>(std::move(now));
     }
@@ -377,6 +380,7 @@ void SearchLoaded(RouteSlot& r, const CVector& from, CVector2D to, bool sameTarg
                    (Dist(XY(planned.positions.back()), to) + 15.f >= endDist && planned.reach <= r.reach + .05f &&
                     !(planned.exactTarget && r.reach < 1.f)))) return;
     SetRoute(r, std::move(planned), to);
+    r.segment = -1;
 }
 
 // False while the table is being made: try again at once.
@@ -384,7 +388,7 @@ bool Search(RouteSlot& r, GoalChoice& goal, const CVector& from, float headingRa
     PlannedRoute planned;
     switch (ReadRoute(goal, r.segment, from, headingRad, to, false, planned)) {
         case Lookup::Pending:
-            if (!sameTarget) r.nodes.clear(), r.nodeAddrs.clear(), r.closed.clear();
+            if (!KeepWhilePending(r, to)) r.nodes.clear(), r.nodeAddrs.clear(), r.closed.clear();
             return false;
         case Lookup::Unavailable: SearchLoaded(r, from, to, sameTarget); return true;
         case Lookup::Done: break;
@@ -561,14 +565,15 @@ public:
                  target.colour.g, target.colour.b);
         bool sameTarget = r.on && r.nodes.size() >= 2 && Dist(r.target, target.pos) <= kTargetMoveThreshold;
         r.searchMs = now;
-        r.target = target.pos;
         r.on = true;
         r.colour = target.colour;
         Request(from, activeTargets, activeCount);
         if (!Search(r, slot == SlotKind::Quest ? g_questGoal : g_waypointGoal, from, car->GetHeading(), target.pos, sameTarget)) {
             if (!sameTarget) r.searchMs = 0;
+            if (r.nodes.empty()) r.target = target.pos;  // else the target of the route still shown
             return;
         }
+        r.target = target.pos;
         r.offAtSearch = r.nodes.size() >= 2 ? drive::MatchRoad(position, r.nodes, 0, 16).distance : 0.f;
     }
 

@@ -23,6 +23,7 @@ constexpr uint64_t kArrivalGraceMs = 500u;
 constexpr float kAhead = 1500.0f;
 constexpr float kMargin = 200.0f;
 constexpr float kTargetMoveThreshold = 5.0f;
+constexpr float kKeepWhilePending = 100.0f;  // a moving target's last route is still nearly right
 constexpr float kOffRouteMargin = 40.0f;
 constexpr uint64_t kUrgentIntervalMs = 250u;
 constexpr uint64_t kNormalIntervalMs = 1000u;
@@ -177,7 +178,11 @@ float Dist(game::CVector2D a, game::CVector2D b);
 bool SameColour(const game::CRGBA& a, const game::CRGBA& b);
 
 inline game::CVector2D XY(drive::RoadPoint p) { return {p.x, p.y}; }
+// Drops the nodes passed. False when the car left the route, or the route came from the whole-map table: its roads may
+// not be the loaded ones that are searched instead now.
 bool TrimOnRoute(RouteSlot& slot, drive::RoadPoint here);
+// Whether the slot's route is shown until the one to `to` is ready.
+bool KeepWhilePending(const RouteSlot& slot, game::CVector2D to);
 
 TargetChoice SelectWaypointTarget(bool localActive, game::CVector2D localPos, const game::CRGBA& localColour,
                                   bool partnerActive, game::CVector2D partnerPos, const game::CRGBA& partnerColour);

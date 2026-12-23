@@ -466,7 +466,7 @@ inline void Journey(Property& r) {
     r.Check("arrives", 1, trip.arrived);
 }
 
-// --- Known bugs, run as expected failures by test_planner_properties.py ---
+// --- Worlds that broke the planner before. BoxedIn still runs as an expected failure in test_planner_properties.py ---
 
 // Low solids on hilly streets. The height of a long path must follow the road, not cut across a crest or a dip.
 inline void HillScenery(Property& r) {

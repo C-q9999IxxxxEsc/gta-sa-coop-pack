@@ -117,26 +117,9 @@ python tools/test.py --properties self-driving/journey --seed 5000 --trials 1000
 python -m unittest -v modpack.tests.test_planner_properties
 ```
 
-The last command runs the known planner bugs as expected failures:
-
-| Case | What goes wrong | Cause |
-| --- | --- | --- |
-| `bug-hill-scenery` | Hits low solids on hills | `Sampler::Append` draws a long connection as a straight line in height, up to 1.5 m off the road, so the solid seems to pass under or over the car |
-| `bug-moving-scenery` | Hits solids moving faster than 0.25 m/s | `ExtractStaticBoxes` skips them and the prediction has no actors for them |
-| `bug-crossing-traffic` | Clips crossing cars, mostly by 5-35 cm | `EvaluateTrajectories` compares car boxes only every 0.1 s |
-| `bug-boxed-in` | Waits for ever between parked cars 0.31-0.65 m away | `WatchJam` calls it a jam below 0.3 m or after two retreats, while THREAD keeps choosing nudges that do not move |
-| `bug-beside-the-route` | Drives along 32-38 m right of the route and never joins it | THREAD does not value the lane enough to return, and the GPS plans a new route only beyond 40 m |
-Trial fixes confirmed the causes. Failures in seeds 0-399, before and after each one:
-
-| Case | Shipped | Trial fix | Change tried |
-| --- | --- | --- | --- |
-| `bug-hill-scenery` | 94 | 28 | Take the height of paths from the road |
-| `bug-moving-scenery` | 340 | 42 | Treat moving solids as standing still |
-| `bug-crossing-traffic` | 28 | 0 | Compare car boxes at five more moments between samples |
-| `bug-boxed-in` | 118 | 32 | Call it a jam when both gaps are below 0.7 m |
-| `bug-beside-the-route` | 104 | 0 | Raise THREAD's `wLane` to at least 2.5 |
-
-None of them changed the result of an incident test, alone (the first, third and last) or all together.
+The last command runs the one known planner bug as an expected failure: `bug-boxed-in`, waiting for ever between
+parked cars. `feat/self-driving-manoeuvre` fixes it. The other bugs that these worlds found are fixed; their causes and
+the failure rates before and after are in [results/planner-bugs.md](../results/planner-bugs.md).
 
 Generated worlds add to the unit tests and do not replace them. Of 117 random one-line faults in the planner,
 the unit tests noticed 48, the generated checks 12 and both together 51.

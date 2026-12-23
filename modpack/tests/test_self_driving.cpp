@@ -3226,10 +3226,10 @@ int main(int argc, char** argv) {
     cases.Generate("property-forecasts", Forecasts);
     cases.Generate("property-follower", Follower);
     cases.Generate("property-journey", Journey, 24);
-    cases.Known("bug-hill-scenery", HillScenery);
-    cases.Known("bug-moving-scenery", MovingScenery);
-    cases.Known("bug-crossing-traffic", CrossingTraffic);
+    cases.Generate("property-hill-scenery", HillScenery, 24);
+    cases.Generate("property-moving-scenery", MovingScenery, 24);
+    cases.Generate("property-crossing-traffic", CrossingTraffic, 24);
     cases.Known("bug-boxed-in", BoxedIn);
-    cases.Known("bug-beside-the-route", BesideTheRoute);
+    cases.Generate("property-beside-the-route", BesideTheRoute, 24);
     return cases.Result();
 }

@@ -8,11 +8,7 @@ import unittest
 from tools.gameplay_tests import native, properties
 
 BUGS = {
-    "bug-hill-scenery": "no-contact",
-    "bug-moving-scenery": "no-contact",
-    "bug-crossing-traffic": "no-contact",
     "bug-boxed-in": "gets-out",
-    "bug-beside-the-route": "arrives",
 }
 
 

@@ -349,7 +349,6 @@ Lattice BuildLatticePass(const WorldSnapshot& w, const GenerationConfig& cfg, fl
         Vec2 right{mid.tangent.y,-mid.tangent.x};
         int begin = int(nodes.size());
         auto add = [&](Knot k, float offset) {
-            k.z = RoadHeight(segments,k.p,station-1,station+1);
             Clearance gap;
             gap.Check(Footprint(ego,k.p,k.tangent,k.z,false),boxes);
             const Node node{k,offset,std::min(gap.fixed,gap.traffic),gap.fixed};

@@ -322,7 +322,7 @@ inline void Paths(Property& r) {
             r.Check("within-steering-lock", 1, std::abs(q[i].curvaturePerM) < std::tan(.523599) / 3.47896 + .001);
             if (ds < .1) continue;
             const double turn = std::remainder(double(q[i].headingRad) - q[i - 1].headingRad, 2 * kPi);
-            r.Check("station-length", 1, std::abs(std::hypot(dx, dy, q[i].position.z - q[i - 1].position.z) - ds) < .04); // a sample can span a crest
+            r.Check("station-length", 1, std::abs(std::hypot(dx, dy, q[i].position.z - q[i - 1].position.z) - ds) < .03);
             r.Check("heading-follows-path", 1, AngleBetween(std::atan2(-dx, dy), q[i - 1].headingRad + turn / 2) < .02);
             r.Check("curvature-is-turn-rate", 1, std::abs(turn / ds - (q[i].curvaturePerM + q[i - 1].curvaturePerM) / 2) < .02);
         }

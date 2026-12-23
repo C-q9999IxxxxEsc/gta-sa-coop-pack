@@ -197,26 +197,15 @@ inline std::vector<Segment> Corridor(const RoadAhead& road, Vec3 origin, float p
     return result;
 }
 
-// Height of the road nearest to a point. The station range keeps a ramp from taking the height
-// of the road it crosses.
-inline float RoadHeight(const std::vector<Segment>& segments, Vec2 p, float from = -1e6f, float to = 1e6f) {
-    float best = 1e12f, z = 0.f;
-    for (const auto& s : segments) {
-        if (s.end < from || s.start > to) continue;
-        const float along = std::clamp(Dot(p - s.origin, s.axis), 0.f, s.end - s.start);
-        const Vec2 aside = p - s.origin - s.axis * along;
-        const float d2 = Dot(aside, aside);
-        if (d2 >= best) continue;
-        best = d2;
-        z = s.z0 + (s.z1 - s.z0) * along / (s.end - s.start);
+inline float HeightAt(const std::vector<Segment>& road, float station) {
+    const Segment* s = &road.back();
+    for (const auto& seg : road) {
+        if (station <= seg.end) {
+            s = &seg;
+            break;
+        }
     }
-    return z;
-}
-
-// The nearest link changes suddenly inside a bend, but the road has no step there.
-inline float FollowHeight(float before, float road, float distance) {
-    constexpr float kMaxGrade = .35f;
-    return before + std::clamp(road - before, -kMaxGrade * distance, kMaxGrade * distance);
+    return s->z0 + (s->z1 - s->z0) * (station - s->start) / (s->end - s->start);
 }
 
 // Adjacent offset links need not meet at the GPS node. Join their lane
@@ -256,16 +245,8 @@ struct Guide {
         Vec2 tangent = Unit(first, segments.front().axis);
         Vec2 p = (a + e + (b + d) * 2 + c * 3) * (1.f / 9);
         Vec2 second = ((a + e) * 2 - (b + d) - c * 2) * (1.f / 28);
-        const Segment* s = &segments.back();
-        for (const auto& seg : segments) {
-            if (station <= seg.end) {
-                s = &seg;
-                break;
-            }
-        }
-        float fraction = (station - s->start) / (s->end - s->start);
         float speedSq = std::max(0.25f, Dot(first, first));
-        return {p, tangent, s->z0 + (s->z1 - s->z0) * fraction,
+        return {p, tangent, HeightAt(segments, station),
                 Dot(Left(tangent), second) / speedSq, station};
     }
 };
@@ -319,7 +300,7 @@ struct Sampler {
             Vec2 point = curve.Position(t);
             Vec2 delta = point - prev;
             // A long curve can span a crest or a dip, so follow the road instead of a line between its ends.
-            const float z = FollowHeight(prevZ, RoadHeight(road, point, from.station - 1.f, to.station + 1.f), Length(delta));
+            const float z = HeightAt(road, from.station + (to.station - from.station) * t);
             const float dz = z - prevZ;
             float ds = std::sqrt(Dot(delta, delta) + dz * dz);
             float end = distance + ds;

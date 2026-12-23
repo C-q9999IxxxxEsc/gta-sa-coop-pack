@@ -86,7 +86,7 @@ class RidePacket:
             if solids and obj.solids is not None:
                 self.put("I", len(obj.solids))
                 for part in obj.solids:
-                    self.put("7f", *part)
+                    self.put("9f", *part, *(() if len(part) == 9 else (-1., -1.)))
 
     def traffic(self, s):
         self.put("III", s.frame, s.game_ms, s.elapsed_ms)

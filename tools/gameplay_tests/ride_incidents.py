@@ -9,6 +9,7 @@ from pathlib import Path
 import struct
 import tempfile
 
+from .ride_ground import height_key
 from .ride_predict import PredSample, build_ground_truth_segments, interpolate_gt, interpolate_pred
 from .ride_snapshot import Recording
 from .ride_trajectories import EvalCand, STATUSES
@@ -26,7 +27,7 @@ CONFIG = {
 
 
 class Reader:
-    """RIDELOG versions 1–B, written by recorder.cpp on the game thread."""
+    """RIDELOG versions 1–C, written by recorder.cpp on the game thread."""
     def __init__(self, data, run):
         self.data = memoryview(data)
         self.pos = 0
@@ -34,6 +35,7 @@ class Reader:
         self.version = 0
         self.models = {}
         self.solids = {}
+        self.heights = {}
         self.nodes = []
 
     def block(self, size):
@@ -121,7 +123,13 @@ class Reader:
         if moving:
             row["vel_mps"] = self.take("3f")
         if self.take("?")[0]:
-            self.solids[mid] = [self.take("7f") for _ in range(self.count())]
+            parts = [self.take("9f" if self.version >= 12 else "7f") for _ in range(self.count())]
+            self.solids[mid] = [p[:7] for p in parts]
+            if self.version >= 12 and any(p[7] >= 0 for p in parts):
+                rows = self.heights.setdefault(height_key(mid, row["pos"]), [])
+                heights = [p[7:] for p in parts]
+                if not rows or rows[-1][1] != heights:
+                    rows.append([self.game_ms, heights])
         return dict(row, model=mid, type=kind, collision=collision)
 
     def road(self, frame):
@@ -197,7 +205,7 @@ class Reader:
 
     def read(self, *, inputs_only=False):
         magic, trigger_ms, event = self.take("8sII")
-        if magic[:7] != b"RIDELOG" or magic[7:] not in b"123456789AB" or event not in TRIGGERS:
+        if magic[:7] != b"RIDELOG" or magic[7:] not in b"123456789ABC" or event not in TRIGGERS:
             raise ValueError("unsupported incident file")
         version = self.version = int(magic[-1:], 16)
         worlds, routes, decisions = [], [], []
@@ -223,6 +231,7 @@ class Reader:
                 # Intervening commands followed the previous plan.
                 decisions[-1]["ticks"].extend(ticks[:-1])
             ticks = ticks[-1:]
+            self.game_ms = ms
             live_frame, vehicles, peds, objs, full = self.take("I3f?")
             coverage = dict(vehicles_m=vehicles, pedestrians_m=peds, objects_m=objs, objects_at_capacity=full)
             world = dict(version=1, run_id=self.run, frame=frame, game_ms=ms, elapsed_ms=ms-start,
@@ -360,7 +369,7 @@ def import_log(path, root):
                    event=event, trigger_frame=trigger["frame"], frames=len(worlds),
                    replan_ms=trigger["replan_ms"], arrival_m=trigger["arrival_m"], config=trigger["config"])
     write("profiles.json", reader.models)
-    write("solids.json", dict(run_id=run, models=reader.solids))
+    write("solids.json", dict(run_id=run, models=reader.solids, heights=reader.heights))
     write("links.json", {})
     write("roads.jsonl", reader.nodes)
     write("routes.jsonl", routes)

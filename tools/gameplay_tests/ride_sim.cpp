@@ -40,6 +40,7 @@ Vec2 RightOf(Vec2 f) { return {f.y, -f.x}; }
 struct Box2D {
     Vec2 center, right, forward, half;
     float bottom{}, top{};
+    float pass{}; // a car whose bottom is higher drives over it
 
     float Radius(Vec2 axis) const {
         return std::abs(Dot(right, axis)) * half.x + std::abs(Dot(forward, axis)) * half.y;
@@ -71,7 +72,8 @@ Box2D MakeFootprint(const SolidPart& part, Vec2 pos, float headingRad, float z) 
     Vec2 center{pos.x + right.x * part.center.x + forward.x * part.center.y,
                 pos.y + right.y * part.center.x + forward.y * part.center.y};
     return {center, right, forward, {part.half.x, part.half.y},
-            z + part.center.z - part.half.z, z + part.center.z + part.half.z};
+            z + part.center.z - part.half.z, z + part.center.z + part.half.z,
+            z + part.center.z + part.half.z - kStepHeightM};
 }
 
 template<class T> void Write(const T& v) {
@@ -100,7 +102,7 @@ PrebuiltStatic BuildStatic(WorldObject obj) {
     const auto& pose = ps.obj.pose;
     auto addPart = [&](const SolidPart& part) {
         auto [c,pr,pf,half,bottom,top] = geometry::Upright(pose,part,{});
-        ps.worldBoxes.push_back({c, pr, pf, half, bottom, top});
+        ps.worldBoxes.push_back({c, pr, pf, half, bottom, top, PassHeight(part,top)});
         float d = std::hypot(c.x - pose.position.x, c.y - pose.position.y) + half.x + half.y;
         ps.boundR = std::max(ps.boundR, d);
     };
@@ -564,7 +566,7 @@ void RunSimulation(RideReader in) {
             float r = 12.f + ps.boundR;
             if (dx * dx + dy * dy > r * r) continue;
             for (const auto& sb : ps.worldBoxes) {
-                if (sb.bottom > egoBox.top || sb.top < egoBox.bottom + kStepHeightM) continue;
+                if (sb.bottom > egoBox.top || egoBox.bottom > sb.pass) continue;
                 minStaticGap = std::min(minStaticGap, egoBox.Gap(sb));
             }
         }

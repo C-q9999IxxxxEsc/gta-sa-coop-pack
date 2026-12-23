@@ -1,5 +1,6 @@
 #pragma once
 // Owning values only. No game pointers, borrowed buffers, previous plans or driver decisions.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -13,8 +14,10 @@ struct Vec2 { float x{}, y{}; };
 struct Vec3 { float x{}, y{}, z{}; };
 
 // Anything lower above the ground passes under the car or its wheels climb it. The tallest road
-// curbs in San Andreas are about .32 m, and a car settles up to .1 m on its springs.
-constexpr float kStepHeightM = .45f;
+// curbs in San Andreas are about .32 m, and the bottom of a car's collision box sits about .1 m below the road.
+constexpr float kStepM = .35f;
+constexpr float kBoxBelowRoadM = .1f;
+constexpr float kStepHeightM = kStepM + kBoxBelowRoadM;
 struct Bounds { Vec3 min, max; }; // local +X right, +Y forward, +Z up
 
 struct Pose {
@@ -90,7 +93,21 @@ struct Pedestrian {
 struct SolidPart {
     Vec3 center, half;
     float yaw{};
+    // Height of the top above the ground beside it, on its lowest and highest side. Negative: not measured.
+    float lowSideM{-1.f}, highSideM{-1.f};
 };
+
+// Whether a part is in the way must not depend on a few centimetres of planned height. Returns the height
+// that the bottom of the car has to exceed to pass over a part whose top is at `top`.
+inline float PassHeight(const SolidPart& part, float top) {
+    if (part.lowSideM < 0.f || part.highSideM < 0.f) return top - kStepHeightM;
+    if (part.lowSideM <= kStepM) return -1e6f; // a curb, or a support buried under the road
+    // Halfway between the level that it blocks and the level that passes over it: its top, or the ground
+    // on the high side of a retaining wall.
+    const bool step = part.highSideM <= kStepM;
+    const float over = step ? part.highSideM : 0.f, blocked = step ? part.lowSideM : part.highSideM;
+    return top - kBoxBelowRoadM - over - std::min((blocked - over) * .5f, step ? 1.f : kStepM);
+}
 
 struct WorldObject {
     Model model;

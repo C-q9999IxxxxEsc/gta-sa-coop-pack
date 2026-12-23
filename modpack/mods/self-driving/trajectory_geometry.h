@@ -33,6 +33,7 @@ inline SolidPart BoundsToPart(const Bounds& b) {
 struct Box2D {
     Vec2 center, right, forward, half;
     float bottom{}, top{};
+    float pass{}; // a car whose bottom is higher drives over it
 
     float Radius(Vec2 axis) const {
         return std::abs(Dot(right, axis)) * half.x + std::abs(Dot(forward, axis)) * half.y;
@@ -59,7 +60,8 @@ inline Box2D MakeFootprint(const SolidPart& part, Vec2 posRel, float headingRad,
     Vec2 right = RightOf(fwd);
     Vec2 center = posRel + right * part.center.x + fwd * part.center.y;
     return {center, right, fwd, {part.half.x + padLat, part.half.y + padLong},
-            zRel + part.center.z - part.half.z, zRel + part.center.z + part.half.z};
+            zRel + part.center.z - part.half.z, zRel + part.center.z + part.half.z,
+            zRel + part.center.z + part.half.z - kStepHeightM};
 }
 
 // Bound every footprint on the interpolated pose interval. In the midpoint
@@ -72,7 +74,7 @@ inline bool SweptConflict(const SolidPart& part, const Box2D& obstacle, float ma
     float h = ha + turn * .5f, z = (za + zb) * .5f;
     Box2D box = MakeFootprint(part, mid, h, z);
     float dz = std::abs(za - zb) * .5f;
-    if (obstacle.bottom > box.top + dz || obstacle.top < box.bottom + kStepHeightM - dz) return false;
+    if (obstacle.bottom > box.top + dz || box.bottom - dz > obstacle.pass) return false;
     float rotation = .5f * std::abs(turn) * std::hypot(std::abs(part.center.x) + part.half.x,
                                                        std::abs(part.center.y) + part.half.y);
     box.half.x += .5f * std::abs(Dot(b - a, box.right)) + rotation;

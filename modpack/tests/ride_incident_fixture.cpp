@@ -105,7 +105,18 @@ int main() {
     applied.usingDirectPhysics = true;
     log.EndTrip();
     assert(log.Enabled() && !log.Recording());
-    for (unsigned ms = 32000; ms < 33000; ms += 100) observe(ms, 6);
+    // The ground beside a wall is measured during this trip.
+    auto& wall = w.objects.emplace_back();
+    wall.model.modelId = 10044;
+    wall.pose.position = {5, 6, 7};
+    wall.entityType = 1;
+    wall.collisionEnabled = true;
+    wall.solids = std::vector<SolidPart>{{{0,0,1},{2,.1f,1},0}, {{3,0,1},{2,.1f,1},0}};
+    for (unsigned ms = 32000; ms < 33000; ms += 100) {
+        if (ms == 32500) (*wall.solids)[0].lowSideM = .5f, (*wall.solids)[0].highSideM = .25f;
+        observe(ms, 6);
+    }
+    w.objects.clear();
     log.Stop();
     assert(!log.TakeError());
     log.Arm(8192);

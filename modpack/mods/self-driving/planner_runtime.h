@@ -3,6 +3,7 @@
 #include "plan_follower.h"
 #include "driving_arbiter.h"
 #include "planner_config.h"
+#include "scenery.h"
 #include "../../../src/client/shared/api/RoadGeometry.h"
 
 #include <cstdint>
@@ -23,6 +24,7 @@ struct PlannerRuntimeState {
     planning::DrivingPlan plan;
     planning::FollowState follow;
     std::vector<planning::WorldSnapshot> history;
+    planning::SceneryMemory scenery; // survives a new route
     uint32_t lastPlanMs{};
     uint32_t routeVersion{};
     uint32_t frame{};

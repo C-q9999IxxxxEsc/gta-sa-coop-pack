@@ -21,6 +21,7 @@ constexpr int kMaxVehicleActors = 64;
 constexpr int kMaxPedestrianActors = 96;
 constexpr int16_t kMaxObjectActors = 512;
 constexpr int kMaxRoadNodes = 96;
+constexpr int kGroundPartsPerReplan = 60;
 
 float Length2D(float x, float y) { return std::hypot(x, y); }
 bool Finite(float v) { return std::isfinite(v); }
@@ -372,9 +373,40 @@ bool InRange(const p::Vec3& a, const p::Vec3& b, float range) {
     return std::abs(a.z - b.z) <= 5.f && Length2D(a.x - b.x, a.y - b.y) <= range;
 }
 
+// Look up the ground beside buildings and roads, nearest first and a few per replan. Objects can move,
+// so they keep the rule for unmeasured parts.
+void MeasureGround(p::WorldSnapshot& world, p::SceneryMemory& scenery) {
+    struct Job { float away; p::WorldObject* object; p::SceneryMemory::Entry* entry; size_t part; };
+    std::vector<Job> jobs;
+    const auto ego = world.ego.motion.pose.position;
+    for (auto& object : world.objects) {
+        auto* entry = object.entityType == 1 ? scenery.Find(object) : nullptr;
+        if (!entry || entry->measured.size() != object.solids->size()) continue; // new: from the next replan
+        for (size_t i = 0; i < entry->measured.size(); ++i) {
+            if (entry->measured[i]) continue;
+            const auto box = p::geometry::Upright(object.pose, (*object.solids)[i], ego);
+            const float away = Length2D(box.center.x, box.center.y) - Length2D(box.half.x, box.half.y);
+            if (away < kObjectRangeM) jobs.push_back({away, &object, entry, i});
+        }
+    }
+    const size_t count = std::min<size_t>(jobs.size(), kGroundPartsPerReplan);
+    std::partial_sort(jobs.begin(), jobs.begin() + count, jobs.end(),
+                      [](const Job& a, const Job& b) { return a.away < b.away; });
+    for (size_t i = 0; i < count; ++i) {
+        const auto& job = jobs[i];
+        p::MeasureSides(job.object->pose, (*job.object->solids)[job.part], [](float x, float y, float z) {
+            // CWorld::FindGroundZFor3DCoord (1.0 US 0x5696C0) only tests buildings.
+            bool found = false;
+            const float ground = sa::Call<0x5696C0, float>(x, y, z, &found, static_cast<sa::CEntity**>(nullptr));
+            return found && Finite(ground) ? std::optional(ground) : std::nullopt;
+        });
+        job.entry->measured[job.part] = true;
+    }
+}
+
 p::WorldSnapshot SampleWorld(sa::CVehicle* egoVehicle, const std::vector<drive::RoadPoint>& route,
                              float routeReach, uint32_t routeVersion, float targetX, float targetY,
-                             uint32_t frame, uint32_t nowMs, float rangeM) {
+                             uint32_t frame, uint32_t nowMs, float rangeM, p::SceneryMemory& scenery) {
     p::WorldSnapshot world{};
     world.frame = frame;
     world.gameMs = nowMs;
@@ -446,7 +478,8 @@ p::WorldSnapshot SampleWorld(sa::CVehicle* egoVehicle, const std::vector<drive::
             continue;
         object.entityType = entity->Type();
         object.collisionEnabled = true;
-        object.solids = ReadSolidParts(entity);
+        if (const auto* known = scenery.Find(object)) object.solids = known->object.solids;
+        else object.solids = ReadSolidParts(entity);
         // CCollision::ProcessColModels (0x4185C0) ignores models without collision data, so
         // nothing can hit them. Their overall bounds must not become a wall.
         if (!object.solids) object.solids = std::vector<p::SolidPart>{};
@@ -456,6 +489,7 @@ p::WorldSnapshot SampleWorld(sa::CVehicle* egoVehicle, const std::vector<drive::
         }
         world.objects.push_back(std::move(object));
     }
+    MeasureGround(world, scenery);
     return world;
 }
 
@@ -474,7 +508,7 @@ PlannerRuntimeOutput StepLivePlanner(sa::CVehicle* vehicle, const std::vector<dr
     const auto config = MakePlannerConfig(settings, hurry);
     return StepPlanner(SampleVehicle(vehicle, true), [&] {
         return SampleWorld(vehicle, route, routeReach, routeVersion, targetX, targetY,
-                           state.frame + 1, nowMs, settings.predictionRangeM);
+                           state.frame + 1, nowMs, settings.predictionRangeM, state.scenery);
     }, routeVersion, hurry, config, state, nowMs, forceReplan, recording);
 }
 

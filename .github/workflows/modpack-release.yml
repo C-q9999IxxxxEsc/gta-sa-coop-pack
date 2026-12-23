@@ -13,6 +13,7 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+      actions: read
     env:
       PYTHONIOENCODING: utf-8
     steps:
@@ -27,6 +28,12 @@ jobs:
           if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF_NAME -ne "pack-v$version") {
             throw 'Tag does not match modpack/version.json'
           }
+      - name: Look for an earlier test run of the same files
+        id: earlier
+        shell: bash
+        run: python tools/ci_tested.py >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/cache@v4
         with:
           path: toolchain/llvm-mingw
@@ -39,6 +46,7 @@ jobs:
       - name: Check translations
         run: python tools/i18n_check.py
       - name: Test installer and packaging
+        if: steps.earlier.outputs.tested != 'true'
         run: python -m unittest discover -s modpack/tests -v
       - name: Build cumulative update from the pinned v0.5.2 base
         run: python tools/modpack.py build --repository "${{ github.repository }}"

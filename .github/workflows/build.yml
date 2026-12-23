@@ -1,4 +1,5 @@
 # Builds SA:COOP on every push and pull request and keeps the archive as an artifact.
+# A push to main is not tested and built again when the same files passed in its pull request (tools/ci_tested.py).
 # Co-op-only releases use coop-v*; full modpack releases use modpack-release.yml.
 name: build
 
@@ -11,12 +12,14 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
     runs-on: windows-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
 
@@ -24,13 +27,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Look for an earlier test run of the same files
+        id: earlier
+        shell: bash
+        run: python tools/ci_tested.py >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Cache the compiler
+        if: steps.earlier.outputs.tested != 'true' || startsWith(github.ref, 'refs/tags/coop-v')
         uses: actions/cache@v4
         with:
           path: toolchain/llvm-mingw
           key: llvm-mingw-20261006-ucrt-x86_64
 
       - name: Get the compiler
+        if: steps.earlier.outputs.tested != 'true' || startsWith(github.ref, 'refs/tags/coop-v')
         shell: pwsh
         run: ./tools/get-toolchain.ps1
 
@@ -43,12 +55,15 @@ jobs:
           PYTHONIOENCODING: utf-8  # it prints the Russian texts it finds
 
       - name: Test modpack installer and packaging
+        if: steps.earlier.outputs.tested != 'true'
         run: python -m unittest discover -s modpack/tests -v
 
       - name: Build the archive
+        if: steps.earlier.outputs.tested != 'true' || startsWith(github.ref, 'refs/tags/coop-v')
         run: python tools/build.py dist
 
       - uses: actions/upload-artifact@v4
+        if: steps.earlier.outputs.tested != 'true' || startsWith(github.ref, 'refs/tags/coop-v')
         with:
           name: SA-COOP
           path: dist/SA-COOP.zip

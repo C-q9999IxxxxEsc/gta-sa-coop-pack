@@ -43,8 +43,9 @@ python tools/test.py --native
 Stop on a failure and report it.
 
 Don't run the full suite (`python -m unittest discover -s modpack/tests`) or live game tests locally:
-the user finds them too slow for a release. GitHub Actions runs the full suite on the pull request,
-on `main` and again before publishing. If Python tools or the launcher changed, those runs are the
+the user finds them too slow for a release. GitHub Actions runs the full suite on the pull request.
+The runs on `main` and before publishing skip it when exactly the same files already passed (`tools/ci_tested.py`),
+so bring the branch up to date with `main` before opening the pull request. If Python tools or the launcher changed, that run is the
 first to test them.
 
 Don't hold the release for the gameplay smoke checks in `modpack/TESTING.md`. State in the final

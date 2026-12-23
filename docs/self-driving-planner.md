@@ -252,6 +252,10 @@ What the car drives over depends on the wall, not on the planned height of the c
 - **Higher on both sides, not measured yet, or a movable object:** solid if it reaches 0.45 m above the bottom of the
   car's collision box, which is about 0.1 m below the road.
 
+There is no cost for driving over something: a part is either solid or free. A 5 cm edge, a 35 cm curb and the drop
+from the high side of a retaining wall all count the same. Only the lane cost keeps the car off curbs. Nothing checks
+how deep a drop is, although `lowSideM` holds the depth for measured walls; cliffs without a wall have no such data.
+
 The 0.36 m limit is tight. The step in the park at (-1582, 750) that traps cars is 0.367 m (model 10044).
 
 `SceneryMemory` keeps scenery with these heights until it is 100 m behind, also across a new route. Something missing

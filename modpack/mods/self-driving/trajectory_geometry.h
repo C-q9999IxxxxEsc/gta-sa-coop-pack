@@ -93,7 +93,7 @@ inline float AllowedGap(float startGap, float margin) { return std::min(margin, 
 constexpr float kFalseOverlapM = -.5f;
 
 std::vector<Box2D> ExtractStaticBoxes(const WorldSnapshot&, float, const std::vector<CandidateTrajectory>&,
-                                      const SolidPart&, float);
+                                      const SolidPart&, float, float stepM = kStepM);
 
 inline int AxleSubsteps(float dt) {
     return std::max(1, static_cast<int>(std::ceil(dt / .05f)));

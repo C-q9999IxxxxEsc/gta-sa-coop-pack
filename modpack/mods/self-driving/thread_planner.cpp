@@ -55,7 +55,7 @@ DrivingPlan PlanThread(const WorldSnapshot& world, const WorldPrediction& predic
         return EvaluateTrajectories(world, prediction, std::move(trajs), trajConfig);
     };
     // With no room for a full crawl, use what there is: drive each path up to the obstacle and stop.
-    // Alternating this with UNSTICK turns the car round in several points.
+    // What is too tight for that is left to a planned manoeuvre.
     auto nudge = [&](const CandidatePaths& paths, const DrivingPlan& blocked) {
         auto trajs = GenerateTrajectories(world, prediction, {}, trajConfig, physics);
         for (const auto& path : paths) {

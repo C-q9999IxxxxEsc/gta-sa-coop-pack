@@ -41,7 +41,10 @@ void ApplyMetrics(PlannerRuntimeOutput& out, PlannerRuntimeState& state) {
 
 void ResetLivePlanner(PlannerRuntimeState& state) {
     auto scenery = std::move(state.scenery);
+    auto supervisor = std::move(state.supervisor);
+    supervisor.NewRoute();
     state = PlannerRuntimeState{};
+    state.supervisor = std::move(supervisor);
     state.scenery = std::move(scenery);
 }
 
@@ -59,7 +62,7 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
     }
 
     const bool routeChanged = routeVersion != state.routeVersion;
-    // A committed route starts a new supervisor, including jam and retreat timers.
+    // A committed route starts the supervisor again, except for a manoeuvre under way.
     // Live CommitRoute also resets before the first sample; replay enters here directly.
     if (routeChanged && state.hasPlan) ResetLivePlanner(state);
     const bool modeChanged = state.haveMode && state.lastModeHurry != hurry;
@@ -85,7 +88,7 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
         auto prediction = p::PredictWorld(world, history, config.prediction);
         const auto predicted = timing ? Clock::now() : Clock::time_point{};
         state.plan = state.supervisor.Plan(world, prediction, config.path, config.trajectory, physics,
-                                           keepPreviousPlan ? &state.plan : nullptr);
+                                           keepPreviousPlan ? &state.plan : nullptr, {&state.scenery, config.searchOnWorker});
         if (timing) {
             using Micros = std::chrono::duration<float, std::micro>;
             timing->predictionUs = Micros(predicted - start).count();

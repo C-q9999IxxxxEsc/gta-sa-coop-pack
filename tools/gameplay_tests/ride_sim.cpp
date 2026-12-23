@@ -102,7 +102,7 @@ PrebuiltStatic BuildStatic(WorldObject obj) {
     const auto& pose = ps.obj.pose;
     auto addPart = [&](const SolidPart& part) {
         auto [c,pr,pf,half,bottom,top] = geometry::Upright(pose,part,{});
-        ps.worldBoxes.push_back({c, pr, pf, half, bottom, top, PassHeight(part,top)});
+        ps.worldBoxes.push_back({c, pr, pf, half, bottom, top, PassHeight(part,top,kClimbM)});
         float d = std::hypot(c.x - pose.position.x, c.y - pose.position.y) + half.x + half.y;
         ps.boundR = std::max(ps.boundR, d);
     };
@@ -239,7 +239,7 @@ struct VehicleTrack {
 
 // How other drivers follow the simulated car. Independent of our own tuning.
 constexpr float kTrafficGapM = .3f, kTrafficBrakeMps2 = 6.f, kTrafficHeadwaySec = .9f,
-                kTrafficStandstillM = 3.f, kTrafficAccelMps2 = 6.f;
+                kTrafficStandstillM = 3.f, kTrafficAccelMps2 = 6.f, kTrafficSeesAcrossMps = 7.f;
 
 struct ReactiveState {
     float trackTimeSec{};
@@ -490,8 +490,12 @@ void RunSimulation(RideReader in) {
                     // This is a following model. Cross traffic and oncoming
                     // cars retain their recorded timing and right of way.
                     float alignment = Dot(egoBox.forward,cFwd);
+                    // In GTA they brake for whatever is in their way, whichever way it faces
+                    // (SlowCarDownForOtherCar, 1.0 US 0x42D0E0). Here only at the speed
+                    // of a manoeuvre, so that crossing traffic does not save us from other mistakes.
+                    const bool inTheWay = std::abs(st.speedMps) < kTrafficSeesAcrossMps;
                     if (v.hasDriver && cSpd > 0.f && dz < 3.f && fwdD > 0.f &&
-                        alignment > std::abs(Dot(egoBox.forward,cRight)) &&
+                        (inTheWay || alignment > std::abs(Dot(egoBox.forward,cRight))) &&
                         latD < carBox.half.x + egoBox.Radius(cRight) + kTrafficGapM) {
                         // v*T + v²/(2b) <= usable gap + lead stopping distance.
                         float gap = fwdD - carBox.half.y - egoBox.Radius(cFwd);
@@ -519,7 +523,7 @@ void RunSimulation(RideReader in) {
         w.gameMs = gameMs;
         w.elapsedMs = elapsedMs;
         if (step) w.deltaMs = elapsedMs - static_cast<uint32_t>(std::round(outputs.back().tSec * 1000.f));
-        // A saturated object scan disables UNSTICK in the live supervisor.
+        // A saturated object scan disables manoeuvres in the live supervisor.
         w.coverage = timeline[recF < .5f ? rLo : rHi].coverage;
         w.ego = egoTemplate;
         w.ego.gear = st.gear;

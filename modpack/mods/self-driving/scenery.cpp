@@ -12,6 +12,9 @@ SceneryMemory::Entry* SceneryMemory::Find(const WorldObject& object) {
 
 void SceneryMemory::Observe(const WorldSnapshot& world) {
     const Vec3 ego = world.ego.motion.pose.position;
+    std::erase_if(trail_, [&](Vec3 p) { return Length(XY(p) - XY(ego)) > kKeepM; });
+    if (trail_.empty() || Length(XY(trail_.back()) - XY(ego)) > 2.f) trail_.push_back(ego);
+    if (trail_.size() > 400) trail_.erase(trail_.begin());
     std::set<Key> seen;
     for (const auto& o : world.objects) {
         if (!o.collisionEnabled || !o.solids) continue;

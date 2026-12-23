@@ -12,7 +12,7 @@
 
 namespace selfdrive::planning {
 
-enum class DrivingMode { Flow, Thread, Unstick };
+enum class DrivingMode { Flow, Thread, Manoeuvre };
 enum class Gear { Forward, Reverse };
 
 enum class SpeedProfileKind : uint8_t {
@@ -61,6 +61,7 @@ struct TrajectoryConfig {
 
     // Hard feasibility constraints (strictly separated from desirability)
     float hardStaticMarginM = 0.20f;
+    float stepM = kStepM; // the car drives over anything this low
     float hardVehicleMarginM = 0.15f;
     float hardPedMarginM = 0.40f;
     float hardUncSigmaScale = 0.20f; // bounded near-term uncertainty included in hard dynamic check
@@ -74,7 +75,7 @@ struct TrajectoryConfig {
     bool hardParkedVehicles = false;
     bool hardPeople = false;          // reject paths that hit a person or a player's vehicle
     bool hardStaticObstacles = true;
-    bool reverseOnStaticStall = true; // allow UNSTICK
+    bool reverseOnStaticStall = true; // allow manoeuvres that reverse
 
     // Soft desirability buffers & normalized weights
     float softStaticBufferM = 0.85f;

@@ -283,7 +283,7 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
         auto staticAllowed = startAllowed;
         std::vector<float> actorAllowed(dynActors.size(), 1e6f);
         // Each actor is charged once, for its worst moment, whatever the rollout length.
-        struct Hit { float cost{}, probability{}, startGap{}; };
+        struct Hit { float cost{}, probability{}, startGap{}, nearMiss{}; };
         std::vector<Hit> hits(dynActors.size());
 
         // Leave out scenery that the per-sample range check below would skip at every sample.
@@ -430,12 +430,21 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
                         float pen = std::min(3.f, -dSoft / scale);
                         stepSoftRisk = std::max(stepSoftRisk, mode.probability * pen * pen * actorRiskScale);
                     }
+                    if (k >= 1 && config.nearMiss > 0.f) {
+                        // 0 at the edge of the uncertainty margin, 1 when touching.
+                        float close = std::clamp(1.f - dNom / std::max(.1f, config.softDynamicBufferM), 0.f, 1.f);
+                        if (dSoft < 0.f) close = std::max(close, -dSoft / (-dSoft + std::max(0.f, dNom)));
+                        float w = config.nearMiss * (da.isPed ? config.nearPed : 1.f) * mode.probability * timeDiscount * std::pow(close, config.nearPower);
+                        if (config.nearClosing > 0.f)
+                            w *= std::min(1.f, Length(HeadingDir(sk.headingRad) * sk.speedMps - HeadingDir(p.headingRad) * p.speedMps) / config.nearClosing);
+                        hits[actorIndex].nearMiss = std::max(hits[actorIndex].nearMiss, w);
+                    }
                     // An overlap already present at the start is only a hit if the car pushes deeper.
                     if (k == 0) hits[actorIndex].startGap = std::min(0.f, dNom);
                     if (k >= 1 && dNom < 0.f && dNom < hits[actorIndex].startGap - (hits[actorIndex].startGap < 0.f ? .02f : 0.f)) {
                         const Vec2 closing = HeadingDir(sk.headingRad) * sk.speedMps - HeadingDir(p.headingRad) * p.speedMps;
                         auto& hit = hits[actorIndex];
-                        hit.cost = std::max(hit.cost, mode.probability * timeDiscount * actorRiskScale *
+                        hit.cost = std::max(hit.cost, (config.hitRampM > 0.f ? std::min(1.f, -dNom / config.hitRampM) : 1.f) * mode.probability * timeDiscount * actorRiskScale *
                             (1.f + std::min(1.f, -dNom)) * (.5f + Length(closing) / 15.f));
                         hit.probability = std::max(hit.probability, mode.probability);
                     }
@@ -534,14 +543,15 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
         score.comfortCost = config.wComfort * (rmsAccel * rmsAccel + 0.5f * rmsJerk * rmsJerk +
                                                rmsLat * rmsLat + 0.5f * rmsSteer * rmsSteer);
         score.staticBufferCost = config.wStaticBuffer * staticBufPenalty;
-        float hitCost = 0.f;
+        float hitCost = 0.f, nearCost = 0.f;
         for (size_t i = 0; i < hits.size(); ++i) {
             hitCost += hits[i].cost;
+            nearCost += hits[i].nearMiss;
             if (hits[i].probability < .5f) continue;
             if (dynActors[i].isPed && !dynActors[i].actor->player) ++feas.pedestrianHits;
             else feas.blockedByActor = true;
         }
-        score.dynamicRiskCost = config.wDynamicRisk * (dynRiskSum * invN + config.dynamicContactPenalty * hitCost);
+        score.dynamicRiskCost = config.wDynamicRisk * (config.avgRisk * dynRiskSum * invN + config.dynamicContactPenalty * hitCost) + nearCost;
         if (cand.profile == SpeedProfileKind::PreviousTail)
             score.previousTailCost = config.previousTailPenalty;
         score.totalCost = score.progressCost + score.speedCost + score.laneCost +

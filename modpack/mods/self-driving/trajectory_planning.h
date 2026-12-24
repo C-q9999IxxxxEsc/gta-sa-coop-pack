@@ -99,6 +99,7 @@ struct TrajectoryConfig {
     float previousTailPenalty = 0.03f;
     float pedestrianRiskScale = 1.0f; // scales only the soft dynamic-risk cost for pedestrians
     float dynamicContactPenalty = 8.0f; // cost of each actor hit, rising with impact speed
+    float nearMiss = 0.f, nearPower = 1.f, nearClosing = 0.f, hitRampM = 0.f, avgRisk = 1.f, nearPed = 1.f; // EXPERIMENT
 };
 
 struct TrajectorySample {

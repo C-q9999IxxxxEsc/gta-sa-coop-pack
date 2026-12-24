@@ -9,16 +9,21 @@
 
 namespace coop::test {
 
-// The player's car drives one requested route in Hurry with live traffic: "model x y z heading pinX pinY record".
+// The player's car drives one requested route in Hurry with live traffic:
+// "model x y z heading pinX pinY speedMps driveM limitS record". A driveM above 0 ends the drive after that many metres.
 // It ends on arrival, when stuck, wrecked or out of time. All of these are measurements.
 struct SelfDrivingRouteDrive final : Scenario {
     enum Phase { Off, Passenger, Driving, Stopping, TakenOver };
-    static constexpr uint32_t kTrafficMs = 8000, kStuckMs = 40000, kLimitMs = 180000;
+    static constexpr uint32_t kTrafficMs = 8000;
+    // Over 116 recorded rides, no car that got away had stood longer than 33.6 s; at 15 s, 9 would have been cut off.
+    static constexpr uint32_t kStuckMs = 35000;
     static constexpr float kStuckRadius = 8.0f;
     static constexpr int kDrivingSkill = 160;
 
     int model = 0, carHandle = -1, record = 0;
-    game::CVector start{}, anchor{};
+    uint32_t limitMs = 0;
+    float startMps = 0, driveM = 0, drivenM = 0;
+    game::CVector start{}, anchor{}, last{};
     game::CVector2D pin{};
     float headingDeg = 0;
     const char* outcome = "";
@@ -51,8 +56,10 @@ struct SelfDrivingRouteDrive final : Scenario {
     }
 
     void Plan() override {
-        const bool ok = std::sscanf(Args().c_str(), "%d %f %f %f %f %f %f %d", &model, &start.x, &start.y, &start.z,
-                                    &headingDeg, &pin.x, &pin.y, &record) == 8;
+        float limitS = 0;
+        const bool ok = std::sscanf(Args().c_str(), "%d %f %f %f %f %f %f %f %f %f %d", &model, &start.x, &start.y,
+                                    &start.z, &headingDeg, &pin.x, &pin.y, &startMps, &driveM, &limitS, &record) == 11;
+        limitMs = uint32_t(limitS * 1000);
         if (ok) {
             PrepareWorld();
             fixture.Teleport({start.x + 3.0f, start.y, start.z + 1.0f});
@@ -81,11 +88,15 @@ struct SelfDrivingRouteDrive final : Scenario {
         Wait("begin", "AI in control", 5000, [this] {
             if (state.phase != Driving || !state.inControl) return false;
             press(selfdrive::probe::kHurry);
+            auto* car = game::GetVehicle(carHandle);
+            if (!Expect(car && car->Matrix(), "car lost")) return false;
+            if (startMps > 0) car->MoveSpeed() = car->Matrix()->forward * (startMps / 50.0f);
+            last = car->GetPosition();
             drivingAt = frame.gameTime;
             Record("driving");
             return true;
         });
-        Wait("route", "the drive ends", kLimitMs + 20000, [this] { return Drive(); });
+        Wait("route", "the drive ends", limitMs + 20000, [this] { return Drive(); });
         Wait("flush", "recording closed", 3000, [this] { return !state.recording || arrived; });
     }
 
@@ -94,6 +105,8 @@ struct SelfDrivingRouteDrive final : Scenario {
         if (!Expect(car, "car lost")) return false;
         const auto p = car->GetPosition();
         travel = frame.gameTime - drivingAt;
+        drivenM += (p - last).Length2D();
+        last = p;
         remaining = std::hypot(p.x - pin.x, p.y - pin.y);
         topMps = std::max(topMps, car->MoveSpeed().Length2D() * 50.0f);
         if (car->Health() < health - 5) {
@@ -112,8 +125,9 @@ struct SelfDrivingRouteDrive final : Scenario {
         if (state.phase == Stopping) arrived = true;
         if (state.phase == Off) outcome = arrived ? "arrived" : "ended early";
         else if (health < 250) outcome = "wrecked";
+        else if (driveM > 0 && drivenM >= driveM) outcome = "arrived";
         else if (frame.gameTime - anchorAt > kStuckMs) outcome = "stuck";
-        else if (travel > kLimitMs) outcome = "time limit";
+        else if (travel > limitMs) outcome = "time limit";
         else return false;
         Record(outcome);
         if (state.phase != Off && state.recording) press(selfdrive::probe::kRecord);  // stop recording, keep the file
@@ -152,7 +166,7 @@ struct SelfDrivingRouteDrive final : Scenario {
 
     void Metrics(std::ostream& out) const override {
         out << ",\"outcome\":\"" << outcome << "\",\"travel_ms\":" << travel << ",\"damage_events\":" << hits
-            << ",\"health\":" << health << ",\"remaining_m\":" << remaining << ",\"top_mps\":" << topMps;
+            << ",\"health\":" << health << ",\"remaining_m\":" << remaining << ",\"driven_m\":" << drivenM << ",\"top_mps\":" << topMps;
     }
 };
 

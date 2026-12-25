@@ -215,10 +215,11 @@ python -m tools.gameplay_tests.ride_world build/test-runs --all --sim-config-jso
 
 ### Stops at lights and in queues (simulator only)
 
-prediction.forecastStops forecasts a car to stop at a red or yellow light and behind the car in front. It is off by default,
-and the live game does not fill WorldSnapshot::stopLines yet. Lights come from the map files (ide_assets.stop_lines): pass
-them to ide_tune.run_window as stop_lines. Without them only the car in front counts. Lights apply only to cars with status 2.
-A car the simulator has delayed still follows its recorded movement, so its light can be out of step.
+`prediction.forecastStops` forecasts a car to stop at a red or yellow light and behind the car in front. It is off by
+default, and the live game does not fill `WorldSnapshot::stopLines` yet. Lights come from the map files
+(`ride_assets.stop_lines`): pass them to `ride_tune.run_window` as `stop_lines`. Without them only the car in front counts.
+Lights apply only to cars with status 2. A car the simulator has delayed still follows its recorded movement, so its light
+can be out of step.
 
 ### Comparing settings
 

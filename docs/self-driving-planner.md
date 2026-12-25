@@ -142,6 +142,18 @@ and skidding for 20% of the rollout costs 0.60. In offline simulation, `trajecto
 and `trajectory.wSkid` set these weights. With `HardTrackingCutoff=0`, each metre beyond the
 cutoff adds a further 0.10.
 
+## Forecasts of other cars
+
+`PredictWorld` continues each car's current movement, with two corrections:
+
+- **Stops:** a car stops up to 12 m before a red or yellow light, and behind the car in front. Lights depend only on the game
+  clock, so the forecast knows when they change. Our own car does not stop at red.
+- **Turns:** a car follows the road to the next point the game has chosen for it. The game chooses the one after that on
+  arrival, so later turns cannot be foreseen.
+
+Lights and turns apply only to cars with status 2, which this PC steers along the road. A co-op partner's cars never have it.
+Riots and the all-green cheat turn the light rule off.
+
 ## Driving modes
 
 The live driver and `ride_sim` share a synchronous `DrivingSupervisor`. It samples the current

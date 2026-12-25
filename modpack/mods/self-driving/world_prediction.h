@@ -84,6 +84,9 @@ struct PredictionConfig {
 
     // Forecast a car to stop at a red or yellow light and behind the car in front.
     bool forecastStops = false;
+    // Lead a car to the next road point the game has chosen for it, at today's speed. Replaces the road curve of RoadGuided,
+    // which brakes too much in bends. Beyond that point the game has not decided yet.
+    bool forecastTurns = false;
 
     UncertaintyParams uncertainty;
 };

@@ -33,6 +33,7 @@ void RunBatch(RideReader in) {
     baseCfg.maxRangeM = in.Get<float>();
     baseCfg.includeEgoAsLeader = in.Get<uint8_t>() != 0;
     baseCfg.forecastStops = in.Get<uint8_t>() != 0;
+    baseCfg.forecastTurns = in.Get<uint8_t>() != 0;
     if (in.Get<uint8_t>()) {
         baseCfg.uncertainty = in.Get<UncertaintyParams>();
     }

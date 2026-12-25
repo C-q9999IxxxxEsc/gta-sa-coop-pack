@@ -30,6 +30,7 @@ struct SelfDrivingRouteDrive final : Scenario {
     selfdrive::probe::SessionState state{};
     selfdrive::probe::GetSessionStateFn getState = nullptr;
     selfdrive::probe::PressKeysFn press = nullptr;
+    selfdrive::probe::GetPlannerStateFn getPlanner = nullptr;
 
     bool AllowInVehicle() const override { return true; }
 
@@ -63,7 +64,8 @@ struct SelfDrivingRouteDrive final : Scenario {
             getState = pedride::FindModExport<GetSessionStateFn>(L"SelfDriving", L"SelfDriving.asi",
                                                                  "SelfDrivingGetSessionStateV1");
             press = pedride::FindModExport<PressKeysFn>(L"SelfDriving", L"SelfDriving.asi", "SelfDrivingPressKeysV1");
-            if (!getState || !press || !fixture.Stream({model})) return false;
+            getPlanner = pedride::FindModExport<GetPlannerStateFn>(L"SelfDriving", L"SelfDriving.asi", "SelfDrivingGetPlannerStateV1");
+            if (!getState || !press || !getPlanner || !fixture.Stream({model})) return false;
             game::CVector pos = start;
             if (!fixture.Ground(pos)) return false;
             carHandle = fixture.Vehicle(model, pos, true);
@@ -148,6 +150,8 @@ struct SelfDrivingRouteDrive final : Scenario {
         const auto p = car ? car->GetPosition() : game::CVector{};
         out << ",\"phase\":" << int(state.phase) << ",\"hurry\":" << int(state.hurry) << ",\"x\":" << p.x
             << ",\"y\":" << p.y << ",\"z\":" << p.z;
+        selfdrive::probe::PlannerState planner{sizeof(planner)};
+        if (getPlanner && getPlanner(&planner)) out << ",\"lights\":" << planner.stopLineCount;
     }
 
     void Metrics(std::ostream& out) const override {

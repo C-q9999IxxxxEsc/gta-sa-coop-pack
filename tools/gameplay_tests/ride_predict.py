@@ -71,11 +71,12 @@ def predictor():
 
 
 def encode_batch(snapshots, model_names, *, horizon_sec=5.0, dt_sec=0.2, max_range_m=100.0,
-                 include_ego_as_leader=False, uncertainty_tuple=None, stride=1, stop_lines=None):
+                 include_ego_as_leader=False, uncertainty_tuple=None, stride=1, stop_lines=None,
+                 turns=False):
     packet = RidePacket()
     model_ids = [MODELS[m][0] for m in model_names]
     packet.put(f"IB{len(model_ids)}B", 3, len(model_ids), *model_ids)
-    packet.put("3f???", horizon_sec, dt_sec, max_range_m, include_ego_as_leader, stop_lines is not None,
+    packet.put("3f????", horizon_sec, dt_sec, max_range_m, include_ego_as_leader, stop_lines is not None, turns,
                uncertainty_tuple is not None)
     if uncertainty_tuple is not None:
         packet.put(f"{len(uncertainty_tuple)}f", *uncertainty_tuple)
@@ -87,12 +88,13 @@ def encode_batch(snapshots, model_names, *, horizon_sec=5.0, dt_sec=0.2, max_ran
 
 
 def run_batch(snapshots, model_names, *, exe=None, horizon_sec=5.0, dt_sec=0.2, max_range_m=100.0,
-              include_ego_as_leader=False, uncertainty_tuple=None, stride=1, stop_lines=None):
+              include_ego_as_leader=False, uncertainty_tuple=None, stride=1, stop_lines=None,
+              turns=False):
     exe = exe or predictor()
     packet = encode_batch(
         snapshots, model_names, horizon_sec=horizon_sec, dt_sec=dt_sec,
         max_range_m=max_range_m, include_ego_as_leader=include_ego_as_leader,
-        uncertainty_tuple=uncertainty_tuple, stride=stride, stop_lines=stop_lines,
+        uncertainty_tuple=uncertainty_tuple, stride=stride, stop_lines=stop_lines, turns=turns,
     )
     raw = subprocess.check_output([exe], input=packet, timeout=120)
     mv = memoryview(raw)

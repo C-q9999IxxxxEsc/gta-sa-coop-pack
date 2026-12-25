@@ -763,6 +763,41 @@ PredictedMode RolloutCurveVehicle(const VehicleEstimate& est, const SpatialCurve
     return mode;
 }
 
+// Bends a forecast towards the car's lane at its next road point, at the same speed. Co-op mirrors (never status 2) have no
+// route of their own here.
+void FollowRoute(PredictedMode& mode, const Vehicle& v) {
+    if (v.status != 2 || v.autopilotHints.size() < 2) return;
+    const auto &from = v.autopilotHints[0], &next = v.autopilotHints[1];
+    if (!from.anchor || !next.anchor || !next.direction) return;
+    const Vec2 link = *next.anchor - *from.anchor;
+    if (Length(link) < 1.f) return;
+    int sign = Dot(link, *next.direction) >= 0.f ? 1 : -1;
+    const int with = sign > 0 ? next.forwardLanes : next.oppositeLanes;
+    if (!with && next.forwardLanes + next.oppositeLanes > 0) sign = -sign; // a one-way road
+    const auto lane = ComputeLane(next, sign);
+    if (!lane.valid) return;
+
+    const Vec2 pos = XY(mode.samples.front().position), forward = HeadingDir(mode.samples.front().headingRad);
+    const Vec2 to = lane.center - pos;
+    const float away = Length(to);
+    // Already past the point, or not on its way there.
+    if (away < 2.f || away > 90.f || Dot(to, forward) < -.2f * away || Dot(to, lane.dir) < 0.f) return;
+    SpatialCurve curve;
+    AppendHermite(curve.pts, pos, forward * away, lane.center, lane.dir * away, 1.f);
+    if (Dot(lane.dir, forward) < .97f) mode.flags |= kPredTurning;
+    float travelled = 0.f;
+    Vec2 last = pos;
+    for (auto& sample : mode.samples) {
+        const Vec2 old = XY(sample.position);
+        travelled += Length(old - last);
+        last = old;
+        const auto at = curve.At(travelled);
+        sample.position.x = at.pos.x;
+        sample.position.y = at.pos.y;
+        if (travelled > 0.f) sample.headingRad = at.heading;
+    }
+}
+
 // --- Stops at lights and behind the car in front ---
 
 constexpr float kStopZoneM = 12.f;        // a red light holds cars this close before the link's point (0x49D610)
@@ -1128,7 +1163,10 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
 
             SpatialCurve curve;
             PredictedMode mode;
-            if (useRoad && !est.parked && !est.queued) {
+            if (config.forecastTurns && useRoad) {
+                mode = RolloutKinematicVehicle(est, numSteps, dt, config, true);
+                FollowRoute(mode, v);
+            } else if (useRoad && !est.parked && !est.queued) {
                 curve = BuildRoadCurve(v, est, config);
                 if (curve.pts.size() >= 2) {
                     mode = RolloutCurveVehicle(est, curve, numSteps, dt, config, nullptr);

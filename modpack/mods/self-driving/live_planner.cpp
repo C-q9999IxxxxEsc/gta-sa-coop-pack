@@ -223,6 +223,37 @@ void ReadVehicleHandling(sa::CVehicle* vehicle, p::VehicleProfile& profile) {
     }
 }
 
+// A CCarPathLink by its address (area << 10 | index), from the roads loaded around the player.
+const uint8_t* PathLink(uint32_t address) {
+    // A limit adjuster may have moved ThePaths, see PathsInPlace in Gps.cpp.
+    constexpr uintptr_t paths = 0x96F050;
+    if (sa::Ref<uint8_t>(0x491483) != 0xB9 || sa::Ref<uint32_t>(0x491484) != paths) return nullptr;
+    const uint32_t area = address >> 10, index = address & 0x3FF;
+    if (area >= 64 || index >= sa::Ref<uint32_t>(paths + 0x1304 + area * 4)) return nullptr; // m_anNumCarPathLinks
+    const auto* links = sa::Ref<uint8_t*>(paths + 0x924 + area * 4);                          // m_pNaviNodes
+    return links ? links + index * 0x0E : nullptr;
+}
+
+const uint8_t* PathNodes(uint32_t area) {
+    return area < 64 ? sa::Ref<uint8_t*>(0x96F050 + 0x804 + area * 4) : nullptr;
+}
+
+// The links a traffic car drives between: CAutoPilot at CVehicle + 0x390 (1.0 US 0x42DE80, 0x436540).
+std::vector<p::NavigationHint> ReadRoute(sa::CVehicle* vehicle) {
+    std::vector<p::NavigationHint> out;
+    for (int i = 0; i < 2; ++i) { // current, next
+        const auto address = sa::Field<uint16_t>(vehicle, 0x3A4 + i * 2);
+        const auto* link = PathLink(address);
+        if (!link) return {};
+        const uint8_t lanes = link[0x0B];
+        out.push_back({address, sa::Field<int8_t>(vehicle, 0x3B7 + i),
+                       p::Vec2{sa::Field<int16_t>(link, 0x00) / 8.f, sa::Field<int16_t>(link, 0x02) / 8.f},
+                       p::Vec2{sa::Field<int8_t>(link, 0x08) / 100.f, sa::Field<int8_t>(link, 0x09) / 100.f},
+                       lanes & 7, lanes >> 3 & 7, link[0x0A] / 16.f});
+    }
+    return out;
+}
+
 p::Vehicle SampleVehicle(sa::CVehicle* vehicle, bool ego) {
     p::Vehicle out{};
     if (!vehicle) return out;
@@ -267,7 +298,7 @@ p::Vehicle SampleVehicle(sa::CVehicle* vehicle, bool ego) {
                 out.transmissionAccelSmooth = smooth;
         }
     }
-    (void)ego;
+    if (!ego && out.status == 2) out.autopilotHints = ReadRoute(vehicle);
     return out;
 }
 
@@ -391,24 +422,17 @@ void SampleStopLines(p::WorldSnapshot& world) {
     // CTrafficLights::LightForCars1/2. Riots and the all-green cheat change their answer: then no light stops anyone.
     if ((sa::Call<0x49D2D0, uint8_t>() != 0) != p::LightStopsCars(1, world.gameMs) ||
         (sa::Call<0x49D310, uint8_t>() != 0) != p::LightStopsCars(2, world.gameMs)) return;
-    // A limit adjuster may have moved ThePaths, see PathsInPlace in Gps.cpp.
-    constexpr uintptr_t paths = 0x96F050;
-    if (sa::Ref<uint8_t>(0x491483) != 0xB9 || sa::Ref<uint32_t>(0x491484) != paths) return;
     // 8x8 areas of 750 m, loaded around the player.
     const auto ego = world.ego.motion.pose.position;
     const auto cell = [](float v) { return std::clamp(static_cast<int>(std::floor((v + 3000.f) / 750.f)), 0, 7); };
     for (int row = cell(ego.y - kStopLineRangeM); row <= cell(ego.y + kStopLineRangeM); ++row)
         for (int column = cell(ego.x - kStopLineRangeM); column <= cell(ego.x + kStopLineRangeM); ++column) {
-            const uintptr_t area = paths + static_cast<uintptr_t>(row * 8 + column) * 4;
-            const auto* links = sa::Ref<uint8_t*>(area + 0x924);
-            const auto count = sa::Ref<uint32_t>(area + 0x1304); // m_anNumCarPathLinks
-            if (!links || count > 1024) continue; // not loaded; an address holds 10 bits of index
-            for (uint32_t i = 0; i < count; ++i) {
-                const auto* link = links + i * 0x0E;
+            for (uint32_t address = (row * 8 + column) << 10;; ++address) {
+                const auto* link = PathLink(address);
+                if (!link || address >> 10 != static_cast<uint32_t>(row * 8 + column)) break;
                 if (!(link[0x0C] & 3) || Length2D(sa::Field<int16_t>(link, 0) / 8.f - ego.x,
                                                   sa::Field<int16_t>(link, 2) / 8.f - ego.y) > kStopLineRangeM) continue;
-                const auto owner = sa::Field<uint16_t>(link, 4); // can be the neighbouring area
-                const auto* nodes = owner < 64 ? sa::Ref<uint8_t*>(paths + 0x804 + owner * 4) : nullptr;
+                const auto* nodes = PathNodes(sa::Field<uint16_t>(link, 4)); // can be the neighbouring area
                 if (!nodes) continue;
                 if (const auto line = DecodeStopLine(link, nodes)) world.stopLines.push_back(*line);
             }

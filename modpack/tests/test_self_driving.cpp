@@ -2074,6 +2074,24 @@ void TestWorldPrediction() {
     assert((sm.flags & p::kPredHintCurrent) == 0);
     assert(std::abs(sm.samples.back().position.x - 30.f) < 0.5f && sm.samples.back().position.y > 35.f);
 
+    // The same turn as a forecast at the car's own speed.
+    {
+        auto turns = cfg;
+        turns.forecastTurns = true;
+        turns.dtSec = .1f;
+        auto end = [&](const p::WorldSnapshot& world) { return p::PredictWorld(world, {}, turns).actors[0].modes[0].samples.back(); };
+        auto world = wTurn;
+        world.vehicles[0].status = 2;
+        const auto turned = end(world);
+        assert(std::abs(turned.headingRad - 1.570796f) < .05f && std::abs(turned.position.y - 22.7f) < .1f && turned.position.x < -15.f);
+        world.vehicles[0].status = 3; // a co-op partner's car: straight on
+        const auto straight = end(world);
+        assert(std::abs(straight.position.x - 2.7f) < .1f && std::abs(straight.speedMps - 10.f) < .1f);
+        world.vehicles[0].status = 2;
+        world.vehicles[0].motion.pose.position.x = -40.f; // past the point
+        assert(std::abs(end(world).position.x + 40.f) < .1f);
+    }
+
     // 3. Lead-vehicle headway cap stops trailing car behind stopped blocker in same lane,
     //    but ignores car in adjacent lane.
     p::WorldSnapshot wQueue;

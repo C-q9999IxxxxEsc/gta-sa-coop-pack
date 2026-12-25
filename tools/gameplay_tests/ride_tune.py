@@ -53,7 +53,7 @@ def shipped():
         "path": dict(previewSeconds=f("HorizonSeconds"), roadsideM=f("RoadsideSearchMeters"), localPreviewM=56.0,
                      roadsideCandidateOffsetM=f("RoadsideCandidateOffsetMeters")),
         "prediction": dict(horizonSec=max(3.0, f("HorizonSeconds")), dtSec=0.2, maxRangeM=f("PredictionRangeMeters"),
-                           forecastStops=b("ForecastStops")),
+                           forecastStops=b("ForecastStops"), forecastTurns=b("ForecastTurns")),
         "trajectory": dict(
             horizonSec=f("HorizonSeconds"), dtSec=0.1, desiredSpeedMps=f("HurrySpeedMps"),
             comfortLatAccelMps2=f("MaxLateralAccelMps2"), maxLatAccelMps2=max(11.0, f("MaxLateralAccelMps2")),

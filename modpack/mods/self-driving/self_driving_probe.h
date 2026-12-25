@@ -21,7 +21,7 @@ struct PlannerState {
     float headingErrorRad;
     uint8_t selectedProfile; // selfdrive::planning::SpeedProfileKind, 255 if none
     uint8_t selectedPathFamily; // selfdrive::planning::PathFamily, 255 if none
-    uint16_t reserved;
+    uint16_t stopLineCount; // traffic lights near the car
     float selectedTargetSpeedMps;
 };
 using GetPlannerStateFn = int(__cdecl*)(PlannerState* out);

@@ -22,6 +22,7 @@ constexpr int kMaxVehicleActors = 64;
 constexpr int kMaxPedestrianActors = 96;
 constexpr int16_t kMaxObjectActors = 512;
 constexpr int kMaxRoadNodes = 96;
+constexpr float kStopLineRangeM = 110.f; // cars are forecast up to 70 m away and look 40 m ahead for a light
 constexpr size_t kGroundPartsPerReplan = 60;
 constexpr auto kGroundTimePerReplan = std::chrono::milliseconds(1); // six lookups take about 0.1 ms
 
@@ -352,6 +353,17 @@ void BuildLiveRoadAhead(p::WorldSnapshot& world, const std::vector<drive::RoadPo
     road.truncated = end < route.size() || routeReach < .999f;
 }
 
+std::optional<p::StopLine> DecodeStopLine(const uint8_t* link, const uint8_t* nodes) {
+    const int light = sa::Field<uint8_t>(link, 0x0C) & 3;
+    const float dx = sa::Field<int8_t>(link, 0x08), dy = sa::Field<int8_t>(link, 0x09);
+    float size = std::hypot(dx, dy);
+    if (!light || size <= 0.f) return {};
+    if (!(sa::Field<uint8_t>(link, 0x0B) & 0x40)) size = -size; // the light is for cars driving against the link
+    const float z = sa::Field<int16_t>(nodes + sa::Field<uint16_t>(link, 0x06) * 0x1C, 0x0C) / 8.f;
+    return p::StopLine{{sa::Field<int16_t>(link, 0x00) / 8.f, sa::Field<int16_t>(link, 0x02) / 8.f, z},
+                       {dx / size, dy / size}, light};
+}
+
 bool LiveVehicleInRange(const p::WorldSnapshot& world, const std::vector<drive::RoadPoint>& route,
                         p::Vec3 position) {
     const auto origin = world.ego.motion.pose.position;
@@ -373,6 +385,34 @@ namespace {
 
 bool InRange(const p::Vec3& a, const p::Vec3& b, float range) {
     return std::abs(a.z - b.z) <= 5.f && Length2D(a.x - b.x, a.y - b.y) <= range;
+}
+
+void SampleStopLines(p::WorldSnapshot& world) {
+    // CTrafficLights::LightForCars1/2. Riots and the all-green cheat change their answer: then no light stops anyone.
+    if ((sa::Call<0x49D2D0, uint8_t>() != 0) != p::LightStopsCars(1, world.gameMs) ||
+        (sa::Call<0x49D310, uint8_t>() != 0) != p::LightStopsCars(2, world.gameMs)) return;
+    // A limit adjuster may have moved ThePaths, see PathsInPlace in Gps.cpp.
+    constexpr uintptr_t paths = 0x96F050;
+    if (sa::Ref<uint8_t>(0x491483) != 0xB9 || sa::Ref<uint32_t>(0x491484) != paths) return;
+    // 8x8 areas of 750 m, loaded around the player.
+    const auto ego = world.ego.motion.pose.position;
+    const auto cell = [](float v) { return std::clamp(static_cast<int>(std::floor((v + 3000.f) / 750.f)), 0, 7); };
+    for (int row = cell(ego.y - kStopLineRangeM); row <= cell(ego.y + kStopLineRangeM); ++row)
+        for (int column = cell(ego.x - kStopLineRangeM); column <= cell(ego.x + kStopLineRangeM); ++column) {
+            const uintptr_t area = paths + static_cast<uintptr_t>(row * 8 + column) * 4;
+            const auto* links = sa::Ref<uint8_t*>(area + 0x924);
+            const auto count = sa::Ref<uint32_t>(area + 0x1304); // m_anNumCarPathLinks
+            if (!links || count > 1024) continue; // not loaded; an address holds 10 bits of index
+            for (uint32_t i = 0; i < count; ++i) {
+                const auto* link = links + i * 0x0E;
+                if (!(link[0x0C] & 3) || Length2D(sa::Field<int16_t>(link, 0) / 8.f - ego.x,
+                                                  sa::Field<int16_t>(link, 2) / 8.f - ego.y) > kStopLineRangeM) continue;
+                const auto owner = sa::Field<uint16_t>(link, 4); // can be the neighbouring area
+                const auto* nodes = owner < 64 ? sa::Ref<uint8_t*>(paths + 0x804 + owner * 4) : nullptr;
+                if (!nodes) continue;
+                if (const auto line = DecodeStopLine(link, nodes)) world.stopLines.push_back(*line);
+            }
+        }
 }
 
 // Look up the ground beside buildings and roads, a few parts per replan and first where we will be soon. Objects can move,
@@ -499,6 +539,7 @@ p::WorldSnapshot SampleWorld(sa::CVehicle* egoVehicle, const std::vector<drive::
         world.objects.push_back(std::move(object));
     }
     MeasureGround(world, scenery);
+    SampleStopLines(world);
     return world;
 }
 

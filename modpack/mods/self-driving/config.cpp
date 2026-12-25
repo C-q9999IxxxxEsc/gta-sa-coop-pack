@@ -93,6 +93,7 @@ Config ParseConfigText(const std::string& text) {
             if (key == "DEBUGLOGGING") cfg.debugLogging = ini::ParseBool(val, cfg.debugLogging);
             else if (key == "MAXLOGMIB") cfg.maxLogMiB = ini::ParseInt(val, cfg.maxLogMiB, 1, 1024);
             else if (key == "HARDPREDICTEDCOLLISIONS") cfg.planner.hardPredictedCollisions = ini::ParseBool(val, cfg.planner.hardPredictedCollisions);
+            else if (key == "FORECASTSTOPS") cfg.planner.forecastStops = ini::ParseBool(val, cfg.planner.forecastStops);
             else if (key == "HARDSTATICOBSTACLES") cfg.planner.hardStaticObstacles = ini::ParseBool(val, cfg.planner.hardStaticObstacles);
             else if (key == "HARDTRACKINGCUTOFF") cfg.planner.hardTrackingCutoff = ini::ParseBool(val, cfg.planner.hardTrackingCutoff);
             else if (key == "PREVIOUSTAILPENALTY") {

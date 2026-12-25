@@ -1981,6 +1981,22 @@ void TestWorldPrediction() {
     assert(predA.actors[4].kind == p::ActorKind::Pedestrian);
     assert(std::abs(predA.actors[4].modes[0].samples.back().position.y - 11.f) < 0.05f);
 
+    // A light in the game's road data: at (-100.5, 40), node 2 at 12.5 m, for cars driving against the link.
+    {
+        uint8_t nodes[3 * 0x1C]{}, link[14]{};
+        auto put = [](uint8_t* at, int16_t value) { std::memcpy(at, &value, 2); };
+        put(nodes + 2 * 0x1C + 0x0C, 100);
+        put(link, -804); put(link + 2, 320); put(link + 6, 2);
+        link[8] = 0; link[9] = 100; link[0x0C] = 2;
+        const auto line = selfdrive::DecodeStopLine(link, nodes);
+        assert(line && line->position.x == -100.5f && line->position.y == 40.f && line->position.z == 12.5f);
+        assert(line->direction.y == -1.f && line->light == 2);
+        link[0x0B] = 0x40;
+        assert(selfdrive::DecodeStopLine(link, nodes)->direction.y == 1.f);
+        link[0x0C] = 4; // another flag, no light
+        assert(!selfdrive::DecodeStopLine(link, nodes));
+    }
+
     // Stops at lights and behind the car in front.
     {
         p::PredictionConfig stops;

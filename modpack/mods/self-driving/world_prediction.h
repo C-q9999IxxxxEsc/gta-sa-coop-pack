@@ -82,7 +82,7 @@ struct PredictionConfig {
     float leadStandstillGapM = 2.5f;
     float leadTimeHeadwaySec = 0.55f;
 
-    // Forecast a car to stop at a red or yellow light and behind the car in front. Off: only the simulator knows the lights.
+    // Forecast a car to stop at a red or yellow light and behind the car in front.
     bool forecastStops = false;
 
     UncertaintyParams uncertainty;

@@ -390,6 +390,8 @@ int GetPlannerProbeState(probe::PlannerState* out) {
     out->candidateCount = step.plannerCandidates;
     out->actorCount = step.plannerActors;
     out->objectCount = step.plannerObjects;
+    const auto& worlds = g_session.driver.planner.history;
+    out->stopLineCount = worlds.empty() ? 0 : uint16_t(worlds.back().stopLines.size());
     out->contactRiskCount = step.plannerContactRisks;
     out->routeNodes = uint32_t(g_session.driver.route.size());
     out->lastPlanMs = g_session.driver.planner.lastPlanMs;

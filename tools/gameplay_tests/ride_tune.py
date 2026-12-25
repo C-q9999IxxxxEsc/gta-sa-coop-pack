@@ -52,7 +52,8 @@ def shipped():
     return {
         "path": dict(previewSeconds=f("HorizonSeconds"), roadsideM=f("RoadsideSearchMeters"), localPreviewM=56.0,
                      roadsideCandidateOffsetM=f("RoadsideCandidateOffsetMeters")),
-        "prediction": dict(horizonSec=max(3.0, f("HorizonSeconds")), dtSec=0.2, maxRangeM=f("PredictionRangeMeters")),
+        "prediction": dict(horizonSec=max(3.0, f("HorizonSeconds")), dtSec=0.2, maxRangeM=f("PredictionRangeMeters"),
+                           forecastStops=b("ForecastStops")),
         "trajectory": dict(
             horizonSec=f("HorizonSeconds"), dtSec=0.1, desiredSpeedMps=f("HurrySpeedMps"),
             comfortLatAccelMps2=f("MaxLateralAccelMps2"), maxLatAccelMps2=max(11.0, f("MaxLateralAccelMps2")),
@@ -422,8 +423,8 @@ def score(result):
 class Bench:
     """Runs settings over windows, in parallel, remembering finished runs on disk."""
 
-    def __init__(self, cases, cache, jobs=None):
-        self.cases, self.exe = cases, sim_exe()
+    def __init__(self, cases, cache, jobs=None, stop_lines=()):
+        self.cases, self.exe, self.stop_lines = cases, sim_exe(), stop_lines
         self.pool = ThreadPoolExecutor(jobs or os.cpu_count() or 4)
         self.store = cache / "results"
         self.store.mkdir(parents=True, exist_ok=True)
@@ -432,11 +433,11 @@ class Bench:
     def one(self, window, settings, options):
         # The scores can change without the simulation, so keep the measurements.
         body = hashlib.sha1(window.body).hexdigest()  # the same window can carry other scenery
-        tag = json.dumps([CACHE_VERSION, self.build, window.key, body, window.seconds, settings, options], sort_keys=True)
+        tag = json.dumps([CACHE_VERSION, self.build, window.key, body, window.seconds, settings, options, len(self.stop_lines)], sort_keys=True)
         path = self.store / (hashlib.sha1(tag.encode()).hexdigest() + ".json")
         if path.exists():
             return json.loads(path.read_text())
-        result = run_window(window, settings, exe=self.exe, **options)
+        result = run_window(window, settings, exe=self.exe, stop_lines=self.stop_lines, **options)
         path.write_text(json.dumps(result))
         return result
 
@@ -500,16 +501,22 @@ def main():
     parser.add_argument("--modes", nargs="+", default=["reactive"], choices=list(SIM_MODES))
     parser.add_argument("--jobs", type=int)
     parser.add_argument("--cache", type=Path, default=Path("build/tune/cache"))
+    parser.add_argument("--instance", type=Path, help="game folder to read the traffic lights from (without it: no lights)")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
     cases = load(args.runs, args.seconds, args.stride, args.cache)
     if not cases:
         parser.error("no usable windows in these recordings")
+    lights = ()
+    if args.instance:
+        from .ride_assets import Archive, stop_lines
+        with (args.instance / "models/gta3.img").open("rb") as stream:
+            lights = stop_lines(Archive(stream))
     options = json.loads(args.settings.read_text(encoding="utf-8-sig"))
     for overrides in options.values():
         merge_config_overrides({}, dotted(overrides))
-    bench, report = Bench(cases, args.cache, args.jobs), {}
+    bench, report = Bench(cases, args.cache, args.jobs, lights), {}
     for mode in args.modes:
         print(f"\n{mode}: {len(cases)} windows from {len({c.run for c in cases})} recordings\n{HEADER}", flush=True)
         base = bench.run({}, mode=mode)

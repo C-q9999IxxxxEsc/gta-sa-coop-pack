@@ -16,6 +16,7 @@ PlannerConfig MakePlannerConfig(const PlannerSettings& s, bool hurry) {
     auto& prediction = out.prediction;
     prediction.horizonSec = std::max(3.f, s.horizonSec);
     prediction.maxRangeM = s.predictionRangeM;
+    prediction.forecastStops = s.forecastStops;
 
     auto& t = out.trajectory;
     t.horizonSec = s.horizonSec;

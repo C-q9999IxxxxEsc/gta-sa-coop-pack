@@ -6,6 +6,7 @@ namespace selfdrive {
 
 struct PlannerSettings {
     bool hardPredictedCollisions = false;
+    bool forecastStops = true;
     bool hardStaticObstacles = true;
     bool hardTrackingCutoff = true;
     float previousTailPenalty = 0.03f;

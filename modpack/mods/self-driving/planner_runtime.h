@@ -71,6 +71,9 @@ struct PlannerRuntimeOutput {
 void BuildLiveRoadAhead(planning::WorldSnapshot& world, const std::vector<drive::RoadPoint>& route,
                         float routeReach, uint32_t routeVersion, float targetX, float targetY);
 
+// The stop line of a CCarPathLink (14 bytes, 1.0 US 0x49D610), if it has a light. `nodes` are its node's area's CPathNodes.
+[[nodiscard]] std::optional<planning::StopLine> DecodeStopLine(const uint8_t* link, const uint8_t* nodes);
+
 [[nodiscard]] bool LiveVehicleInRange(const planning::WorldSnapshot& world,
                                       const std::vector<drive::RoadPoint>& route, planning::Vec3 position);
 

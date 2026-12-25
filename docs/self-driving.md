@@ -40,6 +40,7 @@ To change a shipped default, raise `kConfigVersion` in `config.h` and list the o
 | `DebugLogging` | `0` | Arm recording when the plugin loads. |
 | `MaxLogMiB` | `256` | Maximum size of each `.ride` file, in MiB (1–1024). |
 | `HardPredictedCollisions` | `0` | With `1`, reject paths that conflict with predicted traffic. With `0`, only charge a cost. |
+| `ForecastStops` | `1` | Expect other cars to stop at red and yellow lights and behind the car in front. The AI driver itself does not stop at red. |
 | `HardStaticObstacles` | `1` | Reject paths whose swept volume hits sampled static collision geometry. |
 | `HardTrackingCutoff` | `1` | Reject peak tracking error above 3 m. With `0`, charge 0.10 per excess metre instead. |
 | `PreviousTailPenalty` | `0.03` | Extra cost for continuing the previous trajectory. |

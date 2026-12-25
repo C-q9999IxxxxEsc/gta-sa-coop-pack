@@ -184,7 +184,7 @@ struct WorldSnapshot {
     std::vector<Vehicle> vehicles;
     std::vector<Pedestrian> pedestrians;
     std::vector<WorldObject> objects;
-    std::vector<StopLine> stopLines; // near the car. Only the simulator fills them so far.
+    std::vector<StopLine> stopLines; // near the car; empty while the lights are off
     std::optional<std::array<float, 7>> raysM;
     Coverage coverage;
 };

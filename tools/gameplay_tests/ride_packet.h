@@ -103,6 +103,11 @@ struct RideReader {
         }, 200000);
     }
 
+    std::vector<StopLine> StopLines() {
+        static_assert(sizeof(StopLine) == 6 * 4);
+        return List<StopLine>([&] { return Get<StopLine>(); });
+    }
+
     template<class Frame> void Traffic(Frame& w) {
         w.frame = Get<uint32_t>();
         w.gameMs = Get<uint32_t>();

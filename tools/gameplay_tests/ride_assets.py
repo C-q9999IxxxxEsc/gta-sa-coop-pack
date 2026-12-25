@@ -381,3 +381,20 @@ class Roads:
         return dict(id=address, pos=xyz, asset_flags=flags, traffic_level=level,
                     class_hint={1: "street", 2: "highway"}.get(level), speed_limit_mps=None,
                     road_width_m=None, exits=exits)
+
+
+def stop_lines(archive):
+    """Every traffic light on the map as ((x, y, z), direction of travel, light), see StopLine in world_snapshot.h."""
+    out, areas = [], Roads(archive).areas
+    for data in areas:
+        total, _, _, count = struct.unpack_from("<4I", data)
+        for i in range(count):
+            x, y, area, node, dx, dy, _, lanes, flags, _ = struct.unpack_from(
+                "<hhHHbbBBBB", data, 20 + total * 28 + i * 14)
+            size = math.hypot(dx, dy)
+            if flags & 3 and size:
+                # Bit 6 tells which way the light applies (1.0 US 0x49D610).
+                size *= 1 if lanes & 64 else -1
+                z, = struct.unpack_from("<h", areas[area], 20 + 28 * node + 12)
+                out.append(((x / 8, y / 8, z / 8), (dx / size, dy / size), flags & 3))
+    return out

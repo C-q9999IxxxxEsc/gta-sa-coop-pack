@@ -163,6 +163,13 @@ struct RoadAhead {
     std::optional<float> availableM;
 };
 
+// Where traffic waits at a light: the road link's point, for cars driving along `direction`.
+struct StopLine {
+    Vec3 position;
+    Vec2 direction;
+    int light{}; // CCarPathLink::m_nTrafficLightState: 1 follows LightForCars1, 2 LightForCars2
+};
+
 struct Coverage {
     float vehiclesM{}, pedestriansM{}, objectsM{};
     bool objectsAtCapacity{};
@@ -177,6 +184,7 @@ struct WorldSnapshot {
     std::vector<Vehicle> vehicles;
     std::vector<Pedestrian> pedestrians;
     std::vector<WorldObject> objects;
+    std::vector<StopLine> stopLines; // near the car. Only the simulator fills them so far.
     std::optional<std::array<float, 7>> raysM;
     Coverage coverage;
 };

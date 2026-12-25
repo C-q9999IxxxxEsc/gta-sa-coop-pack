@@ -82,6 +82,9 @@ struct PredictionConfig {
     float leadStandstillGapM = 2.5f;
     float leadTimeHeadwaySec = 0.55f;
 
+    // Forecast a car to stop at a red or yellow light and behind the car in front. Off: only the simulator knows the lights.
+    bool forecastStops = false;
+
     UncertaintyParams uncertainty;
 };
 
@@ -174,6 +177,9 @@ private:
     RoadElevation::Track start;
     std::vector<RoadElevation::Track> prefix;
 };
+
+// Whether traffic must wait at a light at this game time. Yellow counts (1.0 US 0x49D610).
+[[nodiscard]] bool LightStopsCars(int light, uint32_t gameMs);
 
 // Pure: history holds chronologically ordered prior snapshots (elapsedMs < current.elapsedMs).
 [[nodiscard]] WorldPrediction PredictWorld(

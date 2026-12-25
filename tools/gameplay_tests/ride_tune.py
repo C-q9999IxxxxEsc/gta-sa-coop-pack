@@ -286,7 +286,7 @@ def load(directories, seconds, stride, cache):
 
 
 def run_window(window, settings, *, mode="reactive", grip=None, thrust=None, brake=1.0, predictor="road", exe=None,
-               replan_ms=0, step_ms=None):
+               replan_ms=0, step_ms=None, stop_lines=()):
     traffic, nominal_grip, nominal_thrust, _ = SIM_MODES[mode]
     packet = RidePacket()
     packet.put("I?BBI6f", 5, window.incident, MODELS[predictor][0], TRAFFIC_MODES[traffic][0],
@@ -296,6 +296,8 @@ def run_window(window, settings, *, mode="reactive", grip=None, thrust=None, bra
     packet.put(f"I{len(clock)}I", len(clock), *clock)
     write_schedule(packet, [(0, True, settings)])
     packet.data.extend(window.body)
+    if stop_lines:
+        packet.stop_lines(stop_lines)
     raw = subprocess.run([exe or sim_exe()], input=packet.finish(), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, timeout=600)
     if raw.returncode:

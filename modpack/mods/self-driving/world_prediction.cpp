@@ -763,6 +763,162 @@ PredictedMode RolloutCurveVehicle(const VehicleEstimate& est, const SpatialCurve
     return mode;
 }
 
+// --- Stops at lights and behind the car in front ---
+
+constexpr float kStopZoneM = 12.f;        // a red light holds cars this close before the link's point (0x49D610)
+constexpr float kTrafficStopMps2 = 20.f;  // GTA slows its simple cars far harder than physics would (0x434790)
+constexpr float kStopStepSec = .05f;
+
+// The path of a forecast by distance, going straight on after its end.
+struct ForecastPath {
+    std::vector<PredictedPose> samples;
+    std::vector<float> at;
+
+    explicit ForecastPath(const PredictedMode& mode) : samples(mode.samples) {
+        for (size_t i = 0; i < samples.size(); ++i)
+            at.push_back(i ? at.back() + Length(XY(samples[i].position) - XY(samples[i-1].position)) : 0.f);
+    }
+
+    void Place(PredictedPose& pose, float s) const {
+        size_t i = 1;
+        while (i + 1 < at.size() && at[i] < s) ++i;
+        const auto &a = samples[i-1], &b = samples[i];
+        if (s >= at[i]) {
+            const Vec2 end = XY(b.position) + HeadingDir(b.headingRad) * (s - at[i]);
+            pose.position = {end.x, end.y, b.position.z};
+            pose.headingRad = b.headingRad;
+            return;
+        }
+        const float f = (s - at[i-1]) / std::max(1e-5f, at[i] - at[i-1]);
+        const Vec2 p = XY(a.position) + (XY(b.position) - XY(a.position)) * f;
+        pose.position = {p.x, p.y, a.position.z + f * (b.position.z - a.position.z)};
+        pose.headingRad = WrapAngle(a.headingRad + f * WrapAngle(b.headingRad - a.headingRad));
+    }
+
+    float Speed(float t) const {
+        const float dt = samples[1].tSec;
+        const size_t i = std::min(samples.size() - 2, static_cast<size_t>(t / dt));
+        return samples[i].speedMps + (samples[i+1].speedMps - samples[i].speedMps) * std::min(1.f, t / dt - static_cast<float>(i));
+    }
+};
+
+struct StopForecast {
+    PredictedActor* actor{};
+    ForecastPath path;
+    std::optional<StopLine> line;
+    float lineM{};
+    int leader{-1};
+    float gapM{};
+    std::vector<float> travelled;
+    bool held{};
+};
+
+// The nearest stop line for this car's direction. The link's point is on the road's centre line, left of the car.
+void FindStopLine(StopForecast& car, std::span<const StopLine> lines) {
+    if (car.actor->status != 2) return; // co-op mirrors never have status 2, and their light can differ
+    const auto& now = car.path.samples.front();
+    const Vec2 forward = HeadingDir(now.headingRad);
+    float best = 40.f;
+    for (const auto& line : lines) {
+        if (Dot(line.direction, forward) < .94f || std::abs(line.position.z - now.position.z) > 6.f) continue;
+        const Vec2 rel = XY(line.position) - XY(now.position);
+        const float ahead = Dot(rel, line.direction), right = Dot(rel, RightOf(line.direction));
+        if (ahead <= 0.f || ahead >= best || right <= -14.f || right >= 8.f) continue;
+        best = car.lineM = ahead;
+        car.line = line;
+    }
+}
+
+void FindCarInFront(StopForecast& car, const std::vector<StopForecast>& all) {
+    const auto& now = car.path.samples.front();
+    float best = 1e9f;
+    for (size_t o = 0; o < all.size(); ++o) {
+        const auto& other = all[o].path.samples.front();
+        const Vec2 at = XY(other.position);
+        if (&all[o] == &car || std::abs(other.position.z - now.position.z) > 3.f || Length(at - XY(now.position)) > 45.f) continue;
+        for (size_t i = 0; i < car.path.at.size(); ++i) {
+            const auto& a = car.path.samples[i];
+            const bool last = i + 1 == car.path.at.size();
+            const Vec2 step = last ? HeadingDir(a.headingRad) * 15.f : XY(car.path.samples[i+1].position) - XY(a.position);
+            const float length = Length(step);
+            if (length < .02f) continue;
+            const Vec2 along = step * (1.f / length), rel = at - XY(a.position);
+            const float s = Dot(rel, along);
+            if (s < 0.f || s > length || std::abs(Cross(rel, along)) >= 1.8f || car.path.at[i] + s <= 1.f ||
+                std::abs(WrapAngle(other.headingRad - a.headingRad)) >= .8f) continue;
+            const float gap = car.path.at[i] + s - FrontExtent(car.actor->bounds) - RearExtent(all[o].actor->bounds);
+            if (gap < best) {
+                best = car.gapM = gap;
+                car.leader = static_cast<int>(o);
+            }
+            break;
+        }
+    }
+}
+
+// Rewrites the only future of each held car, so everything that reads forecasts sees the stop.
+void ForecastStops(std::vector<PredictedActor>& actors, const WorldSnapshot& world) {
+    std::vector<StopForecast> cars;
+    cars.reserve(actors.size());
+    for (auto& actor : actors)
+        if (actor.kind == ActorKind::Vehicle && actor.modes[0].samples.size() > 1) cars.push_back({&actor, ForecastPath(actor.modes[0])});
+    if (cars.empty()) return;
+    const float horizon = cars[0].path.samples.back().tSec;
+    const size_t steps = static_cast<size_t>(std::lround(horizon / kStopStepSec));
+    for (auto& car : cars) {
+        if (car.path.samples.front().speedMps < .25f) continue;
+        FindStopLine(car, world.stopLines);
+        FindCarInFront(car, cars);
+    }
+    // Each pass lets a stop travel one car further back in a queue.
+    for (int pass = 0; pass < 3; ++pass) {
+        std::vector<std::vector<float>> next(cars.size());
+        for (size_t c = 0; c < cars.size(); ++c) {
+            auto& car = cars[c];
+            auto& out = next[c];
+            out.assign(1, 0.f);
+            const auto* lead = pass && car.leader >= 0 ? &cars[static_cast<size_t>(car.leader)].travelled : nullptr;
+            float v = car.path.samples.front().speedMps, s = 0.f;
+            car.held = false;
+            for (size_t i = 1; i <= steps; ++i) {
+                const float t = static_cast<float>(i) * kStopStepSec;
+                float want = car.path.Speed(t);
+                if (car.line && car.lineM > s && car.lineM - s <= kStopZoneM &&
+                    LightStopsCars(car.line->light, world.gameMs + static_cast<uint32_t>(t * 1000.f))) {
+                    want = 0.f;
+                    car.held = true;
+                }
+                if (lead) {
+                    const float gap = car.gapM + (*lead)[i] - s, vLead = ((*lead)[i] - (*lead)[i-1]) / kStopStepSec;
+                    if (gap < 2.f + .5f * std::max(0.f, v - vLead) + (v*v - vLead*vLead) / (2.f * kTrafficStopMps2)) {
+                        const float limit = gap > 1.5f ? vLead : 0.f;
+                        if (limit < want) {
+                            want = limit;
+                            car.held = true;
+                        }
+                    }
+                }
+                v = want < v ? std::max(want, v - kTrafficStopMps2 * kStopStepSec) : std::min(want, v + 3.f * kStopStepSec);
+                s += v * kStopStepSec;
+                out.push_back(s);
+            }
+        }
+        for (size_t c = 0; c < cars.size(); ++c) cars[c].travelled = std::move(next[c]);
+    }
+    for (auto& car : cars) {
+        if (!car.held) continue;
+        auto& mode = car.actor->modes[0];
+        mode.flags |= kPredLeadCapped;
+        for (size_t k = 1; k < mode.samples.size(); ++k) {
+            auto& sample = mode.samples[k];
+            const float at = std::min(static_cast<float>(steps), sample.tSec / kStopStepSec);
+            const size_t i = std::max<size_t>(1, static_cast<size_t>(std::lround(at)));
+            car.path.Place(sample, car.travelled[i]);
+            sample.speedMps = (car.travelled[i] - car.travelled[i-1]) / kStopStepSec;
+        }
+    }
+}
+
 // Project world point p onto curve; returns (station s, |lateral dist|, tangent alignment).
 struct CurveProjection {
     Vec2 position;
@@ -911,6 +1067,12 @@ float RoadElevation::Advance(Track& track, Vec3 point) const {
     // beyond it, including signed reverse travel, not to individual steps.
     if (track.ego) return point.z;
     return track.z + std::clamp(track.grade * Dot(step, track.forward), -3.f, 3.f);
+}
+
+// CTrafficLights::LightForCars1/2 (1.0 US 0x49D2D0, 0x49D310) without the riot and all-green cheat cases.
+bool LightStopsCars(int light, uint32_t gameMs) {
+    const uint32_t t = (gameMs / 2) & 16383;
+    return light == 1 ? t >= 5000 : light == 2 && (t < 6000 || t >= 11000);
 }
 
 WorldPrediction PredictWorld(const WorldSnapshot& current,
@@ -1076,6 +1238,14 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                 for (size_t i = 0; i < work.size(); ++i) {
                     out.actors[work[i].actorIndex].modes[0] = std::move(nextModes[i]);
                 }
+            }
+        }
+
+        if (config.forecastStops) {
+            ForecastStops(out.actors, current);
+            for (const auto& w : work) {
+                auto& mode = out.actors[w.actorIndex].modes[0];
+                if (mode.flags & kPredLeadCapped) SetVehicleHeights(mode, elevation, elevation.Traffic(w.src->motion.pose));
             }
         }
 

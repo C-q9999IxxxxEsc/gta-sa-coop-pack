@@ -1981,6 +1981,55 @@ void TestWorldPrediction() {
     assert(predA.actors[4].kind == p::ActorKind::Pedestrian);
     assert(std::abs(predA.actors[4].modes[0].samples.back().position.y - 11.f) < 0.05f);
 
+    // Stops at lights and behind the car in front.
+    {
+        p::PredictionConfig stops;
+        stops.dtSec = .1f;
+        stops.forecastStops = true;
+        auto end = [&](const p::WorldSnapshot& world, size_t car = 0) {
+            return p::PredictWorld(world, {}, stops).actors[car].modes[0].samples.back();
+        };
+        p::WorldSnapshot street;
+        street.ego = makeCar(1, -20.f, 0.f, 0.f, 0.f, 0.f, 3, true);
+        const float raw = 12.f / stops.statusSimpleSpeedScale;
+        street.vehicles.push_back(makeCar(40, 2.7f, 0.f, 0.f, 0.f, raw, 2, true));
+        const float z = street.vehicles[0].motion.pose.position.z;
+        street.stopLines.push_back({{0.f, 30.f, z}, {0.f, 1.f}, 1});
+        street.gameMs = 20000; // light 1 is red from 12 s to 32.768 s, light 2 green from 12 s to 22 s
+        assert(p::LightStopsCars(1, 20000) && !p::LightStopsCars(2, 20000) && p::LightStopsCars(1, 10500) && !p::LightStopsCars(1, 9999));
+        const auto held = end(street);
+        assert(held.speedMps < .01f && held.position.y > 18.f && held.position.y < 30.f);
+        // A second car stops behind it, not inside it. It may still creep up.
+        street.vehicles.push_back(makeCar(41, 2.7f, -12.f, 0.f, 0.f, raw, 2, true));
+        assert(end(street, 1).speedMps < 1.5f && end(street, 1).position.y < held.position.y - 4.8f);
+        street.vehicles.pop_back();
+        // A car in another lane does not hold it.
+        street.vehicles.push_back(makeCar(42, 8.1f, 15.f, 0.f, 0.f, 0.f, 3, true));
+        assert(std::abs(end(street).position.y - held.position.y) < .01f);
+        street.vehicles.pop_back();
+        // The light is red now but green when the car arrives.
+        auto passes = [&](const p::WorldSnapshot& world) { return end(world).position.y > 35.f; };
+        auto other = street;
+        other.gameMs = 32000;
+        assert(passes(other));
+        other = street;
+        other.stopLines[0].light = 2; // turns yellow at 22 s
+        other.gameMs = 19000;
+        assert(passes(other));
+        other = street;
+        other.stopLines[0].direction = {0.f, -1.f};
+        assert(passes(other));
+        other = street;
+        other.stopLines[0].position.z += 8.f; // on a bridge above
+        assert(passes(other));
+        other = street;
+        other.vehicles[0].status = 3; // a co-op partner's car can see another light
+        other.vehicles[0].motion.velocityMps.y = 12.f;
+        assert(passes(other));
+        stops.forecastStops = false;
+        assert(passes(street));
+    }
+
     // 2. Road-guided 90-degree left turn from North link to West link + stale-hint rejection.
     p::WorldSnapshot wTurn;
     wTurn.frame = 20;

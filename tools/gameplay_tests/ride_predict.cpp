@@ -21,7 +21,7 @@ template<class T> void Write(const T& v) {
 }
 
 void RunBatch(RideReader in) {
-    if (in.Get<uint32_t>() != 2) throw std::runtime_error("unsupported prediction packet version");
+    if (in.Get<uint32_t>() != 3) throw std::runtime_error("unsupported prediction packet version");
     uint8_t modelCount = in.Get<uint8_t>();
     if (!modelCount || modelCount > 16) throw std::runtime_error("invalid model count");
     std::vector<PredictionModel> models(modelCount);
@@ -32,11 +32,13 @@ void RunBatch(RideReader in) {
     baseCfg.dtSec = in.Get<float>();
     baseCfg.maxRangeM = in.Get<float>();
     baseCfg.includeEgoAsLeader = in.Get<uint8_t>() != 0;
+    baseCfg.forecastStops = in.Get<uint8_t>() != 0;
     if (in.Get<uint8_t>()) {
         baseCfg.uncertainty = in.Get<UncertaintyParams>();
     }
     uint32_t stride = std::max<uint32_t>(1, in.Get<uint32_t>());
     uint32_t frameCount = in.Get<uint32_t>();
+    const auto stopLines = in.StopLines();
 
     static_assert(sizeof(PredictedPose) == 9 * 4);
 
@@ -47,6 +49,7 @@ void RunBatch(RideReader in) {
 
     for (uint32_t fi = 0; fi < frameCount; ++fi) {
         WorldSnapshot cur = in.World(/*trafficOnly=*/true);
+        cur.stopLines = stopLines;
         if (fi % stride == 0) {
             historyPtrs.clear();
             for (const auto& h : historyStorage) historyPtrs.push_back(&h);

@@ -75,6 +75,12 @@ class RidePacket:
                     for lane in link.lanes:
                         self.put("ii3f", lane.index, lane.direction, *lane.anchor_xy, lane.offset_m)
 
+    def stop_lines(self, lines):
+        """Traffic lights from ride_assets.stop_lines."""
+        self.put("I", len(lines))
+        for position, direction, light in lines:
+            self.put("5fi", *position, *direction, light)
+
     def objects(self, objects, *, solids=True):
         self.put("I", len(objects))
         for obj in objects:

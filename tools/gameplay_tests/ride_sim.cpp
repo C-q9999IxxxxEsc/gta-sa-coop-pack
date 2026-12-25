@@ -310,6 +310,8 @@ void RunSimulation(RideReader in) {
         in.Traffic(rf);
         timeline.push_back(std::move(rf));
     }
+    std::vector<StopLine> stopLines;
+    if (in.left) stopLines = in.StopLines(); // optional
     if (in.left != 0) throw std::runtime_error("trailing bytes in sim packet");
     if (timeline.empty() || routes.back().index >= timeline.size()) throw std::runtime_error("invalid route timeline");
 
@@ -554,6 +556,9 @@ void RunSimulation(RideReader in) {
                 w.objects.push_back(ps.obj);
             }
         }
+
+        for (const auto& line : stopLines)
+            if (std::hypot(line.position.x - st.x, line.position.y - st.y) < 110.) w.stopLines.push_back(line);
 
         // Check arrival
         float distGoal = std::hypot(static_cast<float>(st.x) - goalPt.x, static_cast<float>(st.y) - goalPt.y);

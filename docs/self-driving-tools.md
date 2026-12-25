@@ -221,7 +221,7 @@ map files: `ride_tune --instance <game folder>`, or `ride_assets.stop_lines` pas
 the car in front counts. Lights apply only to cars with status 2. A car the simulator has delayed still follows its recorded
 movement, so its light can be out of step.
 
-`prediction.forecastTurns` (`ForecastTurns`) leads a car to the next road point the game has chosen for it. `.ride` files do not
+`prediction.forecastTurns` (`ForecastTurns`, off by default) leads a car to the next road point the game has chosen for it. `.ride` files do not
 hold these points, so simulating them never shows its effect. The Downtown test recordings do hold them.
 
 ### Comparing settings

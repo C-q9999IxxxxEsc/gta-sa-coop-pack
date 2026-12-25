@@ -144,7 +144,8 @@ cutoff adds a further 0.10.
 
 ## Forecasts of other cars
 
-`PredictWorld` continues each car's current movement, with two corrections:
+`PredictWorld` continues each car's current movement, with two corrections. Turns are off by default, because their
+effect on crashes has not been measured:
 
 - **Stops:** a car stops up to 12 m before a red or yellow light, and behind the car in front. Lights depend only on the game
   clock, so the forecast knows when they change. Our own car does not stop at red.

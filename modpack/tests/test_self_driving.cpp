@@ -2092,6 +2092,36 @@ void TestWorldPrediction() {
         assert(std::abs(end(world).position.x + 40.f) < .1f);
     }
 
+    // Shipped settings ignore the road points the game supplies: the same forecast as without them.
+    {
+        auto world = wTurn;
+        world.vehicles[0].status = world.vehicles[1].status = 2;
+        auto without = world;
+        for (auto& v : without.vehicles) v.autopilotHints.clear();
+        const auto shipped = selfdrive::MakePlannerConfig().prediction;
+        assert(shipped.forecastStops && !shipped.forecastTurns);
+        p::PredictionConfig plain;
+        plain.horizonSec = shipped.horizonSec;
+        plain.maxRangeM = shipped.maxRangeM;
+        auto same = [](const p::WorldPrediction& a, const p::WorldPrediction& b) {
+            for (size_t i = 0; i < a.actors.size(); ++i) {
+                const auto &x = a.actors[i].modes[0], &y = b.actors[i].modes[0];
+                if (x.flags != y.flags || x.samples.size() != y.samples.size() ||
+                    std::memcmp(x.samples.data(), y.samples.data(), x.samples.size() * sizeof(p::PredictedPose))) return false;
+            }
+            return a.actors.size() == b.actors.size();
+        };
+        auto stopsOff = shipped;
+        stopsOff.forecastStops = false;
+        assert(same(p::PredictWorld(world, {}, stopsOff), p::PredictWorld(without, {}, plain)));
+        assert(!same(p::PredictWorld(world, {}, plain), p::PredictWorld(without, {}, plain))); // the old road curve
+        plain.forecastStops = true;
+        assert(same(p::PredictWorld(world, {}, shipped), p::PredictWorld(without, {}, plain)));
+        selfdrive::PlannerSettings on;
+        on.forecastTurns = true;
+        assert(!same(p::PredictWorld(world, {}, selfdrive::MakePlannerConfig(on).prediction), p::PredictWorld(without, {}, plain)));
+    }
+
     // 3. Lead-vehicle headway cap stops trailing car behind stopped blocker in same lane,
     //    but ignores car in adjacent lane.
     p::WorldSnapshot wQueue;

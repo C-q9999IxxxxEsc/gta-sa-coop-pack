@@ -18,6 +18,9 @@ PlannerConfig MakePlannerConfig(const PlannerSettings& s, bool hurry) {
     prediction.maxRangeM = s.predictionRangeM;
     prediction.forecastStops = s.forecastStops;
     prediction.forecastTurns = s.forecastTurns;
+    // The game always supplies the cars' road points. Without forecastTurns, RoadGuided would steer by them with its old
+    // road curve, which brakes too much in bends.
+    if (!s.forecastTurns) prediction.model = planning::PredictionModel::DampedCtra;
 
     auto& t = out.trajectory;
     t.horizonSec = s.horizonSec;

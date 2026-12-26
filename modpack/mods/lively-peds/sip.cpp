@@ -45,7 +45,7 @@ const char* Blocker(const ambient::Frame& f, const ambient::Ped& p, const Look& 
 bool Sip::Start(int32_t handle, Clip clip, uint32_t standMs, bool allowUnannounced, probe::Fault asked) {
     ambient::Frame f{};
     ambient::Ped p{};
-    if (state.phase != Phase::Idle || drink.object) return false;
+    if (state.phase != Phase::Idle) return false;
     game.Frame(&f);
     if (!f.ready || f.restarting || !game.Resolve(handle, &p)) return false;
     probe::State last = state;

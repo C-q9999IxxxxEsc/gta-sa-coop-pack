@@ -233,11 +233,28 @@ void Update(uint16_t id, Owned& ow, Prop p) {
     ow.sent = p;
 }
 
+using Holders = std::map<CPhysical*, std::pair<uint8_t, uint16_t>>;
+
+// A ped of ours still has it, but is out of every other player's range: Peds took its ID back. Sent as a loose one, it hung
+// in the air there until it was gone here or the ped came near again. Then it goes over anew, under the ped's next ID.
+bool InUnsharedHand(const Owned& ow, const Holders& holders) {
+    CPoolHeader* pool = ow.sent.by == BY_PED ? PedPool() : nullptr;
+    for (int i = 0; pool && i < pool->size; ++i) {
+        if (pool->byteMap[i] < 0) continue;
+        auto* ped = (CPed*)(pool->objects + (size_t)i * kPedPoolElemSize);
+        if (holders.count(ped)) continue;
+        if (ow.obj->AttachedTo() == ped) return true;
+        for (void* t : HoldTasks(ped))
+            if (Field<CObject*>(t, 0x08) == ow.obj) return true;  // m_pEntityToHold
+    }
+    return false;
+}
+
 void Scan() {
     CPlayerPed* me = FindPlayerPed(0);
     uint8_t my = Net().MyId();
     // the people the other game has copies of: our player and our shared peds
-    std::map<CPhysical*, std::pair<uint8_t, uint16_t>> holders;
+    Holders holders;
     if (me) holders[me] = {BY_PLAYER, 0};
     if (CPoolHeader* pool = PedPool())
         for (int i = 0; i < pool->size; ++i) {
@@ -333,6 +350,9 @@ void Scan() {
             p = f->second;
             found.erase(f);
             ow.looseMs = 0;
+        } else if (InUnsharedHand(ow, holders)) {  // not let go: its person left the others' range, and has no ID there
+            gone.push_back(id);
+            continue;
         } else {  // let go: where it is now
             if (!ow.looseMs) ow.looseMs = now;
             if (now - ow.looseMs > kLooseKeepMs || ow.ball) {
@@ -412,7 +432,8 @@ CPed* HolderOf(const Copy& c) {
     int h = Peds::Instance().HandleOf(c.p.holder);
     CPed* ped = h >= 0 ? GetPed(h) : nullptr;
     NetPed* np = ped ? Peds::Instance().Find(ped) : nullptr;
-    return np && np->owner != Net().MyId() ? ped : nullptr;
+    // only its own game says what a ped holds: a word of its former owner, late or never taken back, is not about it now
+    return np && np->owner == c.from && c.from != Net().MyId() ? ped : nullptr;
 }
 
 // The gym's weights are made by each game on its own bench and rack as its player comes near (the object brains GYMBENC

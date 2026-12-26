@@ -60,7 +60,7 @@ struct ShopperConfig {
     float minZ = 10.0f, maxZ = 18.0f;
     uint8_t startHour = 8;
     uint8_t endHour = 21;
-    uint32_t defaultCarryMs = 15000;
+    uint32_t defaultCarryMs = 300000;  // keep bag/briefcase until ped streams out or is interrupted (5 min safety cap)
 
     bool InZone(const ambient::Position& p, bool* businessOut = nullptr) const;
     bool InHours(uint8_t hour) const { return hour >= startHour && hour < endHour; }

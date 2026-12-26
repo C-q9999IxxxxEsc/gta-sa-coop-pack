@@ -403,6 +403,12 @@ void Shopper::Tick() {
 
     if (Expired(activeAt, frame.gameTime, carryMs)) {
         Finish(RoutineEnd::Completed);
+        return;
+    }
+    // Release off-screen once the shopper walks far away (> 55 m) so slots recycle cleanly without popping in view.
+    if (carryMs >= 60000 && frame.local < ambient::MaxPlayers && frame.players[frame.local].present &&
+        Dist2D(ped.pos, frame.players[frame.local].pos) > 55.0f) {
+        Finish(RoutineEnd::Completed);
     }
 }
 
@@ -477,7 +483,11 @@ void RainWalker::Tick() {
     if (look.move > 4) return Finish(RoutineEnd::Running);
     if (look.armed || look.hazard || look.scripted || !WalkingWander(look)) return Finish(RoutineEnd::Replaced);
     if (prop.object && !game.Holds(handle, prop)) return Finish(RoutineEnd::PropLost);
-    if (Expired(startedAt, frame.gameTime, maxMs)) Finish(RoutineEnd::Completed);
+    if (Expired(startedAt, frame.gameTime, maxMs)) return Finish(RoutineEnd::Completed);
+    if (maxMs >= 60000 && frame.local < ambient::MaxPlayers && frame.players[frame.local].present &&
+        Dist2D(ped.pos, frame.players[frame.local].pos) > 55.0f) {
+        Finish(RoutineEnd::Completed);
+    }
 }
 
 // ---- Cleaner ----
@@ -1158,7 +1168,7 @@ void GalleryManager::Scan(const ambient::Frame& frame, int32_t drinkActiveHandle
         // 1. Moving walker overlay (RainWalker during rain, else Shopper on commercial or urban streets)
         if (canWalker) {
             if (config.rainEnabled && raining && !rain.Active() && game.ClearOverhead(h)) {
-                if (rain.Start(h, 15000, true)) {
+                if (rain.Start(h, 300000, true)) {
                     pedCooldowns[h] = now + config.pedCooldownMs;
                     lastWalkerAt = now;
                     ++autoStarted;
@@ -1170,7 +1180,7 @@ void GalleryManager::Scan(const ambient::Frame& frame, int32_t drinkActiveHandle
                 bool business = false;
                 bool inZone = freeShopper->Config().InZone(p.pos, &business);
                 bool useBrief = business || ((rrPick++ & 1u) != 0);
-                if (freeShopper->Start(h, 15000, true, RoutineFault::None, useBrief, /*anyUrbanStreet=*/!inZone) &&
+                if (freeShopper->Start(h, 300000, true, RoutineFault::None, useBrief, /*anyUrbanStreet=*/!inZone) &&
                     freeShopper->Active()) {
                     pedCooldowns[h] = now + config.pedCooldownMs;
                     lastWalkerAt = now;

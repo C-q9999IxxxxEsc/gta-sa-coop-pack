@@ -1,10 +1,14 @@
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import random
+import shutil
 import socket
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from tools.gameplay_tests import fair_police, network, pair, registry
 
@@ -87,6 +91,44 @@ class PairedEvidenceTests(unittest.TestCase):
                 self.assertEqual(self.report["step"], step)
                 row[key] = original
 
+    def test_slow_load_report_is_not_a_crash(self):
+        """A 15.7 s load ended a run on 2026-12-26: the watchdog had written crash.log and the game went on."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            games = [root / "a", root / "b"]
+            for game in games:
+                (game / "coop").mkdir(parents=True)
+                for name in ("coop.asi", "gta.asi"):
+                    (game / name).write_bytes(b"x")
+                (game / "scripts").mkdir()
+                (game / "coop/crash.log").write_text("==== main thread not responding ====")
+                (game / "coop/coop.log").write_text("ERR Main thread not responding at 00731880 - stack written to crash.log\n")
+                (game / "result.json").write_text("{}")
+            infos = iter((0, 1))
+
+            def ready(game, *args, **kwargs):
+                side = next(infos)
+                (game / "ready.json").write_text(json.dumps(dict(pid=7, local=side, host=int(not side))))
+
+            def launch():
+                nonlocal infos
+                infos = iter((0, 1))
+                pool = iter(games)
+                shutil.rmtree(root / "out", ignore_errors=True)
+                (root / "out").mkdir()
+                report = dict(observer="host", scenario="x/y", run_id="0" * 32,
+                              sha256=dict(plugin=pair.host.sha(root / "mod"), client=pair.host.sha(games[0] / "coop.asi")))
+                with mock.patch.multiple(pair.host, sandbox=lambda *a, **k: nullcontext(next(pool)),
+                                         evidence=lambda *a, **k: nullcontext(), process=lambda game: nullcontext(game),
+                                         wait=ready, pids=lambda job: [7], connection=lambda: (1, "p")):
+                    pair.launch(None, None, SimpleNamespace(plugin="Mod", outputs=()), root / "mod", root / "out", report, 5)
+
+            (root / "mod").write_bytes(b"mod")
+            launch()
+            with (games[1] / "coop/coop.log").open("a") as log:
+                log.write("ERR Exception C0000005 at x (unhandled) - see crash.log\n")
+            with self.assertRaisesRegex(ChildProcessError, "owner exited or crashed"):
+                launch()
     def test_stale_requires_actual_rejection_and_no_late_assignment(self):
         self.receipt["received_ms"] += 1
         self.results["owner"]["assignments"] = 0

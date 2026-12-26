@@ -51,7 +51,7 @@ def launch(instance, save, suite, mod, artifacts, report, timeout):
             if proxy:
                 proxy.check()
             for role, job in jobs.items():
-                if clients[role]["pid"] not in host.pids(job) or (games[role] / "coop/crash.log").exists():
+                if clients[role]["pid"] not in host.pids(job) or host.crashed(games[role]):
                     raise ChildProcessError(f"{role} exited or crashed")
                 for source in games[role].glob("*.out"):
                     if source in forwarded:

@@ -177,7 +177,7 @@ def discover(root=mod_registry.ROOT):
         except ValueError as exc:
             raise ValueError(f"{path}: {exc}") from exc
     # Built-in features share the client build target, so each supplies its own suite name.
-    for path in sorted((root / "src/client/features").glob("*/gameplay-tests.json")):
+    for path in sorted(p for part in ("entities", "features") for p in (root / "src/client" / part).glob("*/gameplay-tests.json")):
         try:
             data = mod_registry.read_json(path)
             fields(data, ("name", "native"))

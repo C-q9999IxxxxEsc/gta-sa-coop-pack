@@ -49,6 +49,7 @@ stateDiagram-v2
 ```
 python tools/test.py --native lively-peds
 python tools/test.py --native props
+python tools/test.py --native peds
 python -m unittest modpack.tests.test_lively_evidence
 python tools/test.py lively-peds/paired-sip --coop --observer host --timeout 240 --instance dist/lively-peds/instance
 python tools/test.py lively-peds/paired-sip --coop --observer guest --timeout 240 --instance dist/lively-peds/instance
@@ -56,9 +57,9 @@ python tools/test.py lively-peds/paired-drink --coop --observer host --timeout 2
 python tools/test.py lively-peds/paired-drink --coop --observer guest --timeout 280 --instance dist/lively-peds/instance
 ```
 
-The first three need no game. The others start two clients each, with the guest and then the host owning the walkers. Both cases share [LivelyPair.h](../tools/gameplay_tests/probe/LivelyPair.h).
+The first four need no game. The others start two clients each, with the guest and then the host owning the walkers. Both cases share [LivelyPair.h](../tools/gameplay_tests/probe/LivelyPair.h).
 
-`props` runs the real `Props.cpp` of two players over a fake world and delivers its messages late, twice, in another order, cut short or as another player's.
+`props` runs the real `Props.cpp` of two players over a fake world and delivers its messages late, twice, in another order, cut short or as another player's. `peds` runs the real `Peds.cpp` over a fake animation list: every way a copy becomes this game's own ped, with and without a replayed clip on it.
 
 `paired-sip` plays eight acts, with the mod on both clients:
 
@@ -140,6 +141,12 @@ How the game lets go of a held object, from its code: aborting the hold task (`0
   - only the player who owns a ped can say what it holds. Before, any player's message, or a late one of the former owner, was shown.
   - An older client still does both, but understands the messages: none changed.
 - If the hold task goes before the mod's tick (a ped deleted by the game), a scan can fall in between. The other side then shows the can loose until the next scan.
+- `Peds.cpp`, when a copy becomes this game's own ped (hand-over, its player left, session end, kept in a car): the clip replayed on it stops, with the 0.25 s fade the client uses anyway. Before, the new owner's walker went on drinking without a can, for 2.6 s on 2026-12-26.
+  - The client marks what it blended itself with a delete callback that does nothing. Only a marked clip stops.
+  - A clip that was on the body before, a clip a task here took over, its walk and all other animations stay. A copy handed to a third player goes on as that one's copy.
+  - Not covered: another mod that blends the same clip on the same ped and sets no callback. It gets the client's association, mark included. The game's own tasks all set one.
+  - Not covered either: a clip that was there before the replay is not stopped, even if only the replay kept it going.
+  - An older client still lets the clip run out.
 - `Peds.cpp` detour `0x5E4A00` `SetMoveAnim`: only for copies with a full-body action. The sip is partial.
 
 ### Existing client detours on these paths

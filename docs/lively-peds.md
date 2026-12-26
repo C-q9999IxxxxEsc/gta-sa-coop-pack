@@ -2,7 +2,7 @@
 
 An experiment: passers-by with something to do. So far it can play one interruptible sip, without a drink in the hand, on a civilian this game owns. Nothing starts by itself. The mod is off by default and not part of a release.
 
-**State:** on 2026-12-26 all eight acts of the [paired test](#test-it) passed in the game, once with the guest and once with the host owning the walkers. The observer in `late-view` joined the clip at 1.4 to 1.5 s. Not tested: many sips in a row, a busy street, a hand-over or a disconnect during a sip, and other gameplay mods beside it.
+**State:** on 2026-12-26 all eight acts of the [paired test](#test-it) passed in the game, once with the guest and once with the host owning the walkers. The observer in `late-view` joined the clip at 1.4 to 1.5 s. Not tested: many sips in a row, a busy street, a hand-over or a disconnect during a sip, other gameplay mods beside it, and the [load order and shutdown cases](#not-tested-load-order-and-shutdown).
 
 In Ganton a walker sometimes flees before its sip: civilians dislike gang members (event 37, source model 105, 8 m away). The mod then refuses with `reacting` and leaves the walker alone.
 
@@ -59,11 +59,11 @@ The probe only records. [lively_peds.py](../tools/gameplay_tests/lively_peds.py)
 
 GTA SA 1.0 US only. **Update this section in the same commit as any change to native access.**
 
-Proof levels: L0 named in the source; L1 bytes checked in the file; L2 disassembly shows the arguments or the use of the offset; L3 seen in the running game with the pack's plugins. The paired probe records the first 8 bytes at each code address (its `native ...` event), which is the check for L3.
+Proof levels: L0 named in the source; L1 bytes checked in the file; L2 disassembly shows the arguments or the use of the offset; L3 seen in the running game with the pack's plugins. The paired probe records the first 8 bytes at each code address (its `native ...` event), which is the check for L3. So far only the client and this mod were loaded there, so nothing below counts as L3 yet.
 
 ### What the mod adds
 
-All on the game thread. Reads happen each tick while a sip is active, calls once per sip unless noted.
+All on the game thread, except LP-34, which runs once while the DLL loads. Reads happen each tick while a sip is active, calls once per sip unless noted.
 
 | ID | Kind | Location | Purpose | Shared with, and what happens | Proof |
 |---|---|---|---|---|---|
@@ -80,6 +80,11 @@ All on the game thread. Reads happen each tick while a sip is active, calls once
 | LP-28 | virtual call | task vtable 2 `GetSubTask`, 4 `GetTaskType`, 6 `MakeAbortable` | what a task is; end ours | - | L2 for types 401 and 203 |
 | LP-31 | call | `0x4087E0` `RequestModel`, flag 2 | the `VENDING` file | the client asks the same way for its copies. The flag is shared, so the mod never clears it: the small file stays in memory | L1 |
 | LP-32 | read | animation tables, their addresses taken from `0x408A76`, `0x4D39A5`, `0x4CDE57`; count at `0xB4EA30` | find the clip | limit adjusters move them; same method as the client | L1 |
+| LP-34 | read | version gate: PE entry point `0x424570`, image size `0x1177000`, module base `0x400000`, and the value `0x94BF` at `0x82457C` | run on 1.0 US only | read only. Any other value: the mod stays off and logs `unsupported game` | L1; passed in the test runs (`ready` in the log) |
+| LP-35 | read | `CEntity+0x18` RenderWare object (a ped's clump) | the way to its animations; none: the ped is refused | read only | L2 (`0x61BB46`) |
+| LP-36 | read | `CAnimBlendAssociation`: `+0x14` hierarchy, `+0x18` blend, `+0x1C` blend change, `+0x20` time | which clip plays, how far it is, whether it fades out | read only | L2 (`0x4D13DE`, `0x4D149A`, `0x4D1497`, `0x4D13E1`) |
+| LP-37 | read | `CAnimBlendHierarchy`: `+0x00` name key, `+0x0C` block index, `+0x10` total time; 0x18 bytes each | find the clip by name, know its end | read only | L2 (`0x4D3A10`, `0x4D49D6`, `0x4D13E4`, `0x4D3A14`) |
+| LP-38 | read | `CAnimBlock`: `+0x00` name, `+0x10` loaded (byte), `+0x14` first animation, `+0x18` number of animations; 0x20 bytes each | is the clip's file in memory, where are its animations | read only | L2 (`0x4D3957`, `0x4D492D`, `0x4D39F4`, `0x4D39F7`, `0x4D396B`) |
 | LP-33 | call | `0x4D15E0`, `0x4D6AB0` first and next animation, `0x53CF30` name key, `0x54FF90` ped of a handle | the clip's own time | read only | L0 |
 
 No inline hook, no patch of game code apart from LP-30, no packet, no script command and no object.
@@ -100,6 +105,13 @@ None is new, and the mod adds none at these addresses. The bytes in the file are
 | `0x611FC0` | `CPopulation::ManagePed`, `51 56 8B 74 24 0C` | `Population.cpp` | **Yes.** It can hand the walker to a nearer player over 60 m away, or keep it. The old owner's ped is then deleted during a sip; the mod sees a lost ped. Not tried. |
 | `0x615DC0` | `CPopulation::ManageObject`, `51 56 8B 74 24 0C` | `Patches.cpp` | Not yet: no object. With a drink in the hand it decides when a loose one goes. |
 | `0x5A1910` | `CObject::DeleteAllMissionObjects`, `51 53 8B 1D 9C 44 B7 00` | `Patches.cpp` | Not yet: no object. It runs on a load and frees dead ones first. |
+
+### Not tested: load order and shutdown
+
+- **Load order.** Not run: another gameplay mod that also takes the call at `0x53E981`, and this file renamed so that it loads first or last. Not run either: another byte than `E8` there, another game version, and a client without the ambient API. By the code, the first two of these leave the mod off with a line in its log. Without the API every start is refused.
+- **Disabling.** The INI is read once, when the DLL loads. A change during the game does nothing.
+- **Unloading.** `Sip::Cancel` would end our own task, but only the native tests call it. Nothing in the mod does: there is no hot reload and no work on detach. A sip that has begun ends by itself, because the stand-still has a time limit and the clip does not loop. Before the mod supports hot reload or a switch in the game, `Cancel` must be wired and tested.
+- **A player leaves or resyncs during a sip.** The client then starts a new world number. By the code, the mod forgets the ped and removes nothing, and the task runs out. That is enough without an object. With a drink in the hand it would leave the drink behind.
 
 ### Known conflicts
 

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "lively-peds",
+  "name": "Lively Peds",
+  "description": "Experiment: passers-by with something to do. Only a debug-triggered sip so far.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": false,
+  "dependsOn": [],
+  "release": false,
+  "build": {
+    "target": "lively_peds",
+    "kind": "dll",
+    "out": "LivelyPeds.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:src/client", "repo:src/client/shared/api"],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32"],
+    "hotReload": false
+  },
+  "install": [
+    {
+      "from": "build:LivelyPeds.asi",
+      "to": "scripts/LivelyPeds.asi"
+    }
+  ],
+  "configs": [
+    {
+      "from": "LivelyPeds.ini",
+      "to": "scripts/LivelyPeds.ini",
+      "preserveExisting": true
+    }
+  ]
+}

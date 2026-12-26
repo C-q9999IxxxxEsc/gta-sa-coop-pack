@@ -1,0 +1,8 @@
+{
+  "live": {
+    "trigger": "debug export starts one sip on an announced civilian",
+    "verifier": "lively_peds",
+    "outputs": ["drink2.shot", "drink.shot", "emote.shot"]
+  },
+  "native": {"sources": ["sip.cpp"], "named": true}
+}

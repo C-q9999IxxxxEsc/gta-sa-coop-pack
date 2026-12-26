@@ -1,0 +1,202 @@
+"""Judge the paired sips from both timelines. A cleared slot or a "completed" from the mod proves nothing here: clip time,
+the copy's playback and the walk are recomputed from the samples of each client."""
+import math
+
+ENDS = ("none", "completed", "not-ready", "not-assigned", "stand-ended", "no-clip", "frozen", "cut", "danger",
+        "replaced", "unavailable", "lost", "world-changed")
+WANDER = 912
+# act -> (clip index, how the mod may report its end)
+ACTS = {
+    "drink2-cold": (0, {"completed"}),
+    "drink-released": (1, {"completed"}),
+    "owner-shot": (0, {"danger"}),
+    "peer-shot": (0, {"danger"}),
+    "shot-standing": (0, {"danger"}),
+    "new-order": (0, {"cut", "replaced"}),
+    "early-cut": (0, {"cut"}),
+    "late-view": (0, {"completed"}),
+}
+COMPLETE = {name for name, (_, ends) in ACTS.items() if ends == {"completed"}}
+END_SLACK = .15        # s, a tick and the fade at the end of a clip
+MIRROR_LAG = .5        # s between the owner's clip and the copy's at the same moment
+MIRROR_STOP_MS = 800   # for the copy to let a cut clip go
+
+
+def verify(artifacts, result, rows):
+    raise ValueError("lively-peds has paired cases only: use --coop")
+
+
+def playing(rows, clip):
+    """Samples in which that clip runs, not those in which it fades out."""
+    return [r for r in rows if r["ped"] and r["ped"]["clip"] == clip and r["ped"]["blend_delta"] >= 0]
+
+
+def progress(rows, clip):
+    """What the clip did on one client: how far it got, at which rate, how often it began."""
+    seen = playing(rows, clip)
+    if not seen:
+        return None
+    times = [r["ped"]["clip_s"] for r in seen]
+    span = (seen[-1]["tick"] - seen[0]["tick"]) / 1000
+    origin = seen[0]["ped"]["pos"]
+    return dict(first_s=times[0], last_s=max(times), total_s=seen[0]["ped"]["clip_total"],
+                samples=len(set(times)), blend=max(r["ped"]["blend"] for r in seen),
+                rate=round((max(times) - times[0]) / span, 3) if span else 0,
+                starts=1 + sum(b < a - .25 for a, b in zip(times, times[1:])),
+                moved_m=round(max(math.dist(origin[:2], r["ped"]["pos"][:2]) for r in seen), 3),
+                from_tick=seen[0]["tick"], to_tick=seen[-1]["tick"])
+
+
+def played(name, p, problems, *, whole):
+    if not p:
+        problems.append(f"{name}: the clip never played")
+        return
+    if p["samples"] < 5 or not .7 <= p["rate"] <= 1.3:
+        problems.append(f"{name}: the clip did not advance normally ({p['samples']} positions, rate {p['rate']})")
+    if p["starts"] != 1:
+        problems.append(f"{name}: the clip began {p['starts']} times")
+    if whole and p["last_s"] < p["total_s"] - END_SLACK:
+        problems.append(f"{name}: the clip stopped at {p['last_s']:.2f} of {p['total_s']:.2f} s")
+
+
+def walked(rows, metres=1.5, ms=800):
+    """The best uninterrupted walk under the walker's own wander."""
+    best, start = 0, None
+    for r in rows:
+        ped = r["ped"]
+        if not ped or ped["move"] != 4 or ped["slots"][:3] != [-1] * 3 or WANDER not in ped["slots"][3:]:
+            start = None
+            continue
+        start = start or r
+        if r["game_ms"] - start["game_ms"] >= ms:
+            best = max(best, math.dist(start["ped"]["pos"][:2], ped["pos"][:2]))
+    return round(best, 2) if best >= metres else 0
+
+
+def lag(owner, observer, clip):
+    """Largest distance between the two clip times at the same moment. Both games run on one PC and share its tick."""
+    mine = {r["tick"]: r["ped"]["clip_s"] for r in playing(owner, clip)}
+    worst = None
+    for r in playing(observer, clip):
+        near = min(mine, key=lambda t: abs(t - r["tick"]), default=None)
+        if near is not None and abs(near - r["tick"]) <= 60 and r["ped"]["blend"] >= .3:
+            worst = max(worst or 0, abs(mine[near] - r["ped"]["clip_s"]))
+    return None if worst is None else round(worst, 3)
+
+
+def judge(name, owner, observer, local):
+    clip, expected = ACTS[name]
+    problems, untested = [], []
+    ended = next((r for r in owner if r["event"] == "sip ended"), None)
+    if not ended:
+        return dict(problems=["the act did not run to its end"], untested=[])
+    before, after = owner[:owner.index(ended) + 1], owner[owner.index(ended) + 1:]
+    end = ENDS[ended["end"]]
+    mine, copy = progress(before, clip), progress(observer, clip)
+    out = dict(end=end, net_id=ended["sip_net"], clip_s=ended["sip_s"], clip_total=ended["sip_total"],
+               prepare_ms=ended["prepare_ms"], stand_ms=ended["stand_ms"], slot_ms=ended["slot_ms"],
+               blocker=ended["blocker"], owner=mine, mirror=copy, lag_s=lag(owner, observer, clip))
+    if end not in expected:
+        problems.append(f"ended as {end}, expected {' or '.join(sorted(expected))}")
+
+    # one actor for the whole act, owned by the same player on both clients
+    for role, rows in (("owner", owner), ("observer", observer)):
+        actors = {(r["ped"]["owner"], r["ped"]["net_id"]) for r in rows if r["ped"] and r["ped"]["net_id"]}
+        if actors - {(local, ended["sip_net"])}:
+            problems.append(f"{role}: the actor changed: {sorted(actors)}")
+    if len({r["handle"] for r in owner if r["ped"] and r["ped"]["net_id"]}) > 1:
+        problems.append("owner: the handle changed")
+    if any(r["ped"] and not r["ped"]["alive"] for r in owner):
+        problems.append("the walker died")
+    if any(WANDER not in r["ped"]["slots"][3:] for r in before if r["ped"] and r["phase"] >= 2):
+        problems.append("the wander was displaced during the sip")
+
+    if name != "shot-standing":
+        played("owner", mine, problems, whole=name in COMPLETE)
+        if mine and mine["moved_m"] > .3:
+            problems.append(f"owner: slid {mine['moved_m']} m during the clip")
+        if name != "late-view":
+            played("mirror", copy, problems, whole=name in COMPLETE)
+        if copy and copy["moved_m"] > .5:
+            problems.append(f"mirror: slid {copy['moved_m']} m during the clip")
+        if copy and copy["blend"] < .9:
+            problems.append(f"mirror: blended in to {copy['blend']:.2f} only")
+        if out["lag_s"] is not None and out["lag_s"] > MIRROR_LAG:
+            problems.append(f"mirror: {out['lag_s']} s away from the owner's clip")
+    elif mine or copy:
+        problems.append("a clip played although the danger came first")
+
+    if name not in COMPLETE:
+        if ended["sip_total"] and ended["sip_s"] >= ended["sip_total"] - END_SLACK:
+            problems.append("the interruption came after the clip's end")
+        if playing(after, clip):
+            problems.append("owner: the clip came back after the interruption")
+        if copy and copy["to_tick"] - ended["tick"] > MIRROR_STOP_MS:
+            problems.append(f"mirror: the clip went on {copy['to_tick'] - ended['tick']} ms after the interruption")
+    if name.endswith("-shot") or name == "shot-standing":
+        shooter = observer if name == "peer-shot" else owner
+        pull = next((r for r in shooter if r["event"] == "trigger pulled"), None)
+        shot = pull and next((r for r in shooter if r["tick"] >= pull["tick"] and r["ammo"] < pull["ammo"]), None)
+        if not shot:
+            problems.append("no shot left the gun: the danger was not tested")
+        else:
+            out["reaction_ms"] = ended["tick"] - shot["tick"]
+        spot = ended["ped"] and ended["ped"]["pos"]
+        out["fled_m"] = round(max((math.dist(spot[:2], r["ped"]["pos"][:2]) for r in after if spot and r["ped"]), default=0), 2)
+        if out["fled_m"] < 1.5:
+            problems.append(f"the walker moved {out['fled_m']} m after the shot")
+    else:
+        out["walk_m"] = walked(after)
+        if name == "new-order":  # the order is another script's: what follows it is not ours to restore
+            if not out["walk_m"]:
+                untested.append("no wander within 12 s of the foreign order")
+        elif not out["walk_m"]:
+            problems.append("no recovery: the walker did not walk 1.5 m over 0.8 s under its wander")
+
+    if name == "drink2-cold":
+        for role, rows in (("owner", owner), ("observer", observer)):
+            first = next((r for r in rows if r["ped"]), None)
+            loaded = next((r for r in rows if r["block"]), None)
+            if not first or first["block"]:
+                untested.append(f"{role}: the clip's block was already in memory")
+            else:
+                out[f"{role}_loaded_ms"] = loaded and loaded["tick"] - first["tick"]
+    if name == "late-view":
+        back = next((r for r in observer if r["event"] == "coming back"), None)
+        if not back or any(r["ped"] for r in observer[:observer.index(back)] if r["event"] == "sample"):
+            problems.append("mirror: it was in sight before the entry")
+        elif not copy:
+            untested.append("the copy appeared after the clip was over")
+        else:
+            out["entry_ms"] = copy["from_tick"] - back["tick"]
+            played("mirror", copy, problems, whole=True)
+            if copy["first_s"] < .2:
+                problems.append(f"mirror: the clip began anew at {copy['first_s']:.2f} s")
+    if copy and playing([r for r in observer if r["event"] == "mirror moved"], clip):
+        problems.append("mirror: it walked off with the clip still playing")
+    if name not in ("new-order",) and not any(r["event"] == "mirror moved" for r in observer):
+        problems.append("mirror: the copy did not move on")
+    return out | dict(problems=problems, untested=untested)
+
+
+def verify_pair(artifacts, report, results, rows):
+    local = report["clients"]["owner"]["local"]
+    acts = report["acts"] = {}
+    for name in ACTS:
+        # the setup row of an act may still show the previous one
+        own, seen = ([r for r in rows[role] if r.get("act") == name and "ped" in r] for role in ("owner", "observer"))
+        acts[name] = judge(name, own, seen, local)
+    bottle = [r["ped"]["right_m"] for r in rows["owner"] if r.get("act") == "emote" and r.get("ped")]
+    report["emote_hand_m"] = [min(bottle), max(bottle)] if bottle else None
+    report["probes"] = {role: result["verdict"] for role, result in results.items()}
+    for role in rows:
+        for shot in (artifacts / role).glob("*.shot"):
+            shot.replace(shot.with_suffix(".bmp"))
+    report["step"] = "acts"
+    failed = [f"{name}: {act['problems'][0]}" for name, act in acts.items() if act["problems"]]
+    incomplete = [role for role, verdict in report["probes"].items() if verdict != "PASS"]
+    if failed or incomplete:
+        report.update(verdict="FAIL", actual="; ".join(failed) or f"probe incomplete: {incomplete}")
+    else:
+        report.update(verdict="PASS", actual=f"{len(acts)} acts as expected, untested: "
+                      f"{sum(len(act['untested']) for act in acts.values())}")

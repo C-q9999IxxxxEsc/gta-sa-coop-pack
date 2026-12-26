@@ -1,0 +1,151 @@
+// The native side of the sip, GTA SA 1.0 US. Every address used here is in docs/lively-peds.md ("Native access"):
+// change both together.
+#include "game_sa.h"
+
+#include <windows.h>
+
+#include <cstring>
+#include <initializer_list>
+
+#include "entities/ped/PedTasks.h"
+#include "shared/game/Anim.h"
+
+// What Anim.h needs of the core's Game.cpp. The tables are read from the game's own code: limit adjusters move them.
+namespace game {
+namespace {
+uint32_t ImmAfter(uintptr_t at, std::initializer_list<uint8_t> op, uint32_t own) {
+    return std::memcmp((const void*)at, op.begin(), op.size()) ? own : Ref<uint32_t>(at + op.size());
+}
+}  // namespace
+CPed* GetPed(int handle) { return handle < 0 ? nullptr : Call<0x54FF90, CPed*>(handle); }
+void RequestModel(int model, int flags) { Call<0x4087E0>(model, flags); }
+int IfpBase() {
+    uint32_t v = ImmAfter(0x408A76, {0x81, 0xFE}, 25575);
+    return v >= 25575 && v <= 0x40000 ? (int)v : 25575;
+}
+uintptr_t AnimBlocksTable() { return ImmAfter(0x4D39A5, {0x2D}, 0xB5D4A0); }
+uintptr_t AnimationsTable() { return ImmAfter(0x4CDE57, {0x8D, 0x04, 0xC5}, 0xB4EA40); }
+}  // namespace game
+
+namespace lively {
+namespace {
+using namespace game;
+namespace pedtasks = coop::pedtasks;
+
+constexpr int kResponseSlot = 1;
+constexpr int kCrossRoad = 227;  // the wander's child
+constexpr float kBlend = 8.0f;
+
+CPoolHeader* TaskPool() { return Ref<CPoolHeader*>(0xB744A8); }
+constexpr size_t kTaskSize = 0x80;
+
+void* Manager(CPed* ped) { return (uint8_t*)ped->Intelligence() + 4; }
+void* TaskIn(CPed* ped, int slot) { return Field<void*>(Manager(ped), 4 * slot); }
+int TypeOf(void* task) { return task ? CallVirtual<4, int>(task) : kNoTask; }
+
+TaskRef RefOf(void* task) {
+    auto* pool = TaskPool();
+    if (!task || !pool) return {};
+    size_t index = ((uint8_t*)task - pool->objects) / kTaskSize;
+    return {(uint32_t)(uintptr_t)task, index < (size_t)pool->size ? pool->byteMap[index] : -1};
+}
+
+CPed* Usable(int32_t handle) {
+    auto* ped = GetPed(handle);
+    return ped && ped->Intelligence() ? ped : nullptr;
+}
+
+int BlockOf(Clip clip) {
+    for (int i = 0, n = Ref<int32_t>(0xB4EA30); i < n; ++i)
+        if (!_stricmp((const char*)anim::Block(i), probe::BlockName(clip))) return i;
+    return -1;
+}
+uint32_t KeyOf(Clip clip) { return Call<0x53CF30, uint32_t>(probe::ClipName(clip)); }  // CKeyGen::GetUppercaseKey
+
+// Puts the task into slot 1, which the caller found empty or holding our own task.
+bool Respond(CPed* ped, void* task) {
+    if (!task) return false;
+    CallMethod<0x681AF0>(Manager(ped), task, kResponseSlot, false);  // CTaskManager::SetTask
+    return true;
+}
+
+}  // namespace
+
+bool NativeGame::Bind() {
+    if (api) return true;
+    HMODULE client = GetModuleHandleA("coop.asi");
+    if (!client) client = GetModuleHandleA("coop.dll");
+    if (client) api = ambient::Bind(reinterpret_cast<ambient::GetApi>(
+                    reinterpret_cast<void*>(GetProcAddress(client, "CoopGetAmbientPedApiV1"))));
+    return api != nullptr;
+}
+
+void NativeGame::Frame(ambient::Frame* out) {
+    *out = {};
+    if (Bind()) api->frame(out);
+}
+
+bool NativeGame::Resolve(int32_t handle, ambient::Ped* out) { return Bind() && api->resolve(handle, out); }
+
+bool NativeGame::Read(int32_t handle, Look* out) {
+    auto* ped = Usable(handle);
+    auto* pool = TaskPool();
+    if (!ped || !pool) return false;
+    *out = {};
+    for (int i = 0; i < 5; ++i) out->primary[i] = TypeOf(TaskIn(ped, i));
+    for (int i = 0; i < 6; ++i) out->secondary[i] = TypeOf(TaskIn(ped, 5 + i));
+    out->response = RefOf(TaskIn(ped, kResponseSlot));
+    out->move = ped->MoveState();
+    void* walk = TaskIn(ped, 3) ? TaskIn(ped, 3) : TaskIn(ped, 4);
+    for (void* t = walk; t; t = CallVirtual<2, void*>(t))  // CTask::GetSubTask
+        if (TypeOf(t) == kCrossRoad) out->crossing = true;
+    for (auto& r : pedtasks::records)
+        if (r.ped == ped && (r.event || (r.task && r.task != walk))) out->scripted = true;
+    for (int i = 0; i < pool->size; ++i) out->freeTasks += pool->byteMap[i] < 0;
+    out->hazard = !ped->RwObject() || ped->IsInTheAir() ||
+                  (ped->PhysicalFlags() & (CPhysical::PF_SUBMERGED_IN_WATER | CPhysical::PF_TOUCHING_WATER));
+    return true;
+}
+
+bool NativeGame::Loaded(Clip clip) { return anim::Find(BlockOf(clip), KeyOf(clip)) != nullptr; }
+
+Playing NativeGame::Find(int32_t handle, Clip clip) {
+    auto* ped = Usable(handle);
+    if (!ped) return {};
+    int block = BlockOf(clip), b, i;
+    uint32_t key = KeyOf(clip);
+    for (void* a = anim::First(ped->RwObject()); a; a = anim::Next(a)) {
+        void* h = anim::Hierarchy(a);
+        if (anim::Locate(h, b, i) && b == block && anim::NameKey(h) == key && anim::BlendDelta(a) >= 0)
+            return {true, anim::CurrentTime(a), anim::TotalTime(h), anim::BlendAmount(a)};
+    }
+    return {};
+}
+
+bool NativeGame::Stand(int32_t handle, uint32_t ms) {
+    auto* ped = Usable(handle);
+    void* task = ped ? Call<0x61A5A0, void*>(0x20) : nullptr;  // CTask::operator new, null when the pool is full
+    if (task) CallMethod<0x62F310>(task, (int)ms, false, false, kBlend);  // CTaskSimpleStandStill
+    return Respond(ped, task);
+}
+
+bool NativeGame::Drink(int32_t handle, Clip clip) {
+    auto* ped = Usable(handle);
+    void* task = ped ? Call<0x61A5A0, void*>(0x64) : nullptr;
+    // CTaskSimpleRunNamedAnim: partial and fading out at its end. Time -1 plays it through; 0 would end it at once.
+    // Never looped, held on its last frame or uninterruptible: it has to end without us.
+    if (task)
+        CallMethod<0x61A990>(task, probe::ClipName(clip), probe::BlockName(clip), (int)(anim::F_PARTIAL | 0x8), kBlend, -1,
+                             false, false, false, false);
+    return Respond(ped, task);
+}
+
+void NativeGame::Abort(int32_t handle) {
+    auto* ped = Usable(handle);
+    void* task = ped ? TaskIn(ped, kResponseSlot) : nullptr;
+    if (!task) return;
+    CallVirtual<6, bool>(task, ped, 1 /* ABORT_PRIORITY_URGENT */, (void*)nullptr);  // CTask::MakeAbortable
+    CallMethod<0x681AF0>(Manager(ped), (void*)nullptr, kResponseSlot, false);
+}
+
+}  // namespace lively

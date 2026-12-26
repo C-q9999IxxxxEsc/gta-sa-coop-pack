@@ -41,7 +41,7 @@ struct FarOwner final : Scenario {
 
     int own = 0, ownAnnounced = 0, theirs = 0;  // eligible street peds here, without the test civilian
     uint32_t sampled = 0, held = 0;
-    bool moved = false, started = false;
+    bool moved = false, started = false, seenSent = false;
 
     // Barriers carry the run, the handle in the sender's game and the network ID (0: not announced).
     void Signal(const char* name) {
@@ -228,9 +228,12 @@ struct FarOwner final : Scenario {
             return true;
         });
         Dwell("aftermath", 3000);
-        Wait("finish", "observer told", 1000, [this] {
-            Signal("seen");
-            return true;
+        Wait("finish", "observer finishes aftermath", 15000, [this] {
+            if (!seenSent) {
+                seenSent = true;
+                Signal("seen");
+            }
+            return Signalled("observer-done");
         });
     }
 
@@ -283,7 +286,11 @@ struct FarOwner final : Scenario {
             return true;
         });
         Dwell("aftermath", 6000);
-        Wait("finish", "old owner saw the adopted civilian", 15000, [this] { return Signalled("seen"); });
+        Wait("finish", "old owner saw the adopted civilian", 15000, [this] {
+            if (!Signalled("seen")) return false;
+            Signal("observer-done");
+            return true;
+        });
     }
 
     void Reset() override {

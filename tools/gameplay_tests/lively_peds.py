@@ -17,7 +17,9 @@ ACTS = {
     "late-view": (0, {"completed"}),
 }
 COMPLETE = {name for name, (_, ends) in ACTS.items() if ends == {"completed"}}
-MAX_STEP_MS = 60       # the game moves an animation on by this much at most, however long the frame took
+# CTimer::UpdateVariables (0x5618D0) limits ms_fTimeStep to 3.0, and 0x535F94 gives the animations that times 0.02 s
+MAX_STEP_MS = 60
+RATE = .85, 1.15       # clip time per game time; 1.00 to 1.01 was measured
 END_SLACK = .15        # s, a tick and the fade at the end of a clip
 MIRROR_LAG = .5        # s between the owner's clip and the copy's at the same moment
 MIRROR_STOP_MS = 800   # for the copy to let a cut clip go
@@ -39,10 +41,12 @@ def progress(rows, clip):
         return None
     times = [r["ped"]["clip_s"] for r in seen]
     span = sum(min(b["game_ms"] - a["game_ms"], MAX_STEP_MS) for a, b in zip(seen, seen[1:])) / 1000
+    raw = (seen[-1]["game_ms"] - seen[0]["game_ms"]) / 1000
     origin = seen[0]["ped"]["pos"]
     return dict(first_s=times[0], last_s=max(times), total_s=seen[0]["ped"]["clip_total"],
                 samples=len(set(times)), blend=max(r["ped"]["blend"] for r in seen),
                 rate=round((max(times) - times[0]) / span, 3) if span else 0,
+                uncapped_rate=round((max(times) - times[0]) / raw, 3) if raw else 0,
                 starts=1 + sum(b < a - .25 for a, b in zip(times, times[1:])),
                 moved_m=round(max(math.dist(origin[:2], r["ped"]["pos"][:2]) for r in seen), 3),
                 from_tick=seen[0]["tick"], to_tick=seen[-1]["tick"])
@@ -52,7 +56,7 @@ def played(name, p, problems, *, whole):
     if not p:
         problems.append(f"{name}: the clip never played")
         return
-    if p["samples"] < 5 or not .7 <= p["rate"] <= 1.3:
+    if p["samples"] < 5 or not RATE[0] <= p["rate"] <= RATE[1]:
         problems.append(f"{name}: the clip did not advance normally ({p['samples']} positions, rate {p['rate']})")
     if p["starts"] != 1:
         problems.append(f"{name}: the clip began {p['starts']} times")

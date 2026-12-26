@@ -1,3 +1,4 @@
+import copy
 import tempfile
 import unittest
 from pathlib import Path
@@ -90,9 +91,22 @@ class SipEvidence(unittest.TestCase):
         hitch(owner)
         hitch(observer)
         self.assertEqual([p for p in self.judge("early-cut", owner, observer)["problems"] if "advance" in p], [])
+        slow = copy.deepcopy(observer)
+        for row in lively_peds.playing(slow, 0):
+            row["ped"]["clip_s"] *= .8
+        self.rejects("mirror: the clip did not advance", "early-cut", owner, slow)
         for row in lively_peds.playing(observer, 0)[3:]:
             row["ped"]["clip_s"] = .2
         self.rejects("mirror: the clip did not advance", "early-cut", owner, observer)
+
+    def test_too_slow_or_too_fast_a_clip_fails(self):
+        for factor in (.5, .8, 1.2):
+            for side, name in enumerate(("owner", "mirror")):
+                with self.subTest(factor=factor, side=name):
+                    rows = self.act("drink2-cold")
+                    for row in lively_peds.playing(rows[side], 0):
+                        row["ped"]["clip_s"] *= factor
+                    self.rejects(f"{name}: the clip did not advance", "drink2-cold", *rows)
 
     def test_new_id_only_when_nobody_was_near(self):
         for name, allowed in (("late-view", True), ("drink2-cold", False)):

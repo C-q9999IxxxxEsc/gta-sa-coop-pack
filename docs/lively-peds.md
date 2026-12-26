@@ -2,7 +2,7 @@
 
 An experiment: passers-by with something to do. So far it can play one interruptible sip, without a drink in the hand, on a civilian this game owns. Nothing starts by itself. The mod is off by default and not part of a release.
 
-**State:** the decisions are tested offline. Nothing on this page about behavior in the running game is confirmed until a [paired run](#test-it) is recorded here.
+**State:** on 2026-12-26 seven of the eight acts of the [paired test](#test-it) met their conditions in the game, once each, with the guest owning the walkers. `late-view`, the host as owner and repeated sips are not confirmed yet.
 
 ## How a sip runs
 
@@ -25,6 +25,7 @@ stateDiagram-v2
 - **The clip's clock decides.** A sip counts only if the animation itself reached its end. The time standing, the time in the slot and the clip's time are kept apart. An empty slot can also mean that an event cut the clip.
 - **Only our own task is removed.** It is recognised by its address and its pool slot's generation. If something else is in slot 1, the mod lets go.
 - **A changed world, owner, ID or a death:** the mod forgets the ped and touches nothing.
+- **An ID that comes and goes is no change.** The client takes a walker's network ID back when no other player is near, and gives a new one later. A sip goes on through that. Starting one on a walker without an ID needs `allowUnannounced`.
 - **Other players** see the clip through the client's normal pedestrian sync. The mod sends no packets.
 
 `VEND_Drink2_P` (left arm, 3.33 s) is the first choice because it leaves the right arm alone. `VEND_Drink_P` (both arms, 1.33 s) is the comparison. Which one looks better is open.
@@ -50,7 +51,7 @@ The first two need no game. The other two start two clients each, with the guest
 | `early-cut` | the clip's task aborted, and the ped goes on standing |
 | `late-view` | the observer comes back in the middle of the clip |
 
-The probe only records. [lively_peds.py](../tools/gameplay_tests/lively_peds.py) recomputes progress, lag, displacement and recovery from the samples of both clients, and lists what could not be tested. Both games run on one PC, so its clock can compare the two clips directly.
+The probe only records. [lively_peds.py](../tools/gameplay_tests/lively_peds.py) recomputes progress, lag, displacement and recovery from the samples of both clients, and lists what could not be tested. Both games run on one PC, so its clock can compare the two clips directly. The game moves a clip on by 60 ms at most in one frame, so the checker counts a longer frame as 60 ms.
 
 ## Native access
 

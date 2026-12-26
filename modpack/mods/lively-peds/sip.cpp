@@ -21,10 +21,10 @@ bool Hurt(const Look& look) { return look.primary[0] != kNoTask || look.primary[
 
 }  // namespace
 
-const char* Blocker(const ambient::Frame& f, const ambient::Ped& p, const Look& look) {
+const char* Blocker(const ambient::Frame& f, const ambient::Ped& p, const Look& look, bool allowUnannounced) {
     if (!Usable(f)) return "world";
     if (p.id.player || p.id.owner != f.local) return "not ours";
-    if (f.online && !p.id.netId) return "not announced";
+    if (f.online && !p.id.netId && !allowUnannounced) return "not announced";
     if (!p.alive) return "dead";
     if (!p.eligible || (p.type != kCivMale && p.type != kCivFemale)) return "not a civilian";
     if (!p.onFoot) return "vehicle";
@@ -41,7 +41,7 @@ const char* Blocker(const ambient::Frame& f, const ambient::Ped& p, const Look& 
     return nullptr;
 }
 
-bool Sip::Start(int32_t handle, Clip clip, uint32_t standMs) {
+bool Sip::Start(int32_t handle, Clip clip, uint32_t standMs, bool allowUnannounced) {
     ambient::Frame f{};
     ambient::Ped p{};
     if (state.phase != Phase::Idle) return false;
@@ -61,6 +61,7 @@ bool Sip::Start(int32_t handle, Clip clip, uint32_t standMs) {
     world = f.world;
     requestedAt = f.gameTime;
     ready = false;
+    unannounced = allowUnannounced;
     task = {};
     game.Log(state);
     return true;
@@ -89,8 +90,10 @@ void Sip::Tick() {
     // Another world: the handle and the task may name something else. Touch nothing.
     if (!f.ready || f.restarting || f.world != world) return Finish(End::WorldChanged);
     ambient::Ped p{};
+    // The ID comes and goes with the other players' distance, also during a sip: from or to 0 it is the same ped (its
+    // handle has a generation), and its next ID is a new one.
     if (!game.Resolve(state.handle, &p) || p.id.owner != state.owner || p.id.owner != f.local || p.id.player || !p.alive ||
-        (state.netId && p.id.netId != state.netId)) return Finish(End::Lost);
+        (state.netId && p.id.netId && p.id.netId != state.netId)) return Finish(End::Lost);
     state.netId = p.id.netId;
     Look look;
     if (!game.Read(state.handle, &look)) return Finish(End::Lost);
@@ -100,7 +103,7 @@ void Sip::Tick() {
 
 void Sip::Prepare(const ambient::Frame& f, const ambient::Ped& p, const Look& look) {
     state.prepareMs = f.gameTime - requestedAt;
-    const char* why = Blocker(f, p, look);
+    const char* why = Blocker(f, p, look, unannounced);
     if (!why && !game.Loaded(state.clip)) why = "clip loading";
     std::snprintf(state.blocker, sizeof(state.blocker), "%s", why ? why : "");
     if (why) {

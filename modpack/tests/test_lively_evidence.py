@@ -74,6 +74,37 @@ class SipEvidence(unittest.TestCase):
             row["ped"]["clip_s"] = .4
         self.rejects("mirror: the clip did not advance", "drink2-cold", owner, observer)
 
+    def test_long_frames_slow_the_clip_but_do_not_excuse_a_freeze(self):
+        """The game moves a clip on by 60 ms at most in one frame: 0.65 s took 1.4 s in the live run of 2026-12-26."""
+        def hitch(rows):
+            late = 0
+            for i, row in enumerate(rows):
+                if row["ped"] and row["ped"]["clip"] >= 0 and i % 5 == 0:
+                    late += 250
+                    for later in rows[i:]:
+                        if later["ped"] and later["ped"]["clip"] >= 0:
+                            later["ped"]["clip_s"] += .027
+                row["tick"] += late
+                row["game_ms"] += late
+        owner, observer = self.act("early-cut", stop=.7)
+        hitch(owner)
+        hitch(observer)
+        self.assertEqual([p for p in self.judge("early-cut", owner, observer)["problems"] if "advance" in p], [])
+        for row in lively_peds.playing(observer, 0)[3:]:
+            row["ped"]["clip_s"] = .2
+        self.rejects("mirror: the clip did not advance", "early-cut", owner, observer)
+
+    def test_new_id_only_when_nobody_was_near(self):
+        for name, allowed in (("late-view", True), ("drink2-cold", False)):
+            owner, observer = self.act(name, entry=1.2 if allowed else 0)
+            owner[0]["ped"]["net_id"] = 4
+            self.assertEqual(self.judge(name, owner, observer)["problems"] == [], allowed, name)
+        owner, observer = self.act("late-view", entry=1.2)
+        for row in observer:
+            if row["ped"]:
+                row["ped"]["net_id"] = 6
+        self.assertTrue(self.judge("late-view", owner, observer)["problems"])
+
     def test_missing_recovery_fails_though_the_mod_says_completed(self):
         owner, observer = self.act("drink2-cold")
         for row in owner:

@@ -53,12 +53,12 @@ public:
 };
 
 // Why this ped cannot start a sip now, null when it can.
-const char* Blocker(const ambient::Frame& frame, const ambient::Ped& ped, const Look& look);
+const char* Blocker(const ambient::Frame& frame, const ambient::Ped& ped, const Look& look, bool allowUnannounced = false);
 
 class Sip {
 public:
     explicit Sip(Game& game) : game(game) {}
-    bool Start(int32_t handle, Clip clip, uint32_t standMs);
+    bool Start(int32_t handle, Clip clip, uint32_t standMs, bool allowUnannounced = false);
     void Tick();
     void Cancel();  // disabled or unloaded: ends our own task, if it is still there
     const probe::State& State() const { return state; }
@@ -69,7 +69,7 @@ private:
     uint32_t world = 0, damageTime = 0;
     uint32_t requestedAt = 0, standAt = 0, clipAt = 0, seenAt = 0, movedAt = 0;  // game time
     uint32_t readyAt = 0;  // the last tick on which nothing blocked it
-    bool ready = false;
+    bool ready = false, unannounced = false;
     TaskRef task;
 
     void Prepare(const ambient::Frame& frame, const ambient::Ped& ped, const Look& look);

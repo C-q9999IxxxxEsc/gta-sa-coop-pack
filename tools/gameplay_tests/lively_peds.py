@@ -17,6 +17,7 @@ ACTS = {
     "late-view": (0, {"completed"}),
 }
 COMPLETE = {name for name, (_, ends) in ACTS.items() if ends == {"completed"}}
+MAX_STEP_MS = 60       # the game moves an animation on by this much at most, however long the frame took
 END_SLACK = .15        # s, a tick and the fade at the end of a clip
 MIRROR_LAG = .5        # s between the owner's clip and the copy's at the same moment
 MIRROR_STOP_MS = 800   # for the copy to let a cut clip go
@@ -37,7 +38,7 @@ def progress(rows, clip):
     if not seen:
         return None
     times = [r["ped"]["clip_s"] for r in seen]
-    span = (seen[-1]["tick"] - seen[0]["tick"]) / 1000
+    span = sum(min(b["game_ms"] - a["game_ms"], MAX_STEP_MS) for a, b in zip(seen, seen[1:])) / 1000
     origin = seen[0]["ped"]["pos"]
     return dict(first_s=times[0], last_s=max(times), total_s=seen[0]["ped"]["clip_total"],
                 samples=len(set(times)), blend=max(r["ped"]["blend"] for r in seen),
@@ -101,6 +102,8 @@ def judge(name, owner, observer, local):
 
     # one actor for the whole act, owned by the same player on both clients
     for role, rows in (("owner", owner), ("observer", observer)):
+        if name == "late-view":  # without an onlooker it has no ID, and then a new one: judge from the sip on
+            rows = [r for r in rows if r["ped"] and r["tick"] >= next((x["tick"] for x in owner if x["phase"]), 0)]
         actors = {(r["ped"]["owner"], r["ped"]["net_id"]) for r in rows if r["ped"] and r["ped"]["net_id"]}
         if actors - {(local, ended["sip_net"])}:
             problems.append(f"{role}: the actor changed: {sorted(actors)}")

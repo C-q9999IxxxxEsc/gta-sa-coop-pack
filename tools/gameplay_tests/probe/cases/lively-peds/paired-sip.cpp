@@ -72,8 +72,8 @@ std::string NativeBytes() {
 
 float BoneGap(CPed* ped, int a, int b) {
     CVector from, to;
-    CallMethod<0x5E4280>(ped, &from, a, false);  // CPed::GetBonePosition
-    CallMethod<0x5E4280>(ped, &to, b, false);
+    CallMethod<0x5E4280>(ped, &from, a, true);  // CPed::GetBonePosition; without the update it gives a fixed pose
+    CallMethod<0x5E4280>(ped, &to, b, true);
     return (from - to).Length();
 }
 }  // namespace
@@ -86,7 +86,7 @@ struct PairedSip final : Scenario {
     uint16_t net = 0;
     uint32_t sampledAt = 0, stepAt = 0, shotAt = 0;
     int ammoBefore = 0;
-    bool troubled = false, pictured = false, away = false, camera = false;
+    bool troubled = false, pictured = false, away = false, camera = false, renamed = false;
     Walk walk;
     CVector origin;
 
@@ -198,7 +198,7 @@ struct PairedSip final : Scenario {
         net = 0;
         walker = -1;
         shotAt = 0;
-        troubled = pictured = away = false;
+        troubled = pictured = away = renamed = false;
         walk = {};
         sip = {};
     }
@@ -209,18 +209,20 @@ struct PairedSip final : Scenario {
             if (act != i || !stepAt) Begin(i), stepAt = frame.now;
             if (walker < 0 && !Spawn(a.released)) return false;
             ambient::Ped p{};
-            if (!ambientBridge.resolve(walker, &p) || !p.id.netId || !p.eligible) return false;
+            if (!ambientBridge.resolve(walker, &p) || !p.eligible) return false;
             if (!net) {
+                if (!p.id.netId) return false;
                 net = p.id.netId;
                 Record("announced");
                 Signal(Name(i, "walker"));
             }
-            return Signalled(Name(i, "seen"));
+            // out of everyone's sight the client takes the ID back, and gives another one later
+            return Signalled(Name(i, "seen")) && (a.trouble == Trouble::LateView) == !p.id.netId;
         });
         Wait("sip", "the mod reports an end", 25000, [this, i, &a] {
             if (!stepAt) return false;
             if (!sip.sequence || sip.handle != walker) {
-                probe::Start request{sizeof(request), walker, a.standMs, a.clip};
+                probe::Start request{sizeof(request), walker, a.standMs, a.clip, a.trouble == Trouble::LateView};
                 bool taken = start(&request);
                 ReadSip();
                 Record("requested");
@@ -234,6 +236,12 @@ struct PairedSip final : Scenario {
             if (a.trouble == Trouble::LateView && !troubled && drinking && sip.clipTime > 0) {
                 troubled = true;
                 Signal(Name(i, "started"));
+            }
+            if (a.trouble == Trouble::LateView && troubled && !renamed && sip.netId) {
+                renamed = true;
+                net = sip.netId;
+                Record("announced again");
+                Signal(Name(i, "renamed"));
             }
             if (ped && !troubled && drinking && sip.clipTime >= kDisturbAt) {
                 if (a.trouble == Trouble::NewOrder) {
@@ -259,12 +267,14 @@ struct PairedSip final : Scenario {
             origin = ped ? ped->GetPosition() : CVector{};
             return true;
         });
-        Wait("recovery", "the walker moves on, or 12 s", 15000, [this, i] {
+        bool shot = a.trouble == Trouble::OwnerShot || a.trouble == Trouble::PeerShot || a.trouble == Trouble::ShotWhileStanding;
+        Wait("recovery", "the walker moves on, or 12 s", 15000, [this, i, shot] {
             PedState now;
             bool calm = now.Read(walker) && now.slots[0] < 0 && now.slots[1] < 0 && now.slots[2] < 0;
             bool walked = walk.Update(walker, calm, frame.gameTime, 1.5f, 800);
-            if (!walked && frame.now - stepAt < 12000) return false;
-            Record(walked ? "recovered" : "no recovery");
+            bool fled = shot && Ped() && frame.now - stepAt > 2500 && (Ped()->GetPosition() - origin).Length2D() > 5;
+            if (!walked && !fled && frame.now - stepAt < 12000) return false;
+            Record(walked ? "recovered" : fled ? "fled" : "no recovery");
             Signal(Name(i, "over"));
             return true;
         });
@@ -305,6 +315,7 @@ struct PairedSip final : Scenario {
             if (!Ped()) {
                 ambient::Ped p{};
                 walker = -1;
+                if (a.trouble == Trouble::LateView) Signalled(Name(i, "renamed"));
                 if (!away && ambientBridge.network(peer, net, &p)) {
                     walker = p.id.handle;
                     Record("mirrored");
@@ -343,6 +354,9 @@ struct PairedSip final : Scenario {
             start = (probe::StartFn)(void*)GetProcAddress(mod, "LivelyPedsStartV1");
             read = (probe::StateFn)(void*)GetProcAddress(mod, "LivelyPedsGetStateV1");
             if (!Expect(start && ReadSip(), "the mod's debug exports are off") || !fixture.Stream({kModel, kGunModel})) return false;
+            if (!stepAt) stepAt = frame.now;
+            if (frame.now - stepAt < 3000) return false;  // the loaded game fades in
+            stepAt = 0;
             Cmd(OP_GIVE_WEAPON_TO_CHAR).I(fixture.player).I(kGun).I(200).Run();
             Cmd(OP_SET_CURRENT_CHAR_WEAPON).I(fixture.player).I(kGun).Run();
             sip = {};

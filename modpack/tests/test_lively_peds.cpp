@@ -212,6 +212,14 @@ void Identity() {
         run.Ends(change == 4 ? End::WorldChanged : End::Lost);
         assert(run.game.aborts == 0 && run.game.reads == reads);  // nothing is touched
     }
+    // the other player goes away and comes back: no ID, then a new one, on the same ped
+    Run distance;
+    distance.Until(Phase::Drink);
+    distance.game.ped.id.netId = 0;
+    distance.Tick();
+    distance.game.ped.id.netId = 9;
+    distance.Ends(End::Completed);
+    assert(distance.State().netId == 9);
 }
 
 void Refusals() {
@@ -243,6 +251,9 @@ void Refusals() {
     blocked([](Fake& g) { g.frame.mission = 1; }, "world");
     blocked([](Fake& g) { g.ped.id.owner = 1; }, "not ours");
     blocked([](Fake& g) { g.ped.id.netId = 0; }, "not announced");
+    Fake alone;
+    alone.ped.id.netId = 0;
+    assert(!Blocker(alone.frame, alone.ped, alone.look, true));
     blocked([](Fake& g) { g.ped.type = 6; }, "not a civilian");
     blocked([](Fake& g) { g.ped.eligible = 0; }, "not a civilian");
     blocked([](Fake& g) { g.ped.onFoot = 0; }, "vehicle");

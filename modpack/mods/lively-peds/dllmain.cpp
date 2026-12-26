@@ -84,7 +84,7 @@ extern "C" {
 
 __declspec(dllexport) int __cdecl LivelyPedsStartV1(const lively::probe::Start* in) {
     if (!g_debug || !in || in->size != sizeof(*in) || in->clip > lively::Clip::VendDrink || in->standMs > 10000) return 0;
-    return g_sip.Start(in->handle, in->clip, in->standMs);
+    return g_sip.Start(in->handle, in->clip, in->standMs, in->allowUnannounced);
 }
 
 __declspec(dllexport) int __cdecl LivelyPedsGetStateV1(lively::probe::State* out) {

@@ -31,6 +31,7 @@ struct Start {
     int32_t handle;
     uint32_t standMs;  // keeps standing this long before the clip
     Clip clip;
+    uint8_t allowUnannounced;  // no other player is near enough to see it: its network ID is 0
 };
 
 // Clip time, stand-still and slot lifetime are apart on purpose: an empty slot does not prove a finished sip.

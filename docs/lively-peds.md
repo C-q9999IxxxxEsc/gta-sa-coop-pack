@@ -22,8 +22,14 @@ In Ganton a walker sometimes flees before its sip: civilians dislike gang member
 | `[DrinkBreak] AreaCellM` | `35` | Grid cell size in metres for area cooldowns (`10..200`). |
 | `[DrinkBreak] MinRangeM`, `MaxRangeM` | `4.0`, `38.0` | Distance band (m) from the local player (`MinRangeM`: `2.5..25`, `MaxRangeM`: `min+4..80`). |
 | `[DrinkBreak] Clip` | `0` | `0` = `VEND_Drink2_P` (left arm, 3.33 s), `1` = `VEND_Drink_P` (both arms, 1.33 s), `2` = alternate. |
-| `[Shopper] Enabled` | `0` | Experimental moving bag-carrying walker (`CJ_BS_BAG` 2663, Idlewood commercial strip `08:00..21:00`). Disabled by default (no stock one-handed carry partial anim). |
-| `[StreetCleaner] Enabled` | `0` | Experimental scheduled storefront cleaner (`CJ_MOP` 2712 + `INT_HOUSE/wash_up`, `05:00..09:00`, `G_MOD_DATA` spot lease). Disabled by default (missing stock broom model and sweeping clip). |
+| `[Shopper] Enabled` | `1` | Moving bag/briefcase walker (`CJ_BS_BAG` 2663 / `briefcase` 1210 + `C_LIVELY_PEDS/lp_carry_bag`, curated LS/SF/LV commercial zones `08:00..21:00`). |
+| `[StreetCleaner] Enabled` | `1` | Morning storefront cleaner (`CJ_MOP` 2712 + `C_LIVELY_PEDS/lp_sweep_loop`, curated LS/SF/LV spots `05:00..10:00`, `G_MOD_DATA` spot leases). |
+| `[SnackBreak] Enabled` | `1` | Daytime burger break (`FOOD/EAT_Burger` + `CJ_BURG_2`, `07:00..22:00`) and evening bottle break (`GANGS/drnkbr_prtl` + `CJ_BEAR_BOTTLE`, `17:00..04:00`). |
+| `[RainWalker] Enabled` | `1` | Outdoor rain-shielding walkers (`C_LIVELY_PEDS/lp_rain_shield`) during rain with clear overhead sky; ends on shelter, clear weather, or vehicle entry. |
+| `[StreetPause] Enabled` | `1` | Daytime phone check (`C_LIVELY_PEDS/lp_phone_check` + `cellphone` 330) and watch-check pause (`PLAYIDLES/time`, `07:00..22:00`). |
+| `[VendingUse] Enabled` | `1` | Silent vending-machine use (`VENDING/VEND_Use`) at curated outdoor vending spots (all hours, `G_MOD_DATA` spot leases). |
+| `[Roadwork] Enabled` | `1` | Single-worker curb maintenance (`C_LIVELY_PEDS/lp_work_dig` + `CJ_SHOVEL` 2228) at curated spots (`07:00..17:00`, `G_MOD_DATA` spot leases). |
+| `[Busker] Enabled` | `1` | Silent street performer (`RAPPING/RAP_B_Loop`) at curated plazas/promenades (`14:00..23:00`, `G_MOD_DATA` spot leases). |
 
 ## How selection and a sip run
 
@@ -139,7 +145,9 @@ All on the game thread, except LP-34, which runs once while the DLL loads (with 
 | LP-53 | read | `0xB74494` `VehiclePool` (0xA18 bytes each): `+0x36` type, `+0x14`/`+0x04` position, `+0x44` `MoveSpeed` | refuse spots obstructed by nearby (`< 3.2 m`) or approaching (`< 7.5 m`) vehicles | read only; pool size read dynamically | L0 |
 | LP-54 | read | `0xB70153` (`CClock::ms_nGameClockHours`), `0xB70152` (`CClock::ms_nGameClockMinutes`), 1 byte each | time-of-day gating for experimental shopper (`08:00..21:00`) and street cleaner (`05:00..09:00`) routines | read only; synced across clients by core `World.cpp` | L0 |
 | LP-55 | API | `CoopSendModPacket`, `CoopSetModPacketCallback` (`G_MOD_DATA`, tag `0x4C565044` `"LVPD"`) | cross-owner spot-lease coordination (`Claim`/`Release`, 16-byte versioned packet, lower-peer-wins tie-break) for experimental street cleaner | read/broadcast only when cleaner routine is active; callback cleared in `HotReloadShutdown` | L0 |
-| LP-56 | call | `0x4D4410` `CAnimManager::BlendAnimation`, `CAnimBlendAssociation` `+0x0E` (`m_nAnimGroup` = `-1`), `+0x1C` (`BlendDelta`), `+0x2E` (`Flags`) | blend and cleanly fade out custom partial overlay (`C_LIVELY_PEDS/lp_carry_bag`, loaded by `Emotes.cpp` from `coop/anims/lively_peds.ifp`) while walking | same call as `Peds.cpp` / `Anims.cpp`; clearing `+0x0E` allows `Peds.cpp::CaptureAnim` to replicate partial overlays while walking without touching primary slots | L0 |
+| LP-56 | call | `0x4D4410` `CAnimManager::BlendAnimation`, `CAnimBlendAssociation` `+0x0E` (`m_nAnimGroup` = `-1`), `+0x1C` (`BlendDelta`), `+0x2E` (`Flags`) | blend (`F_PARTIAL | F_SECONDARY | F_LOOPED`) and cleanly fade out custom partial overlays (`C_LIVELY_PEDS/lp_carry_bag`, `lp_rain_shield`, loaded by `Emotes.cpp` from `coop/anims/lively_peds.ifp`) while walking | same call as `Peds.cpp` / `Anims.cpp`; `F_SECONDARY` prevents walking mirror `SetMoveAnim` from fading the overlay, and `+0x0E = -1` lets `CaptureAnim` replicate it | L0 |
+| LP-57 | read | `0xC81324` (`CWeather::Rain`, float), `0xC81320` (`OldWeatherType`), `0xC8131C` (`NewWeatherType`) | detect rain weather for `[RainWalker]` | read only; synced across clients by core `World.cpp` | L0 |
+| LP-58 | call | `0x56A490` `CWorld::GetIsLineOfSightClear` (vertical ray `+1 m..+15 m`, buildings + objects) | confirm clear overhead sky for `[RainWalker]` and stop immediately under shelter/roofs | read only; same function used by `Emotes.cpp` | L0 |
 
 No inline hook, no patch of game code apart from LP-30, no packet and no script command.
 

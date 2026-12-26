@@ -24,7 +24,60 @@ constexpr float kClipSlackS = 0.05f;
 constexpr float kClipMovedS = 0.005f;
 
 constexpr PropSpec kShopperBagSpec{kShopperPropModel, 6 /* right hand */, 0.03f, 0.04f, -0.18f};
+constexpr PropSpec kBriefcaseSpec{kBriefcasePropModel, 6 /* right hand */, 0.03f, 0.04f, -0.20f};
 constexpr PropSpec kCleanerMopSpec{kCleanerPropModel, 6 /* right hand */, 0.05f, 0.05f, -0.20f};
+constexpr PropSpec kPhoneSpec{kPhonePropModel, 6 /* right hand */, 0.04f, 0.03f, 0.02f};
+constexpr PropSpec kShovelSpec{kShovelPropModel, 6 /* right hand */, 0.05f, 0.05f, -0.22f};
+constexpr PropSpec kBurgerSpec{kBurgerPropModel, 6 /* right hand */, 0.08f, 0.04f, 0.0f};
+constexpr PropSpec kBottleSpec{kBottlePropModel, 6 /* right hand */, 0.08f, 0.04f, 0.0f};
+
+// Curated commercial/shopping zones across Los Santos, San Fierro, and Las Venturas.
+constexpr ZoneBox kCommercialZones[] = {
+    {"Idlewood",  1915.0f,  2120.0f, -1820.0f, -1740.0f, 10.0f, 18.0f, false},
+    {"Rodeo",      410.0f,   560.0f, -1560.0f, -1340.0f, 12.0f, 38.0f, false},
+    {"DowntownLS", 1380.0f, 1560.0f, -1750.0f, -1580.0f, 10.0f, 18.0f, true},
+    {"QueensSF",  -2520.0f, -2280.0f,  100.0f,   420.0f, 28.0f, 42.0f, false},
+    {"StripLV",   1980.0f,  2260.0f,  1050.0f,  1950.0f,  8.0f, 16.0f, false},
+};
+
+// Curated morning street-cleaner spots (05:00..10:00).
+constexpr CleaningSpot kCleanerSpots[] = {
+    {1, {1946.0f, -1769.5f, 13.5f}, 6.0f, 2.0f, 2.5f, 4.0f, 5, 10},   // Idlewood storefront
+    {2, {2496.0f, -1660.0f, 13.3f}, 6.0f, 2.0f, 2.5f, 4.0f, 5, 10},   // Grove St sidewalk
+    {3, {1481.0f, -1710.0f, 13.5f}, 6.0f, 2.0f, 2.5f, 4.0f, 5, 10},   // Pershing Square
+    {4, {-2420.0f,  332.0f, 35.0f}, 6.0f, 2.0f, 2.5f, 4.0f, 5, 10},   // SF Queens
+    {5, {2030.0f,  1345.0f, 10.8f}, 6.0f, 2.0f, 2.5f, 4.0f, 5, 10},   // LV Strip
+};
+
+struct GallerySpot {
+    uint16_t spotId;
+    GalleryActKind kind;
+    ambient::Position pos;
+    float radiusM;
+    uint8_t startHour;
+    uint8_t endHour;
+};
+
+constexpr GallerySpot kGallerySpots[] = {
+    // Outdoor vending machine spots (all hours)
+    {11, GalleryActKind::VendingUse, {1937.0f, -1773.0f, 13.5f}, 5.0f, 0, 24},
+    {12, GalleryActKind::VendingUse, { 465.0f, -1495.0f, 30.8f}, 5.0f, 0, 24},
+    {13, GalleryActKind::VendingUse, {2025.0f,  1335.0f, 10.8f}, 5.0f, 0, 24},
+    // Single-worker daytime roadwork / curb maintenance (07:00..17:00)
+    {21, GalleryActKind::Roadwork,   {1968.0f, -1769.5f, 13.5f}, 5.5f, 7, 17},
+    {22, GalleryActKind::Roadwork,   {2255.0f, -1662.0f, 15.2f}, 5.5f, 7, 17},
+    {23, GalleryActKind::Roadwork,   {-2032.0f,  160.0f, 28.8f}, 5.5f, 7, 17},
+    // Silent street performers / buskers (14:00..23:00)
+    {31, GalleryActKind::Busker,     {1956.0f, -1769.5f, 13.5f}, 5.5f, 14, 23},
+    {32, GalleryActKind::Busker,     {1478.0f, -1670.0f, 14.0f}, 6.0f, 14, 23},
+    {33, GalleryActKind::Busker,     { 370.0f, -2045.0f,  7.8f}, 6.0f, 14, 23},
+    {34, GalleryActKind::Busker,     {2035.0f,  1545.0f, 10.8f}, 6.0f, 14, 23},
+};
+
+bool HourInWindow(uint8_t hour, uint8_t startHour, uint8_t endHour) {
+    if (startHour == 0 && endHour >= 24) return true;
+    return startHour < endHour ? (hour >= startHour && hour < endHour) : (hour >= startHour || hour < endHour);
+}
 
 bool Expired(uint32_t since, uint32_t now, uint32_t limit) { return now - since >= limit; }
 
@@ -57,6 +110,20 @@ bool WalkingWander(const Look& l) {
 
 }  // namespace
 
+bool ShopperConfig::InZone(const ambient::Position& p, bool* businessOut) const {
+    if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY && p.z >= minZ && p.z <= maxZ) {
+        if (businessOut) *businessOut = false;
+        return true;
+    }
+    for (const auto& z : kCommercialZones) {
+        if (z.Contains(p)) {
+            if (businessOut) *businessOut = z.business;
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---- SpotCoordinator ----
 
 void SpotCoordinator::Reset() {
@@ -84,7 +151,6 @@ bool SpotCoordinator::OnPacket(uint8_t fromPeer, uint8_t localPeer, const void* 
     if (pkt.kind == kSpotMsgClaim) {
         uint32_t ttl = std::clamp(pkt.leaseMs, 500u, kMaxLeaseMs);
         auto it = leases.find(pkt.spotId);
-        // If two remote peers claim, keep the lower peer ID (deterministic tie-break).
         if (it == leases.end() || pkt.ownerPeer <= it->second.ownerPeer) {
             leases[pkt.spotId] = {pkt.ownerPeer, pkt.seq, now + ttl};
         }
@@ -120,7 +186,7 @@ bool SpotCoordinator::HigherPeerClaims(uint16_t spotId, uint8_t localPeer, uint3
 
 // ---- Shopper ----
 
-bool Shopper::Start(int32_t handle, uint32_t durationMs, bool allowUnannounced, RoutineFault f) {
+bool Shopper::Start(int32_t handle, uint32_t durationMs, bool allowUnannounced, RoutineFault f, bool useBriefcase) {
     if (Active() || handle < 0) return false;
     ambient::Frame frame{};
     game.Frame(&frame);
@@ -149,6 +215,7 @@ bool Shopper::Start(int32_t handle, uint32_t durationMs, bool allowUnannounced, 
     unannounced = allowUnannounced;
     hasPrevPos = false;
     partialBlended = false;
+    briefcase = useBriefcase;
     prop = {};
     fault = f;
 
@@ -185,14 +252,14 @@ bool Shopper::Start(int32_t handle, uint32_t durationMs, bool allowUnannounced, 
     state.lastWalkGroup = look.walkGroup;
     model = look.model;
     damageTime = ped.damageTime;
-    game.PropLoaded(kShopperPropModel);
+    game.PropLoaded(briefcase ? kBriefcasePropModel : kShopperPropModel);
     return true;
 }
 
 bool Shopper::Clear(const ambient::Frame& frame) {
     if (!prop.object) return true;
     if (frame.restarting) return false;
-    if (fault == RoutineFault::KeepProp) return true;  // negative control: intentionally leak prop
+    if (fault == RoutineFault::KeepProp) return true;
     if (game.TakeBack(state.handle, prop))
         ++state.propsRemoved;
     else
@@ -261,6 +328,9 @@ void Shopper::Tick() {
     state.netId = ped.id.netId;
     state.owner = ped.id.owner;
 
+    const char* propName = briefcase ? kBriefcasePropModel : kShopperPropModel;
+    const PropSpec& spec = briefcase ? kBriefcaseSpec : kShopperBagSpec;
+
     if (state.phase == RoutinePhase::Prepare) {
         state.prepareMs = frame.gameTime - requestedAt;
         if (!config.InZone(ped.pos)) {
@@ -274,12 +344,12 @@ void Shopper::Tick() {
                 Finish(look.move > 4 ? RoutineEnd::Running : RoutineEnd::NotReady);
             return;
         }
-        if (!game.PropLoaded(kShopperPropModel)) {
+        if (!game.PropLoaded(propName)) {
             CopyBlocker(state.blocker, "bag loading");
             if (Expired(requestedAt, frame.gameTime, kPrepareLimitMs)) Finish(RoutineEnd::NotReady);
             return;
         }
-        if (!game.GiveProp(state.handle, kShopperBagSpec, &prop)) {
+        if (!game.GiveProp(state.handle, spec, &prop)) {
             Finish(RoutineEnd::NoProp);
             return;
         }
@@ -300,7 +370,6 @@ void Shopper::Tick() {
         return;
     }
 
-    // Phase::Active (moving bag carry; primary slots 0..4 and m_nAnimGroup untouched)
     state.activeMs = frame.gameTime - activeAt;
     state.lastWalkGroup = look.walkGroup;
     if (look.walkGroup != state.startWalkGroup || !WalkingWander(look)) state.gaitPreserved = 0;
@@ -328,7 +397,7 @@ void Shopper::Tick() {
 
     if (hasPrevPos) {
         float step = Dist2D(prevPos, ped.pos);
-        if (step < 3.0f) state.walkDistM += step;  // ignore teleports/warps
+        if (step < 3.0f) state.walkDistM += step;
     }
     prevPos = ped.pos;
     hasPrevPos = true;
@@ -336,6 +405,69 @@ void Shopper::Tick() {
     if (Expired(activeAt, frame.gameTime, carryMs)) {
         Finish(RoutineEnd::Completed);
     }
+}
+
+// ---- RainWalker ----
+
+bool RainWalker::Start(int32_t h, uint32_t maxDurationMs, bool allowUnannounced) {
+    if (active || h < 0) return false;
+    ambient::Frame frame{};
+    game.Frame(&frame);
+    if (!WorldOk(frame) || !game.IsRaining() || !game.ClearOverhead(h)) {
+        lastEnd = RoutineEnd::Unavailable;
+        return false;
+    }
+    ambient::Ped ped{};
+    Look look{};
+    if (!game.Resolve(h, &ped) || !game.Read(h, &look) || Blocker(frame, ped, look, allowUnannounced) != nullptr) {
+        lastEnd = RoutineEnd::NotReady;
+        return false;
+    }
+    if (!game.ClipLoaded(kShopperClipBlock, kRainClipName) ||
+        !game.BlendPartial(h, kShopperClipBlock, kRainClipName, true)) {
+        lastEnd = RoutineEnd::NoClip;
+        return false;
+    }
+    active = true;
+    unannounced = allowUnannounced;
+    handle = h;
+    model = look.model;
+    world = frame.world;
+    damageTime = ped.damageTime;
+    startedAt = frame.gameTime;
+    maxMs = maxDurationMs ? maxDurationMs : 15000;
+    lastEnd = RoutineEnd::None;
+    return true;
+}
+
+void RainWalker::Finish(RoutineEnd why) {
+    if (active) game.StopPartial(handle, kShopperClipBlock, kRainClipName);
+    active = false;
+    handle = -1;
+    lastEnd = why;
+}
+
+bool RainWalker::Cancel() {
+    if (!active) return true;
+    Finish(RoutineEnd::Unavailable);
+    return true;
+}
+
+void RainWalker::Tick() {
+    if (!active) return;
+    ambient::Frame frame{};
+    game.Frame(&frame);
+    if (frame.world != world) return Finish(RoutineEnd::WorldChanged);
+    if (!WorldOk(frame) || !game.IsRaining() || !game.ClearOverhead(handle)) return Finish(RoutineEnd::Unavailable);
+    ambient::Ped ped{};
+    Look look{};
+    if (!game.Resolve(handle, &ped) || !game.Read(handle, &look) || !IdentityOk(frame, ped, look, model))
+        return Finish(RoutineEnd::Lost);
+    if (look.primary[0] != kNoTask || look.primary[2] != kNoTask || ped.damageTime != damageTime)
+        return Finish(RoutineEnd::Danger);
+    if (look.move > 4) return Finish(RoutineEnd::Running);
+    if (look.armed || look.hazard || look.scripted || !WalkingWander(look)) return Finish(RoutineEnd::Replaced);
+    if (Expired(startedAt, frame.gameTime, maxMs)) Finish(RoutineEnd::Completed);
 }
 
 // ---- Cleaner ----
@@ -377,7 +509,7 @@ void Cleaner::BroadcastClaim(const ambient::Frame& frame) {
 
 void Cleaner::BroadcastRelease(const ambient::Frame& frame) {
     if (!claimBroadcasted) return;
-    if (fault == RoutineFault::KeepClaim) return;  // negative control: intentionally leak spot claim
+    if (fault == RoutineFault::KeepClaim) return;
     SpotPacket pkt{};
     pkt.version = kSpotProtoVersion;
     pkt.kind = kSpotMsgRelease;
@@ -396,6 +528,13 @@ bool Cleaner::Start(int32_t handle, uint16_t spotId, uint32_t sMs, bool allowUna
     ambient::Frame frame{};
     game.Frame(&frame);
     if (!WorldOk(frame)) return false;
+
+    for (const auto& s : kCleanerSpots) {
+        if (s.spotId == spotId) {
+            config.spot = s;
+            break;
+        }
+    }
 
     uint32_t seq = state.sequence + 1;
     uint32_t made = state.propsMade, rem = state.propsRemoved, gone = state.propsGone;
@@ -533,28 +672,19 @@ void Cleaner::Tick() {
     spots.Prune(frame.now);
     state.remoteClaimsSeen = spots.RemoteClaimsSeen();
 
-    if (frame.world != world) {
-        Finish(RoutineEnd::WorldChanged);
-        return;
-    }
-    if (!WorldOk(frame)) {
-        Finish(RoutineEnd::Unavailable, true);
-        return;
-    }
+    if (frame.world != world) return Finish(RoutineEnd::WorldChanged);
+    if (!WorldOk(frame)) return Finish(RoutineEnd::Unavailable, true);
 
     uint8_t hour = 12, minute = 0;
     game.Clock(&hour, &minute);
     if (!config.spot.InHours(hour)) {
         CopyBlocker(state.blocker, "outside hours");
-        Finish(RoutineEnd::OutsideHours, true);
-        return;
+        return Finish(RoutineEnd::OutsideHours, true);
     }
 
-    // Deterministic cross-owner contention resolution: lower peer ID wins.
     if (spots.LowerPeerClaims(state.spotId, frame.local, frame.now)) {
         CopyBlocker(state.blocker, "spot yielded");
-        Finish(RoutineEnd::SpotYielded, true);
-        return;
+        return Finish(RoutineEnd::SpotYielded, true);
     }
     if (claimBroadcasted && (spots.HigherPeerClaims(state.spotId, frame.local, frame.now) ||
                              Expired(renewAt, frame.now, config.renewMs))) {
@@ -563,10 +693,7 @@ void Cleaner::Tick() {
 
     ambient::Ped ped{};
     Look look{};
-    if (!game.Resolve(state.handle, &ped) || !game.Read(state.handle, &look)) {
-        Finish(RoutineEnd::Lost);
-        return;
-    }
+    if (!game.Resolve(state.handle, &ped) || !game.Read(state.handle, &look)) return Finish(RoutineEnd::Lost);
     state.netId = ped.id.netId;
     state.owner = ped.id.owner;
 
@@ -574,8 +701,7 @@ void Cleaner::Tick() {
         state.prepareMs = frame.gameTime - requestedAt;
         if (SpotOccupied(frame, state.handle)) {
             CopyBlocker(state.blocker, "spot occupied");
-            Finish(RoutineEnd::SpotOccupied);
-            return;
+            return Finish(RoutineEnd::SpotOccupied);
         }
         const char* why = Blocker(frame, ped, look, unannounced);
         if (!why && !game.ClipLoaded(kCleanerClipBlock, kCleanerClipName)) why = "clip loading";
@@ -589,20 +715,14 @@ void Cleaner::Tick() {
         if (!ready) {
             ready = true;
             readyAt = frame.gameTime;
-            return;  // 2 advancing ticks with empty primary slots 0..2
+            return;
         }
-        if (frame.gameTime == readyAt) return;
-        if (frame.now - claimAt < config.contentionMs) return;
+        if (frame.gameTime == readyAt || frame.now - claimAt < config.contentionMs) return;
 
-        if (!game.Stand(state.handle, standDurationMs + kStandExtraMs)) {
-            Finish(RoutineEnd::NotAssigned);
-            return;
-        }
+        if (!game.Stand(state.handle, standDurationMs + kStandExtraMs)) return Finish(RoutineEnd::NotAssigned);
         Look after{};
-        if (!game.Read(state.handle, &after) || after.primary[1] != kStandType || !after.response.address) {
-            Finish(RoutineEnd::NotAssigned);
-            return;
-        }
+        if (!game.Read(state.handle, &after) || after.primary[1] != kStandType || !after.response.address)
+            return Finish(RoutineEnd::NotAssigned);
         task = after.response;
         standAt = frame.gameTime;
         damageTime = ped.damageTime;
@@ -610,53 +730,37 @@ void Cleaner::Tick() {
         return;
     }
 
-    if (!IdentityOk(frame, ped, look, model)) {
-        Finish(RoutineEnd::Lost, !ped.eligible && ped.id.owner == frame.local && ped.alive);
-        return;
-    }
-    if (look.primary[0] != kNoTask || look.primary[2] != kNoTask || ped.damageTime != damageTime) {
-        Finish(RoutineEnd::Danger);
-        return;
-    }
+    if (!IdentityOk(frame, ped, look, model))
+        return Finish(RoutineEnd::Lost, !ped.eligible && ped.id.owner == frame.local && ped.alive);
+    if (look.primary[0] != kNoTask || look.primary[2] != kNoTask || ped.damageTime != damageTime)
+        return Finish(RoutineEnd::Danger);
 
     if (state.phase == RoutinePhase::Stand) {
         state.standMs = frame.gameTime - standAt;
-        if (look.response != task) {
-            Finish(look.primary[1] != kNoTask ? RoutineEnd::Replaced : RoutineEnd::StandEnded);
-            return;
-        }
+        if (look.response != task)
+            return Finish(look.primary[1] != kNoTask ? RoutineEnd::Replaced : RoutineEnd::StandEnded);
         if (look.move > 1) {
             if (Expired(standAt, frame.gameTime, kStandGraceMs + standDurationMs)) Finish(RoutineEnd::StandEnded, true);
             return;
         }
         if (state.standMs < standDurationMs) return;
-
         if (SpotOccupied(frame, state.handle)) {
             CopyBlocker(state.blocker, "spot occupied");
-            Finish(RoutineEnd::SpotOccupied, true);
-            return;
+            return Finish(RoutineEnd::SpotOccupied, true);
         }
         if (const char* why = PrePerformBlocker(frame, ped, look, unannounced)) {
             CopyBlocker(state.blocker, why);
-            Finish(RoutineEnd::NotReady, true);
-            return;
+            return Finish(RoutineEnd::NotReady, true);
         }
-        if (!game.GiveProp(state.handle, kCleanerMopSpec, &prop)) {
-            Finish(RoutineEnd::NoProp, true);
-            return;
-        }
+        if (!game.GiveProp(state.handle, kCleanerMopSpec, &prop)) return Finish(RoutineEnd::NoProp, true);
         ++state.propsMade;
         state.prop = prop.handle;
         state.propOut = 1;
-        if (!game.PlayClip(state.handle, kCleanerClipBlock, kCleanerClipName)) {
-            Finish(RoutineEnd::NotAssigned, true);
-            return;
-        }
+        if (!game.PlayClip(state.handle, kCleanerClipBlock, kCleanerClipName))
+            return Finish(RoutineEnd::NotAssigned, true);
         Look after{};
-        if (!game.Read(state.handle, &after) || after.primary[1] != kAnimType || !after.response.address) {
-            Finish(RoutineEnd::NotAssigned, true);
-            return;
-        }
+        if (!game.Read(state.handle, &after) || after.primary[1] != kAnimType || !after.response.address)
+            return Finish(RoutineEnd::NotAssigned, true);
         task = after.response;
         clipAt = frame.gameTime;
         seenAt = movedAt = 0;
@@ -664,37 +768,425 @@ void Cleaner::Tick() {
         return;
     }
 
-    // Phase::Active (cleaning animation + held CJ_MOP)
     state.activeMs = frame.gameTime - clipAt;
-    if (!game.Holds(state.handle, prop)) {
-        Finish(RoutineEnd::PropLost, true);
-        return;
-    }
+    if (!game.Holds(state.handle, prop)) return Finish(RoutineEnd::PropLost, true);
 
     Playing p = game.FindClip(state.handle, kCleanerClipBlock, kCleanerClipName);
     if (p.found && p.total > 0) {
-        if (!seenAt) {
-            seenAt = frame.gameTime;
-            movedAt = frame.gameTime;
-        }
+        if (!seenAt) seenAt = movedAt = frame.gameTime;
         if (p.time > state.clipTime + kClipMovedS) movedAt = frame.gameTime;
         state.clipTime = std::max(state.clipTime, p.time);
         state.clipTotal = p.total;
     }
-    if (state.clipTotal > 0 && state.clipTime + kClipSlackS >= state.clipTotal - kEndSlackS) {
-        Finish(RoutineEnd::Completed, true);
+    if (state.clipTotal > 0 && state.clipTime + kClipSlackS >= state.clipTotal - kEndSlackS)
+        return Finish(RoutineEnd::Completed, true);
+    if (look.response != task) return Finish(look.primary[1] != kNoTask ? RoutineEnd::Replaced : RoutineEnd::Cut);
+    if (!seenAt && Expired(clipAt, frame.gameTime, kAppearLimitMs)) return Finish(RoutineEnd::NoClip, true);
+    if (seenAt && Expired(movedAt, frame.gameTime, kFreezeLimitMs)) Finish(RoutineEnd::Frozen, true);
+}
+
+// ---- StationaryAct (Snack, Bottle, Phone/Watch, Vending, Roadwork, Busker) ----
+
+const char* StationaryAct::ClipBlock() const {
+    switch (kind) {
+        case GalleryActKind::SnackBurger:   return "FOOD";
+        case GalleryActKind::EveningBottle: return "GANGS";
+        case GalleryActKind::PhonePause:    return kShopperClipBlock;
+        case GalleryActKind::WatchPause:    return "PLAYIDLES";
+        case GalleryActKind::VendingUse:    return "VENDING";
+        case GalleryActKind::Roadwork:      return kCleanerClipBlock;
+        case GalleryActKind::Busker:        return "RAPPING";
+        default:                            return "";
+    }
+}
+
+const char* StationaryAct::ClipName() const {
+    switch (kind) {
+        case GalleryActKind::SnackBurger:   return "EAT_Burger";
+        case GalleryActKind::EveningBottle: return "drnkbr_prtl";
+        case GalleryActKind::PhonePause:    return kPhoneClipName;
+        case GalleryActKind::WatchPause:    return "time";
+        case GalleryActKind::VendingUse:    return "VEND_Use";
+        case GalleryActKind::Roadwork:      return kWorkClipName;
+        case GalleryActKind::Busker:        return "RAP_B_Loop";
+        default:                            return "";
+    }
+}
+
+bool StationaryAct::UsesProp(PropSpec* out) const {
+    switch (kind) {
+        case GalleryActKind::SnackBurger:   if (out) *out = kBurgerSpec; return true;
+        case GalleryActKind::EveningBottle: if (out) *out = kBottleSpec; return true;
+        case GalleryActKind::PhonePause:    if (out) *out = kPhoneSpec;  return true;
+        case GalleryActKind::Roadwork:      if (out) *out = kShovelSpec; return true;
+        default:                            return false;
+    }
+}
+
+void StationaryAct::BroadcastClaim(const ambient::Frame& frame) {
+    if (!spotId) return;
+    SpotPacket pkt{kSpotProtoVersion, kSpotMsgClaim, spotId, frame.local, 0, netId, seq, 8000};
+    game.SendModData(kSpotModTag, &pkt, sizeof(pkt));
+    claimHeld = true;
+    renewAt = frame.now;
+}
+
+void StationaryAct::BroadcastRelease(const ambient::Frame& frame) {
+    if (!claimHeld || !spotId) return;
+    SpotPacket pkt{kSpotProtoVersion, kSpotMsgRelease, spotId, frame.local, 0, netId, seq, 0};
+    game.SendModData(kSpotModTag, &pkt, sizeof(pkt));
+    claimHeld = false;
+}
+
+bool StationaryAct::Start(int32_t h, GalleryActKind k, uint16_t sid, uint32_t sMs, bool allowUnannounced) {
+    if (Active() || h < 0 || k == GalleryActKind::None) return false;
+    ambient::Frame frame{};
+    game.Frame(&frame);
+    if (!WorldOk(frame)) return false;
+    if (sid) {
+        spots.Prune(frame.now);
+        if (spots.IsClaimedByOther(sid, frame.now)) {
+            lastEnd = RoutineEnd::SpotClaimed;
+            return false;
+        }
+    }
+    ambient::Ped ped{};
+    Look look{};
+    if (!game.Resolve(h, &ped) || !game.Read(h, &look) || Blocker(frame, ped, look, allowUnannounced) != nullptr) {
+        lastEnd = RoutineEnd::NotReady;
+        return false;
+    }
+    ++seq;
+    kind = k;
+    handle = h;
+    model = look.model;
+    spotId = sid;
+    netId = ped.id.netId;
+    world = frame.world;
+    damageTime = ped.damageTime;
+    requestedAt = frame.gameTime;
+    claimAt = frame.now;
+    standMs = sMs;
+    clipTime = clipTotal = 0.0f;
+    ready = false;
+    unannounced = allowUnannounced;
+    claimHeld = false;
+    task = {};
+    prop = {};
+    lastEnd = RoutineEnd::None;
+    phase = RoutinePhase::Prepare;
+    if (spotId) BroadcastClaim(frame);
+    game.ClipLoaded(ClipBlock(), ClipName());
+    PropSpec ps{};
+    if (UsesProp(&ps)) game.PropLoaded(ps.modelName);
+    return true;
+}
+
+bool StationaryAct::Ours(const ambient::Frame& frame) {
+    ambient::Ped ped{};
+    Look look{};
+    return task.address && game.Resolve(handle, &ped) && game.Read(handle, &look) &&
+           IdentityOk(frame, ped, look, model) && look.response == task;
+}
+
+bool StationaryAct::Clear(const ambient::Frame& frame) {
+    if (!prop.object) return true;
+    if (frame.restarting) return false;
+    game.TakeBack(handle, prop);
+    prop = {};
+    return true;
+}
+
+void StationaryAct::Finish(RoutineEnd why, bool abort) {
+    ambient::Frame frame{};
+    game.Frame(&frame);
+    if (abort && Ours(frame)) game.Abort(handle);
+    Clear(frame);
+    BroadcastRelease(frame);
+    if (why == RoutineEnd::Completed) ++completedCount;
+    phase = RoutinePhase::Idle;
+    lastEnd = why;
+    task = {};
+}
+
+bool StationaryAct::Cancel() {
+    ambient::Frame frame{};
+    game.Frame(&frame);
+    if (Active()) {
+        if (Ours(frame)) game.Abort(handle);
+        if (!Clear(frame)) return false;
+        BroadcastRelease(frame);
+        phase = RoutinePhase::Idle;
+        lastEnd = RoutineEnd::Unavailable;
+        task = {};
+        return true;
+    }
+    BroadcastRelease(frame);
+    return Clear(frame);
+}
+
+void StationaryAct::Tick() {
+    if (!Active()) return;
+    ambient::Frame frame{};
+    game.Frame(&frame);
+    if (frame.world != world) return Finish(RoutineEnd::WorldChanged);
+    if (!WorldOk(frame)) return Finish(RoutineEnd::Unavailable, true);
+    if (spotId) {
+        spots.Prune(frame.now);
+        if (spots.LowerPeerClaims(spotId, frame.local, frame.now)) return Finish(RoutineEnd::SpotYielded, true);
+        if (claimHeld && (spots.HigherPeerClaims(spotId, frame.local, frame.now) || Expired(renewAt, frame.now, 3000)))
+            BroadcastClaim(frame);
+    }
+
+    ambient::Ped ped{};
+    Look look{};
+    if (!game.Resolve(handle, &ped) || !game.Read(handle, &look)) return Finish(RoutineEnd::Lost);
+    netId = ped.id.netId;
+
+    PropSpec ps{};
+    bool needsProp = UsesProp(&ps);
+
+    if (phase == RoutinePhase::Prepare) {
+        const char* why = Blocker(frame, ped, look, unannounced);
+        if (!why && !game.ClipLoaded(ClipBlock(), ClipName())) why = "clip loading";
+        if (!why && needsProp && !game.PropLoaded(ps.modelName)) why = "prop loading";
+        if (why) {
+            ready = false;
+            if (Expired(requestedAt, frame.gameTime, kPrepareLimitMs)) Finish(RoutineEnd::NotReady);
+            return;
+        }
+        if (!ready) {
+            ready = true;
+            readyAt = frame.gameTime;
+            return;
+        }
+        if (frame.gameTime == readyAt || (spotId && frame.now - claimAt < 150)) return;
+        if (!game.Stand(handle, standMs + kStandExtraMs)) return Finish(RoutineEnd::NotAssigned);
+        Look after{};
+        if (!game.Read(handle, &after) || after.primary[1] != kStandType || !after.response.address)
+            return Finish(RoutineEnd::NotAssigned);
+        task = after.response;
+        standAt = frame.gameTime;
+        damageTime = ped.damageTime;
+        phase = RoutinePhase::Stand;
         return;
     }
-    if (look.response != task) {
-        Finish(look.primary[1] != kNoTask ? RoutineEnd::Replaced : RoutineEnd::Cut);
+
+    if (!IdentityOk(frame, ped, look, model))
+        return Finish(RoutineEnd::Lost, !ped.eligible && ped.id.owner == frame.local && ped.alive);
+    if (look.primary[0] != kNoTask || look.primary[2] != kNoTask || ped.damageTime != damageTime)
+        return Finish(RoutineEnd::Danger);
+
+    if (phase == RoutinePhase::Stand) {
+        if (look.response != task)
+            return Finish(look.primary[1] != kNoTask ? RoutineEnd::Replaced : RoutineEnd::StandEnded);
+        if (look.move > 1) {
+            if (Expired(standAt, frame.gameTime, kStandGraceMs + standMs)) Finish(RoutineEnd::StandEnded, true);
+            return;
+        }
+        if (frame.gameTime - standAt < standMs) return;
+        if (PrePerformBlocker(frame, ped, look, unannounced) != nullptr) return Finish(RoutineEnd::NotReady, true);
+        if (needsProp && !game.GiveProp(handle, ps, &prop)) return Finish(RoutineEnd::NoProp, true);
+        if (!game.PlayClip(handle, ClipBlock(), ClipName())) return Finish(RoutineEnd::NotAssigned, true);
+        Look after{};
+        if (!game.Read(handle, &after) || after.primary[1] != kAnimType || !after.response.address)
+            return Finish(RoutineEnd::NotAssigned, true);
+        task = after.response;
+        clipAt = frame.gameTime;
+        seenAt = movedAt = 0;
+        phase = RoutinePhase::Active;
         return;
     }
-    if (!seenAt && Expired(clipAt, frame.gameTime, kAppearLimitMs)) {
-        Finish(RoutineEnd::NoClip, true);
-        return;
+
+    if (needsProp && !game.Holds(handle, prop)) return Finish(RoutineEnd::PropLost, true);
+    Playing p = game.FindClip(handle, ClipBlock(), ClipName());
+    if (p.found && p.total > 0) {
+        if (!seenAt) seenAt = movedAt = frame.gameTime;
+        if (p.time > clipTime + kClipMovedS) movedAt = frame.gameTime;
+        clipTime = std::max(clipTime, p.time);
+        clipTotal = p.total;
     }
-    if (seenAt && Expired(movedAt, frame.gameTime, kFreezeLimitMs)) {
-        Finish(RoutineEnd::Frozen, true);
+    if (clipTotal > 0 && clipTime + kClipSlackS >= clipTotal - kEndSlackS) return Finish(RoutineEnd::Completed, true);
+    if (look.response != task) return Finish(look.primary[1] != kNoTask ? RoutineEnd::Replaced : RoutineEnd::Cut);
+    if (!seenAt && Expired(clipAt, frame.gameTime, kAppearLimitMs)) return Finish(RoutineEnd::NoClip, true);
+    if (seenAt && Expired(movedAt, frame.gameTime, kFreezeLimitMs)) Finish(RoutineEnd::Frozen, true);
+}
+
+// ---- GalleryManager ----
+
+GalleryManager::GalleryManager(Game& g, SpotCoordinator& s, GalleryConfig cfg)
+    : game(g), spots(s), config(cfg), shopper(g), cleaner(g, s), rain(g), stationary(g, s) {
+    Configure(cfg);
+}
+
+void GalleryManager::Configure(GalleryConfig cfg) {
+    config = cfg;
+    auto sc = shopper.Config();
+    sc.enabled = cfg.shopperEnabled;
+    shopper.Configure(sc);
+    auto cc = cleaner.Config();
+    cc.enabled = cfg.cleanerEnabled;
+    cleaner.Configure(cc);
+}
+
+void GalleryManager::Disable() {
+    shopper.Cancel();
+    cleaner.Cancel();
+    rain.Cancel();
+    stationary.Cancel();
+    pedCooldowns.clear();
+}
+
+void GalleryManager::Reset() {
+    Disable();
+    spots.Reset();
+    lastScanAt = lastWalkerAt = lastStatAt = 0;
+    autoStarted = 0;
+}
+
+bool GalleryManager::IsPedOnCooldown(int32_t handle, uint32_t now) const {
+    auto it = pedCooldowns.find(handle);
+    return it != pedCooldowns.end() && static_cast<int32_t>(now - it->second) < 0;
+}
+
+void GalleryManager::Tick(int32_t drinkActiveHandle) {
+    shopper.Tick();
+    cleaner.Tick();
+    rain.Tick();
+    stationary.Tick();
+
+    ambient::Frame frame{};
+    game.Frame(&frame);
+    if (hasWorld && frame.world != world) {
+        Disable();
+        spots.Reset();
+    }
+    world = frame.world;
+    hasWorld = true;
+
+    if (!config.autoSelect || !WorldOk(frame)) return;
+    if (lastScanAt && frame.now - lastScanAt < config.scanIntervalMs) return;
+    lastScanAt = frame.now;
+    Scan(frame, drinkActiveHandle);
+}
+
+void GalleryManager::Scan(const ambient::Frame& frame, int32_t drinkActiveHandle) {
+    if (frame.local >= ambient::MaxPlayers) return;
+    const auto& me = frame.players[frame.local];
+    if (!me.present || !me.alive || me.area != 0 || me.wanted > 0) return;
+
+    uint32_t now = frame.now;
+    for (auto it = pedCooldowns.begin(); it != pedCooldowns.end();) {
+        if (static_cast<int32_t>(now - it->second) >= 0)
+            it = pedCooldowns.erase(it);
+        else
+            ++it;
+    }
+
+    uint32_t cap = std::max<uint32_t>(frame.slots, 140u);
+    if (enumBuf.size() < cap) enumBuf.resize(cap);
+    uint32_t n = game.Enumerate(enumBuf.data(), static_cast<uint32_t>(enumBuf.size()));
+
+    uint8_t hour = 12, minute = 0;
+    game.Clock(&hour, &minute);
+    bool raining = game.IsRaining();
+
+    bool canWalker = !shopper.Active() && !rain.Active() &&
+                     (!lastWalkerAt || now - lastWalkerAt >= config.minWalkerIntervalMs);
+    bool canStat = drinkActiveHandle < 0 && !cleaner.Active() && !stationary.Active() &&
+                   (!lastStatAt || now - lastStatAt >= config.minStationaryIntervalMs);
+
+    for (uint32_t i = 0; i < n && (canWalker || canStat); ++i) {
+        const auto& p = enumBuf[i];
+        int32_t h = p.id.handle;
+        if (p.id.owner != frame.local || !p.alive || !p.eligible || !p.onFoot || p.area != 0) continue;
+        if (h == drinkActiveHandle || h == shopper.ActiveHandle() || h == cleaner.ActiveHandle() ||
+            h == rain.ActiveHandle() || h == stationary.ActiveHandle() || IsPedOnCooldown(h, now))
+            continue;
+        float dist = Dist2D(p.pos, me.pos);
+        if (dist < config.minRangeM || dist > config.maxRangeM) continue;
+
+        Look look{};
+        if (!game.Read(h, &look) || Blocker(frame, p, look, true) != nullptr) continue;
+
+        // 1. Moving walker overlay (RainWalker during rain, else Shopper in curated commercial zones)
+        if (canWalker) {
+            if (config.rainEnabled && raining && game.ClearOverhead(h)) {
+                if (rain.Start(h, 15000, true)) {
+                    pedCooldowns[h] = now + config.pedCooldownMs;
+                    lastWalkerAt = now;
+                    ++autoStarted;
+                    canWalker = false;
+                    continue;
+                }
+            } else if (config.shopperEnabled && shopper.Config().InHours(hour)) {
+                bool business = false;
+                if (shopper.Config().InZone(p.pos, &business)) {
+                    bool useBrief = business || ((rrPick++ & 1u) != 0);
+                    if (shopper.Start(h, 15000, true, RoutineFault::None, useBrief) && shopper.Active()) {
+                        pedCooldowns[h] = now + config.pedCooldownMs;
+                        lastWalkerAt = now;
+                        ++autoStarted;
+                        canWalker = false;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 2. Stationary routine (curated spots first, then general street life)
+        if (canStat) {
+            // 2a. Curated morning cleaner spots
+            if (config.cleanerEnabled) {
+                for (const auto& cs : kCleanerSpots) {
+                    if (!cs.InHours(hour)) continue;
+                    if (std::fabs(p.pos.z - cs.pos.z) <= 3.0f && Dist2D(p.pos, cs.pos) <= cs.approachRadiusM) {
+                        if (cleaner.Start(h, cs.spotId, 350, true) && cleaner.Active()) {
+                            pedCooldowns[h] = now + config.pedCooldownMs;
+                            lastStatAt = now;
+                            ++autoStarted;
+                            canStat = false;
+                            break;
+                        }
+                    }
+                }
+                if (!canStat) continue;
+            }
+            // 2b. Curated vending / roadwork / busker spots
+            for (const auto& gs : kGallerySpots) {
+                bool enabled = (gs.kind == GalleryActKind::VendingUse && config.vendingEnabled) ||
+                               (gs.kind == GalleryActKind::Roadwork && config.roadworkEnabled) ||
+                               (gs.kind == GalleryActKind::Busker && config.buskerEnabled);
+                if (!enabled || !HourInWindow(hour, gs.startHour, gs.endHour)) continue;
+                if (std::fabs(p.pos.z - gs.pos.z) <= 3.0f && Dist2D(p.pos, gs.pos) <= gs.radiusM) {
+                    if (stationary.Start(h, gs.kind, gs.spotId, 350, true)) {
+                        pedCooldowns[h] = now + config.pedCooldownMs;
+                        lastStatAt = now;
+                        ++autoStarted;
+                        canStat = false;
+                        break;
+                    }
+                }
+            }
+            if (!canStat) continue;
+
+            // 2c. General outdoor street life (evening bottle, daytime snack, phone/watch pause)
+            GalleryActKind pick = GalleryActKind::None;
+            uint32_t slot = rrPick++ % 3;
+            if (config.snackEnabled && HourInWindow(hour, 17, 4) && slot == 0)
+                pick = GalleryActKind::EveningBottle;
+            else if (config.snackEnabled && HourInWindow(hour, 7, 22) && slot == 1)
+                pick = GalleryActKind::SnackBurger;
+            else if (config.pauseEnabled && HourInWindow(hour, 7, 22))
+                pick = (rrPick & 1u) ? GalleryActKind::PhonePause : GalleryActKind::WatchPause;
+
+            if (pick != GalleryActKind::None && stationary.Start(h, pick, 0, 350, true)) {
+                pedCooldowns[h] = now + config.pedCooldownMs;
+                lastStatAt = now;
+                ++autoStarted;
+                canStat = false;
+            }
+        }
     }
 }
 

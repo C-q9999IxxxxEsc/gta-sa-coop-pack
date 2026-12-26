@@ -38,7 +38,7 @@ struct Fake final : Game {
     float walkSpeedMps = 0.0f;
 
     uint8_t clockHour = 12, clockMinute = 0;
-    bool spotVehBlocked = false;
+    bool spotVehBlocked = false, raining = false, clearOverhead = true;
     int partialBlends = 0, partialStops = 0;
     std::vector<std::vector<uint8_t>> sentModPackets;
 
@@ -46,6 +46,8 @@ struct Fake final : Game {
         if (h) *h = clockHour;
         if (m) *m = clockMinute;
     }
+    bool IsRaining() override { return raining; }
+    bool ClearOverhead(int32_t) override { return clearOverhead; }
     bool BlendPartial(int32_t, const char*, const char*, bool) override {
         ++partialBlends;
         return true;
@@ -137,6 +139,13 @@ struct Fake final : Game {
         activeHandle = handle;
         if (takes) Put(Standing, 203);
         standUntil = frame.gameTime + ms;
+        return true;
+    }
+    bool PlayClip(int32_t, const char*, const char*) override {
+        if (!room) return false;
+        ++drinks;
+        Put(Drinking, 401);
+        time = 0;
         return true;
     }
     bool Play(int32_t, Clip) override {
@@ -952,7 +961,7 @@ void InstallAndLoadOrder() {
 }
 
 void ShopperCarryAndGait() {
-    assert(!ShopperConfig{}.enabled);  // unsupported routine stays disabled by default
+    assert(ShopperConfig{}.enabled);  // T14: enabled by default on curated commercial zones
     Fake g;
     g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
     g.ped.pos = {1946.0f, -1769.5f, 13.5f};  // Idlewood commercial strip
@@ -1048,7 +1057,7 @@ void ShopperExclusionsAndInterrupt() {
 }
 
 void CleanerSweepAndRelease() {
-    assert(!CleanerConfig{}.enabled);  // unsupported routine stays disabled by default
+    assert(CleanerConfig{}.enabled);  // T14: enabled by default at curated morning storefront spots
     Fake g;
     g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
     g.ped.pos = {1946.0f, -1769.5f, 13.5f};  // validated Idlewood storefront spot
@@ -1259,9 +1268,12 @@ void CustomIfpValidAndPartialCarry() {
     coop::anims::IfpInfo info;
     assert(coop::anims::CheckIfp(bytes.data(), bytes.size(), info));
     assert(info.block == "C_LIVELY_PEDS");
-    assert(info.anims.size() == 2);
+    assert(info.anims.size() == 5);
     assert(info.anims[0] == "lp_carry_bag");
     assert(info.anims[1] == "lp_sweep_loop");
+    assert(info.anims[2] == "lp_rain_shield");
+    assert(info.anims[3] == "lp_phone_check");
+    assert(info.anims[4] == "lp_work_dig");
 
     // 2. Shopper blends partial overlay on start and stops it cleanly on completion and danger
     Fake g;
@@ -1287,6 +1299,91 @@ void CustomIfpValidAndPartialCarry() {
     g.Advance(50);
     s.Tick();
     assert(s.State().end == probe::RoutineEnd::Danger && g.partialStops == 2);
+}
+
+void RainWalkerAndShelter() {
+    Fake g;
+    g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
+    g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+    RainWalker rw(g);
+    // Clear weather refused
+    g.raining = false;
+    assert(!rw.Start(77, 5000));
+    // Rain under roof refused
+    g.raining = true;
+    g.clearOverhead = false;
+    assert(!rw.Start(77, 5000));
+    // Rain with clear sky starts and stops immediately on entering shelter
+    g.clearOverhead = true;
+    assert(rw.Start(77, 5000) && rw.Active() && g.partialBlends == 1);
+    g.Advance(100);
+    rw.Tick();
+    assert(rw.Active());
+    g.clearOverhead = false;
+    g.Advance(100);
+    rw.Tick();
+    assert(!rw.Active() && rw.LastEnd() == probe::RoutineEnd::Unavailable && g.partialStops == 1);
+}
+
+void GalleryStationaryActs() {
+    const GalleryActKind kinds[] = {
+        GalleryActKind::SnackBurger, GalleryActKind::EveningBottle, GalleryActKind::PhonePause,
+        GalleryActKind::WatchPause,  GalleryActKind::VendingUse,    GalleryActKind::Roadwork,
+        GalleryActKind::Busker,
+    };
+    for (auto kind : kinds) {
+        Fake g;
+        g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        SpotCoordinator spots;
+        StationaryAct act(g, spots);
+        uint16_t sid = (kind == GalleryActKind::VendingUse || kind == GalleryActKind::Roadwork ||
+                        kind == GalleryActKind::Busker) ? 21 : 0;
+        assert(act.Start(77, kind, sid, 150, true));
+        for (int i = 0; i < 120 && act.Active(); ++i) {
+            g.Advance(50);
+            if (g.kind == Fake::Standing) g.look.move = 1;
+            act.Tick();
+        }
+        assert(!act.Active() && act.LastEnd() == probe::RoutineEnd::Completed && act.CompletedCount() == 1);
+        assert(!g.inWorld);  // prop cleaned up
+    }
+}
+
+void GalleryManagerAutoSchedule() {
+    // 1. Daytime commercial street auto-starts Shopper without touching DrinkBreak ped
+    {
+        Fake g;
+        g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 12;
+        SpotCoordinator spots;
+        GalleryManager gm(g, spots);
+        // Ped 77 busy with DrinkBreak -> skipped
+        g.Advance(2500);
+        gm.Tick(77);
+        assert(!gm.GetShopper().Active() && gm.AutoStarted() == 0);
+        // Free -> auto-starts Shopper
+        g.Advance(2500);
+        gm.Tick(-1);
+        assert(gm.GetShopper().Active() && gm.AutoStarted() == 1);
+        gm.Disable();
+        assert(!gm.GetShopper().Active() && !g.inWorld);
+    }
+    // 2. Morning cleaner spot auto-starts Cleaner at 06:00
+    {
+        Fake g;
+        g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        SpotCoordinator spots;
+        GalleryManager gm(g, spots);
+        g.Advance(2500);
+        gm.Tick(-1);
+        assert(gm.GetCleaner().Active() && gm.AutoStarted() == 1);
+        gm.Reset();
+        assert(!gm.GetCleaner().Active() && !g.inWorld);
+    }
 }
 
 }  // namespace
@@ -1325,5 +1422,8 @@ int main(int argc, char** argv) {
     if (run("cleaner-cross-owner-contention")) CleanerCrossOwnerContention();
     if (run("cleaner-fault-controls")) CleanerFaultControls();
     if (run("custom-ifp-valid-and-partial-carry")) CustomIfpValidAndPartialCarry();
+    if (run("rain-walker-and-shelter")) RainWalkerAndShelter();
+    if (run("gallery-stationary-acts")) GalleryStationaryActs();
+    if (run("gallery-manager-auto-schedule")) GalleryManagerAutoSchedule();
     return run.Result();
 }

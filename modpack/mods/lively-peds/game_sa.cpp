@@ -255,7 +255,9 @@ bool NativeGame::BlendPartial(int32_t handle, const char* blockName, const char*
     if (!ped || !ped->RwObject()) return false;
     void* h = anim::Find(BlockByName(blockName), KeyByName(clipName));
     if (!h) return false;
-    uint16_t flags = static_cast<uint16_t>(anim::F_PARTIAL | (looped ? anim::F_LOOPED : anim::F_AUTO_REMOVE));
+    // F_SECONDARY prevents CPed::SetMoveAnim on walking mirrors from fading out our partial overlay.
+    uint16_t flags = static_cast<uint16_t>(anim::F_PARTIAL | anim::F_SECONDARY |
+                                           (looped ? anim::F_LOOPED : anim::F_AUTO_REMOVE));
     void* a = anim::Blend(ped->RwObject(), h, flags, kBlend);  // LP-56
     if (!a) return false;
     Field<int16_t>(a, 0x0E) = -1;  // clear m_nAnimGroup so Peds.cpp::CaptureAnim replicates partial while walking
@@ -271,6 +273,23 @@ void NativeGame::StopPartial(int32_t handle, const char* blockName, const char* 
         void* h = anim::Hierarchy(a);
         if (anim::Locate(h, b, i) && b == block && anim::NameKey(h) == key) anim::FadeOut(a);
     }
+}
+
+bool NativeGame::IsRaining() {
+    float rain = Ref<float>(0xC81324);  // CWeather::Rain (LP-57)
+    int16_t oldW = Ref<int16_t>(0xC81320);
+    int16_t newW = Ref<int16_t>(0xC8131C);
+    return rain > 0.15f || oldW == 8 || oldW == 16 || newW == 8 || newW == 16;
+}
+
+bool NativeGame::ClearOverhead(int32_t handle) {
+    auto* ped = Usable(handle);
+    if (!ped) return false;
+    CVector p = ped->GetPosition();
+    CVector from{p.x, p.y, p.z + 1.0f};
+    CVector to{p.x, p.y, p.z + 15.0f};
+    // CWorld::GetIsLineOfSightClear (LP-58): buildings + objects overhead = sheltered
+    return Call<0x56A490, bool>(&from, &to, true, false, false, true, false, false, false);
 }
 
 void NativeGame::Abort(int32_t handle) {

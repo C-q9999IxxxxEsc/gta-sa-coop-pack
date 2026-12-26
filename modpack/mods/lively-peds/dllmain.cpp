@@ -24,8 +24,7 @@ bool g_enabled = false, g_debug = false, g_modCbRegistered = false;
 lively::NativeGame g_game;
 lively::Scheduler g_scheduler(g_game);
 lively::SpotCoordinator g_spots;
-lively::Shopper g_shopper(g_game);
-lively::Cleaner g_cleaner(g_game, g_spots);
+lively::GalleryManager g_gallery(g_game, g_spots);
 
 void __cdecl OnModPacket(uint8_t fromPeer, uint32_t modTag, const void* data, uint32_t len) {
     if (!g_enabled || modTag != lively::kSpotModTag) return;
@@ -53,8 +52,8 @@ void __cdecl Tick() {
     if (g_enabled) {
         EnsureModCallback();
         g_scheduler.Tick();
-        g_shopper.Tick();
-        g_cleaner.Tick();
+        int32_t drinkH = g_scheduler.State().phase != lively::Phase::Idle ? g_scheduler.State().handle : -1;
+        g_gallery.Tick(drinkH);
     }
 }
 
@@ -101,6 +100,20 @@ lively::Config ReadConfig(const std::string& ini) {
     cfg.maxRangeM = ReadFloat("DrinkBreak", "MaxRangeM", cfg.maxRangeM, ini);
     cfg.clipMode = static_cast<uint8_t>(GetPrivateProfileIntA("DrinkBreak", "Clip", cfg.clipMode, ini.c_str()));
     cfg.Clamp();
+
+    lively::GalleryConfig gcfg{};
+    gcfg.autoSelect = cfg.autoSelect;
+    gcfg.shopperEnabled = GetPrivateProfileIntA("Shopper", "Enabled", 1, ini.c_str()) != 0;
+    gcfg.cleanerEnabled = GetPrivateProfileIntA("StreetCleaner", "Enabled", 1, ini.c_str()) != 0;
+    gcfg.snackEnabled = GetPrivateProfileIntA("SnackBreak", "Enabled", 1, ini.c_str()) != 0;
+    gcfg.rainEnabled = GetPrivateProfileIntA("RainWalker", "Enabled", 1, ini.c_str()) != 0;
+    gcfg.pauseEnabled = GetPrivateProfileIntA("StreetPause", "Enabled", 1, ini.c_str()) != 0;
+    gcfg.vendingEnabled = GetPrivateProfileIntA("VendingUse", "Enabled", 1, ini.c_str()) != 0;
+    gcfg.roadworkEnabled = GetPrivateProfileIntA("Roadwork", "Enabled", 1, ini.c_str()) != 0;
+    gcfg.buskerEnabled = GetPrivateProfileIntA("Busker", "Enabled", 1, ini.c_str()) != 0;
+    gcfg.minRangeM = cfg.minRangeM;
+    gcfg.maxRangeM = cfg.maxRangeM;
+    g_gallery.Configure(gcfg);
     return cfg;
 }
 
@@ -188,14 +201,13 @@ __declspec(dllexport) int __cdecl LivelyPedsGetStatsV1(lively::probe::Stats* out
 __declspec(dllexport) int __cdecl LivelyPedsSetAutoV1(int enabled) {
     if (!g_enabled || !g_debug) return 0;
     g_scheduler.SetAuto(enabled != 0);
+    g_gallery.SetAuto(enabled != 0);
     return 1;
 }
 
 __declspec(dllexport) int __cdecl LivelyPedsResetV1() {
     if (!g_enabled || !g_debug) return 0;
-    g_shopper.Cancel();
-    g_cleaner.Cancel();
-    g_spots.Reset();
+    g_gallery.Reset();
     return g_scheduler.Reset();
 }
 
@@ -203,33 +215,37 @@ __declspec(dllexport) int __cdecl LivelyPedsShopperStartV1(const lively::probe::
     if (!g_enabled || !g_debug || !in || in->size != sizeof(*in) || in->carryMs > 60000 ||
         in->fault > lively::probe::RoutineFault::KeepClaim) return 0;
     EnsureModCallback();
-    return g_shopper.Start(in->handle, in->carryMs, in->allowUnannounced != 0, in->fault);
+    return g_gallery.GetShopper().Start(in->handle, in->carryMs, in->allowUnannounced != 0, in->fault);
 }
 
 __declspec(dllexport) int __cdecl LivelyPedsShopperStateV1(lively::probe::ShopperState* out) {
     if (!g_enabled || !g_debug || !out || out->size != sizeof(*out)) return 0;
-    *out = g_shopper.State();
+    *out = g_gallery.GetShopper().State();
     out->size = sizeof(*out);
     return 1;
 }
 
-__declspec(dllexport) int __cdecl LivelyPedsShopperCancelV1() { return g_enabled && g_debug && g_shopper.Cancel(); }
+__declspec(dllexport) int __cdecl LivelyPedsShopperCancelV1() {
+    return g_enabled && g_debug && g_gallery.GetShopper().Cancel();
+}
 
 __declspec(dllexport) int __cdecl LivelyPedsCleanerStartV1(const lively::probe::CleanerStart* in) {
     if (!g_enabled || !g_debug || !in || in->size != sizeof(*in) || in->standMs > 10000 ||
         in->fault > lively::probe::RoutineFault::KeepClaim) return 0;
     EnsureModCallback();
-    return g_cleaner.Start(in->handle, in->spotId, in->standMs, in->allowUnannounced != 0, in->fault);
+    return g_gallery.GetCleaner().Start(in->handle, in->spotId, in->standMs, in->allowUnannounced != 0, in->fault);
 }
 
 __declspec(dllexport) int __cdecl LivelyPedsCleanerStateV1(lively::probe::CleanerState* out) {
     if (!g_enabled || !g_debug || !out || out->size != sizeof(*out)) return 0;
-    *out = g_cleaner.State();
+    *out = g_gallery.GetCleaner().State();
     out->size = sizeof(*out);
     return 1;
 }
 
-__declspec(dllexport) int __cdecl LivelyPedsCleanerCancelV1() { return g_enabled && g_debug && g_cleaner.Cancel(); }
+__declspec(dllexport) int __cdecl LivelyPedsCleanerCancelV1() {
+    return g_enabled && g_debug && g_gallery.GetCleaner().Cancel();
+}
 
 // Development only: DevHotReload.asi calls these on the game thread and owns the tick.
 __declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() { return hotreload::kApiVersion; }
@@ -245,8 +261,7 @@ __declspec(dllexport) void __cdecl HotReloadOnConfigChanged(const hotreload::Hot
     if (!ctx) return;
     auto cfg = ReadConfig(HostPath(ctx, "LivelyPeds.ini"));
     if (!g_enabled) {
-        g_shopper.Cancel();
-        g_cleaner.Cancel();
+        g_gallery.Disable();
         g_spots.Reset();
         g_scheduler.Disable();
         LogStats("disabled");
@@ -259,16 +274,15 @@ __declspec(dllexport) void __cdecl HotReloadTick() {
     if (g_enabled) {
         EnsureModCallback();
         g_scheduler.Tick();
-        g_shopper.Tick();
-        g_cleaner.Tick();
+        int32_t drinkH = g_scheduler.State().phase != lively::Phase::Idle ? g_scheduler.State().handle : -1;
+        g_gallery.Tick(drinkH);
     }
 }
 
 // The DLL goes after this. The game's own code runs both tasks, so one that is no longer ours may stay.
 __declspec(dllexport) void __cdecl HotReloadShutdown() {
     g_enabled = false;
-    g_shopper.Cancel();
-    g_cleaner.Cancel();
+    g_gallery.Disable();
     g_spots.Reset();
     if (g_modCbRegistered) {
         g_game.SetModDataCallback(lively::kSpotModTag, nullptr);

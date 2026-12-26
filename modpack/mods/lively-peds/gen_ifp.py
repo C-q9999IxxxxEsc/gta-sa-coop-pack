@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Reproducible clean-room generator for LivelyPeds custom GTA SA ANP3 animations (lively_peds.ifp).
 
-Generates two original quaternion-keyframe clips in ANP3 compressed format (flags=1, type=3):
-  1. lp_carry_bag  (1.0 s, 4 right-arm bones): natural one-handed bag-carry partial overlay
-     with subtle walk bob, preserving the ped's native walkcycle on all other bones.
-  2. lp_sweep_loop (2.0 s, 12 upper-body/arm bones): back-and-forth two-handed sweeping/mopping
-     motion paired with stock CJ_MOP (model 2712).
+Generates five original quaternion-keyframe clips in ANP3 compressed format (flags=1, type=3):
+  1. lp_carry_bag   (1.0 s,  4 right-arm bones): natural one-handed bag/briefcase carry overlay.
+  2. lp_sweep_loop  (2.0 s, 12 upper-body/arm bones): back-and-forth sweeping/mopping with CJ_MOP.
+  3. lp_rain_shield (1.2 s,  4 right-arm bones): right forearm raised to shield brow in rain.
+  4. lp_phone_check (3.2 s,  6 head/right-arm bones): checking/holding cellphone (model 330).
+  5. lp_work_dig    (2.2 s, 12 upper-body/arm bones): steady maintenance/shovel work with CJ_SHOVEL.
 
 Zero third-party assets. Uses only Python stdlib.
 """
@@ -15,7 +16,7 @@ import struct
 
 BLOCK_NAME = "C_LIVELY_PEDS"
 
-# Quaternion helpers: (x, y, z, w)
+
 def q_norm(q):
     x, y, z, w = q
     n = math.sqrt(x * x + y * y + z * z + w * w)
@@ -59,11 +60,9 @@ def pack_keyframe_type3(q, time_s):
 
 
 def build_clip(name, bone_tracks):
-    """bone_tracks: list of (bone_name, bone_id, [(time_s, quat), ...])."""
     chunks = []
     frame_data_bytes = 0
     for bone_name, bone_id, keys in bone_tracks:
-        # Type 3 = compressed rotation-only keyframe (10 bytes each)
         header = pack_cstr(bone_name, 24) + struct.pack("<III", 3, len(keys), bone_id)
         kf_bytes = b"".join(pack_keyframe_type3(q, t) for t, q in keys)
         chunks.append(header + kf_bytes)
@@ -88,6 +87,22 @@ REST = {
     " R Hand":          (0.7444,  0.0361,  0.1340,  0.6528),
 }
 
+# Front-hold arm base (both arms naturally in front of torso, calibrated to GTA SA axes).
+FRONT_BASE = {
+    " Spine":           REST[" Spine"],
+    " Spine1":          REST[" Spine1"],
+    " Neck":            REST[" Neck"],
+    " Head":            REST[" Head"],
+    "Bip01 L Clavicle": (-0.6431, -0.0740, -0.7480, -0.1445),
+    " L UpperArm":      (-0.0800,  0.5300, -0.1150,  0.8360),
+    " L ForeArm":       ( 0.0000,  0.0000, -0.5200,  0.8540),
+    " L Hand":          (-0.7717, -0.0303,  0.0728,  0.6309),
+    "Bip01 R Clavicle": ( 0.6472,  0.0884, -0.7402, -0.1580),
+    " R UpperArm":      ( 0.1200, -0.5200, -0.0400,  0.8450),
+    " R ForeArm":       ( 0.0000,  0.0000, -0.6200,  0.7846),
+    " R Hand":          ( 0.7761, -0.0964, -0.1560,  0.6028),
+}
+
 BONE_IDS = {
     " Spine": 2, " Spine1": 3, " Neck": 4, " Head": 5,
     "Bip01 L Clavicle": 31, " L UpperArm": 32, " L ForeArm": 33, " L Hand": 34,
@@ -96,17 +111,9 @@ BONE_IDS = {
 
 
 def make_carry_bag():
-    """1.0 s looped partial overlay on 4 right-arm bones: arm naturally at side with subtle walk bob."""
-    dur = 1.0
-    steps = 12
+    dur, steps = 1.0, 12
     times = [dur * i / steps for i in range(steps + 1)]
-
-    def track(bname, fn):
-        base = REST[bname]
-        return (bname, BONE_IDS[bname], [(t, q_mul(base, fn(2.0 * math.pi * t / dur))) for t in times])
-
-    # Keep exact relaxed side-hanging rest pose on clavicle/upperarm/hand so arm stays naturally at the
-    # ped's side (no behind-back twist), with a slight elbow hold and gentle 1 Hz walk bob.
+    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(REST[b], fn(2.0 * math.pi * t / dur))) for t in times])
     return build_clip("lp_carry_bag", [
         track("Bip01 R Clavicle", lambda ph: q_euler(0.0, 0.0, 1.0 * math.sin(ph))),
         track(" R UpperArm",      lambda ph: q_euler(0.0, 0.0, -3.0 + 2.0 * math.sin(ph))),
@@ -116,32 +123,9 @@ def make_carry_bag():
 
 
 def make_sweep_loop():
-    """2.0 s back-and-forth sweeping/mopping loop on 12 upper-body & arm bones."""
-    dur = 2.0
-    steps = 24
+    dur, steps = 2.0, 24
     times = [dur * i / steps for i in range(steps + 1)]
-
-    # Front-hold arm base (both arms naturally in front of torso holding a long handle, calibrated to GTA SA axes).
-    front_base = {
-        " Spine":           REST[" Spine"],
-        " Spine1":          REST[" Spine1"],
-        " Neck":            REST[" Neck"],
-        " Head":            REST[" Head"],
-        "Bip01 L Clavicle": (-0.6431, -0.0740, -0.7480, -0.1445),
-        " L UpperArm":      (-0.0800,  0.5300, -0.1150,  0.8360),
-        " L ForeArm":       ( 0.0000,  0.0000, -0.5200,  0.8540),
-        " L Hand":          (-0.7717, -0.0303,  0.0728,  0.6309),
-        "Bip01 R Clavicle": ( 0.6472,  0.0884, -0.7402, -0.1580),
-        " R UpperArm":      ( 0.1200, -0.5200, -0.0400,  0.8450),
-        " R ForeArm":       ( 0.0000,  0.0000, -0.6200,  0.7846),
-        " R Hand":          ( 0.7761, -0.0964, -0.1560,  0.6028),
-    }
-
-    def track(bname, fn):
-        base = front_base[bname]
-        return (bname, BONE_IDS[bname], [(t, q_mul(base, fn(2.0 * math.pi * t / dur))) for t in times])
-
-    # GTA SA spine axes: X = axial twist (yaw), Z = forward pitch, Y = lateral bend (keep ~0).
+    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / dur))) for t in times])
     return build_clip("lp_sweep_loop", [
         track(" Spine",           lambda ph: q_euler(6.0 * math.sin(ph), 0.0, 5.0)),
         track(" Spine1",          lambda ph: q_euler(10.0 * math.sin(ph), 0.0, 6.0 + 1.5 * math.cos(2 * ph))),
@@ -158,15 +142,64 @@ def make_sweep_loop():
     ])
 
 
+def make_rain_shield():
+    """1.2 s looped partial overlay: right arm raised slightly forward/up shielding head in rain."""
+    dur, steps = 1.2, 12
+    times = [dur * i / steps for i in range(steps + 1)]
+    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / dur))) for t in times])
+    return build_clip("lp_rain_shield", [
+        track("Bip01 R Clavicle", lambda ph: q_euler(0.0, 0.0, -6.0 + 1.5 * math.sin(ph))),
+        track(" R UpperArm",      lambda ph: q_euler(0.0, 0.0, -32.0 + 2.5 * math.sin(ph))),
+        track(" R ForeArm",       lambda ph: q_euler(0.0, 0.0, -48.0 - 2.0 * math.sin(ph))),
+        track(" R Hand",          lambda ph: q_euler(0.0, 0.0, 10.0)),
+    ])
+
+
+def make_phone_check():
+    """3.2 s stationary pause: looking slightly down while holding cellphone (model 330) in right hand."""
+    dur, steps = 3.2, 16
+    times = [dur * i / steps for i in range(steps + 1)]
+    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / dur))) for t in times])
+    return build_clip("lp_phone_check", [
+        track(" Neck",            lambda ph: q_euler(3.0 * math.sin(ph), 0.0, 10.0)),
+        track(" Head",            lambda ph: q_euler(4.0 * math.sin(ph), 0.0, 12.0)),
+        track("Bip01 R Clavicle", lambda ph: q_euler(0.0, 0.0, -3.0)),
+        track(" R UpperArm",      lambda ph: q_euler(0.0, 0.0, -14.0 + 3.0 * math.sin(ph))),
+        track(" R ForeArm",       lambda ph: q_euler(0.0, 0.0, -36.0 - 4.0 * math.sin(ph))),
+        track(" R Hand",          lambda ph: q_euler(0.0, 0.0, 12.0 + 3.0 * math.cos(ph))),
+    ])
+
+
+def make_work_dig():
+    """2.2 s maintenance/roadwork loop on 12 upper-body bones paired with stock CJ_SHOVEL (2228)."""
+    dur, steps = 2.2, 22
+    times = [dur * i / steps for i in range(steps + 1)]
+    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / dur))) for t in times])
+    return build_clip("lp_work_dig", [
+        track(" Spine",           lambda ph: q_euler(4.0 * math.sin(ph), 0.0, 10.0 + 6.0 * math.sin(ph))),
+        track(" Spine1",          lambda ph: q_euler(5.0 * math.sin(ph), 0.0, 8.0 + 5.0 * math.sin(ph))),
+        track(" Neck",            lambda ph: q_euler(-3.0 * math.sin(ph), 0.0, 6.0)),
+        track(" Head",            lambda ph: q_euler(-3.0 * math.sin(ph), 0.0, 8.0)),
+        track("Bip01 R Clavicle", lambda ph: q_euler(0.0, 0.0, 5.0 * math.sin(ph))),
+        track(" R UpperArm",      lambda ph: q_euler(6.0 * math.sin(ph), 0.0, 14.0 * math.sin(ph))),
+        track(" R ForeArm",       lambda ph: q_euler(0.0, 0.0, -14.0 - 12.0 * math.sin(ph))),
+        track(" R Hand",          lambda ph: q_euler(0.0, 0.0, 8.0 * math.sin(ph))),
+        track("Bip01 L Clavicle", lambda ph: q_euler(0.0, 0.0, 5.0 * math.sin(ph))),
+        track(" L UpperArm",      lambda ph: q_euler(6.0 * math.sin(ph), 0.0, -10.0 * math.sin(ph))),
+        track(" L ForeArm",       lambda ph: q_euler(0.0, 0.0, -8.0 + 12.0 * math.sin(ph))),
+        track(" L Hand",          lambda ph: q_euler(0.0, 0.0, -8.0 * math.sin(ph))),
+    ])
+
+
 def generate(out_path):
-    clips = [make_carry_bag(), make_sweep_loop()]
+    clips = [make_carry_bag(), make_sweep_loop(), make_rain_shield(), make_phone_check(), make_work_dig()]
     body = pack_cstr(BLOCK_NAME, 24) + struct.pack("<I", len(clips)) + b"".join(clips)
     data = b"ANP3" + struct.pack("<I", len(body)) + body
     out_path.write_bytes(data)
-    return len(data)
+    return len(data), len(clips)
 
 
 if __name__ == "__main__":
     out = pathlib.Path(__file__).resolve().parent / "lively_peds.ifp"
-    nbytes = generate(out)
-    print(f"Wrote {out} ({nbytes} bytes, block={BLOCK_NAME}, clips=lp_carry_bag, lp_sweep_loop)")
+    nbytes, nclips = generate(out)
+    print(f"Wrote {out} ({nbytes} bytes, block={BLOCK_NAME}, {nclips} clips)")

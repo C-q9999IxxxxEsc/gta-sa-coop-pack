@@ -33,6 +33,11 @@ def launch(instance, save, suite, mod, artifacts, report, timeout):
                 if host.sha(installed) != report["sha256"]["plugin"]:
                     raise ValueError(f"{side}: binary changed during deployment")
                 (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
+                if suite.plugin == "LivelyPeds":
+                    ifp = host.ROOT / "modpack/mods/lively-peds/lively_peds.ifp"
+                    if ifp.exists():
+                        (game / "coop/anims").mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(ifp, game / "coop/anims/lively_peds.ifp")
             if host.sha(game / "coop.asi") != report["sha256"]["client"]:
                 raise ValueError(f"{side}: binary changed during deployment")
             (game / "warm.txt").touch()

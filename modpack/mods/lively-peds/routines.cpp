@@ -23,8 +23,8 @@ constexpr float kEndSlackS = 0.01f;
 constexpr float kClipSlackS = 0.05f;
 constexpr float kClipMovedS = 0.005f;
 
-constexpr PropSpec kShopperBagSpec{kShopperPropModel, 6 /* right hand */, 0.04f, 0.05f, -0.18f};
-constexpr PropSpec kCleanerMopSpec{kCleanerPropModel, 6 /* right hand */, 0.05f, 0.05f, 0.0f};
+constexpr PropSpec kShopperBagSpec{kShopperPropModel, 6 /* right hand */, 0.03f, 0.04f, -0.18f};
+constexpr PropSpec kCleanerMopSpec{kCleanerPropModel, 6 /* right hand */, 0.05f, 0.05f, -0.20f};
 
 bool Expired(uint32_t since, uint32_t now, uint32_t limit) { return now - since >= limit; }
 
@@ -148,6 +148,7 @@ bool Shopper::Start(int32_t handle, uint32_t durationMs, bool allowUnannounced, 
     model = -1;
     unannounced = allowUnannounced;
     hasPrevPos = false;
+    partialBlended = false;
     prop = {};
     fault = f;
 
@@ -204,6 +205,10 @@ bool Shopper::Clear(const ambient::Frame& frame) {
 void Shopper::Finish(RoutineEnd why) {
     ambient::Frame frame{};
     game.Frame(&frame);
+    if (partialBlended) {
+        game.StopPartial(state.handle, kShopperClipBlock, kShopperClipName);
+        partialBlended = false;
+    }
     Clear(frame);
     state.phase = RoutinePhase::Idle;
     state.end = why;
@@ -213,6 +218,10 @@ void Shopper::Finish(RoutineEnd why) {
 bool Shopper::Cancel() {
     ambient::Frame frame{};
     game.Frame(&frame);
+    if (partialBlended) {
+        game.StopPartial(state.handle, kShopperClipBlock, kShopperClipName);
+        partialBlended = false;
+    }
     if (Active()) {
         if (!Clear(frame)) return false;
         state.phase = RoutinePhase::Idle;
@@ -273,6 +282,9 @@ void Shopper::Tick() {
         if (!game.GiveProp(state.handle, kShopperBagSpec, &prop)) {
             Finish(RoutineEnd::NoProp);
             return;
+        }
+        if (game.ClipLoaded(kShopperClipBlock, kShopperClipName)) {
+            partialBlended = game.BlendPartial(state.handle, kShopperClipBlock, kShopperClipName, true);
         }
         ++state.propsMade;
         state.prop = prop.handle;

@@ -250,6 +250,29 @@ bool NativeGame::Play(int32_t handle, Clip clip) {
     return PlayClip(handle, probe::BlockName(clip), probe::ClipName(clip));
 }
 
+bool NativeGame::BlendPartial(int32_t handle, const char* blockName, const char* clipName, bool looped) {
+    auto* ped = Usable(handle);
+    if (!ped || !ped->RwObject()) return false;
+    void* h = anim::Find(BlockByName(blockName), KeyByName(clipName));
+    if (!h) return false;
+    uint16_t flags = static_cast<uint16_t>(anim::F_PARTIAL | (looped ? anim::F_LOOPED : anim::F_AUTO_REMOVE));
+    void* a = anim::Blend(ped->RwObject(), h, flags, kBlend);  // LP-56
+    if (!a) return false;
+    Field<int16_t>(a, 0x0E) = -1;  // clear m_nAnimGroup so Peds.cpp::CaptureAnim replicates partial while walking
+    return true;
+}
+
+void NativeGame::StopPartial(int32_t handle, const char* blockName, const char* clipName) {
+    auto* ped = Usable(handle);
+    if (!ped || !ped->RwObject()) return;
+    int block = BlockByName(blockName), b = -1, i = -1;
+    uint32_t key = KeyByName(clipName);
+    for (void* a = anim::First(ped->RwObject()); a; a = anim::Next(a)) {
+        void* h = anim::Hierarchy(a);
+        if (anim::Locate(h, b, i) && b == block && anim::NameKey(h) == key) anim::FadeOut(a);
+    }
+}
+
 void NativeGame::Abort(int32_t handle) {
     auto* ped = Usable(handle);
     void* task = ped ? TaskIn(ped, kResponseSlot) : nullptr;

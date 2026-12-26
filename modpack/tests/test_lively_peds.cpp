@@ -4,10 +4,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <vector>
 
 #include "NativeCases.h"
+#include "features/anims/Ifp.h"
 #include "routines.h"
 #include "scheduler.h"
 #include "sip.h"
@@ -37,12 +39,18 @@ struct Fake final : Game {
 
     uint8_t clockHour = 12, clockMinute = 0;
     bool spotVehBlocked = false;
+    int partialBlends = 0, partialStops = 0;
     std::vector<std::vector<uint8_t>> sentModPackets;
 
     void Clock(uint8_t* h, uint8_t* m) override {
         if (h) *h = clockHour;
         if (m) *m = clockMinute;
     }
+    bool BlendPartial(int32_t, const char*, const char*, bool) override {
+        ++partialBlends;
+        return true;
+    }
+    void StopPartial(int32_t, const char*, const char*) override { ++partialStops; }
     bool SpotVehicleBlocked(const ambient::Position&, float) override { return spotVehBlocked; }
     bool SendModData(uint32_t, const void* data, uint32_t len) override {
         const auto* b = static_cast<const uint8_t*>(data);
@@ -1243,6 +1251,44 @@ void CleanerFaultControls() {
     }
 }
 
+void CustomIfpValidAndPartialCarry() {
+    // 1. Validate generated lively_peds.ifp with core CheckIfp (exact same validator as Emotes.cpp)
+    std::ifstream f("modpack/mods/lively-peds/lively_peds.ifp", std::ios::binary);
+    assert(f.good());
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    coop::anims::IfpInfo info;
+    assert(coop::anims::CheckIfp(bytes.data(), bytes.size(), info));
+    assert(info.block == "C_LIVELY_PEDS");
+    assert(info.anims.size() == 2);
+    assert(info.anims[0] == "lp_carry_bag");
+    assert(info.anims[1] == "lp_sweep_loop");
+
+    // 2. Shopper blends partial overlay on start and stops it cleanly on completion and danger
+    Fake g;
+    g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
+    g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+    g.clockHour = 12;
+    g.walkSpeedMps = 1.4f;
+    Shopper s(g);
+    assert(s.Start(77, 1000));
+    for (int i = 0; i < 40 && s.Active(); ++i) {
+        g.Advance(50);
+        s.Tick();
+    }
+    assert(s.State().end == probe::RoutineEnd::Completed);
+    assert(g.partialBlends == 1 && g.partialStops == 1);
+
+    // Interruption stops partial overlay immediately
+    assert(s.Start(77, 5000));
+    g.Advance(50);
+    s.Tick();
+    assert(g.partialBlends == 2 && g.partialStops == 1);
+    g.look.primary[0] = 500;
+    g.Advance(50);
+    s.Tick();
+    assert(s.State().end == probe::RoutineEnd::Danger && g.partialStops == 2);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1278,5 +1324,6 @@ int main(int argc, char** argv) {
     if (run("cleaner-exclusions-and-occupied")) CleanerExclusionsAndOccupied();
     if (run("cleaner-cross-owner-contention")) CleanerCrossOwnerContention();
     if (run("cleaner-fault-controls")) CleanerFaultControls();
+    if (run("custom-ifp-valid-and-partial-carry")) CustomIfpValidAndPartialCarry();
     return run.Result();
 }

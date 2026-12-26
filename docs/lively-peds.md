@@ -139,6 +139,7 @@ All on the game thread, except LP-34, which runs once while the DLL loads (with 
 | LP-53 | read | `0xB74494` `VehiclePool` (0xA18 bytes each): `+0x36` type, `+0x14`/`+0x04` position, `+0x44` `MoveSpeed` | refuse spots obstructed by nearby (`< 3.2 m`) or approaching (`< 7.5 m`) vehicles | read only; pool size read dynamically | L0 |
 | LP-54 | read | `0xB70153` (`CClock::ms_nGameClockHours`), `0xB70152` (`CClock::ms_nGameClockMinutes`), 1 byte each | time-of-day gating for experimental shopper (`08:00..21:00`) and street cleaner (`05:00..09:00`) routines | read only; synced across clients by core `World.cpp` | L0 |
 | LP-55 | API | `CoopSendModPacket`, `CoopSetModPacketCallback` (`G_MOD_DATA`, tag `0x4C565044` `"LVPD"`) | cross-owner spot-lease coordination (`Claim`/`Release`, 16-byte versioned packet, lower-peer-wins tie-break) for experimental street cleaner | read/broadcast only when cleaner routine is active; callback cleared in `HotReloadShutdown` | L0 |
+| LP-56 | call | `0x4D4410` `CAnimManager::BlendAnimation`, `CAnimBlendAssociation` `+0x0E` (`m_nAnimGroup` = `-1`), `+0x1C` (`BlendDelta`), `+0x2E` (`Flags`) | blend and cleanly fade out custom partial overlay (`C_LIVELY_PEDS/lp_carry_bag`, loaded by `Emotes.cpp` from `coop/anims/lively_peds.ifp`) while walking | same call as `Peds.cpp` / `Anims.cpp`; clearing `+0x0E` allows `Peds.cpp::CaptureAnim` to replicate partial overlays while walking without touching primary slots | L0 |
 
 No inline hook, no patch of game code apart from LP-30, no packet and no script command.
 

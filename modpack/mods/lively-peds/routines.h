@@ -16,9 +16,11 @@ constexpr uint8_t kSpotMsgClaim = 1;
 constexpr uint8_t kSpotMsgRelease = 2;
 
 constexpr const char* kShopperPropModel = "CJ_BS_BAG";
+constexpr const char* kShopperClipBlock = "C_LIVELY_PEDS";
+constexpr const char* kShopperClipName = "lp_carry_bag";
 constexpr const char* kCleanerPropModel = "CJ_MOP";
-constexpr const char* kCleanerClipBlock = "INT_HOUSE";
-constexpr const char* kCleanerClipName = "wash_up";
+constexpr const char* kCleanerClipBlock = "C_LIVELY_PEDS";
+constexpr const char* kCleanerClipName = "lp_sweep_loop";
 
 struct SpotPacket {
     uint8_t version = kSpotProtoVersion;
@@ -112,7 +114,7 @@ private:
     probe::ShopperState state{};
     uint32_t world = 0, damageTime = 0, requestedAt = 0, activeAt = 0, carryMs = 15000;
     int model = -1;
-    bool unannounced = false, hasPrevPos = false;
+    bool unannounced = false, hasPrevPos = false, partialBlended = false;
     ambient::Position prevPos{};
     Drink prop{};
     probe::RoutineFault fault = probe::RoutineFault::None;

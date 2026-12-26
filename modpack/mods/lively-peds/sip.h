@@ -87,6 +87,8 @@ public:
     virtual bool ClipLoaded(const char*, const char*) { return Loaded(Clip::VendDrink2); }
     virtual Playing FindClip(int32_t handle, const char*, const char*) { return Find(handle, Clip::VendDrink2); }
     virtual bool PlayClip(int32_t handle, const char*, const char*) { return Play(handle, Clip::VendDrink2); }
+    virtual bool BlendPartial(int32_t, const char*, const char*, bool) { return true; }
+    virtual void StopPartial(int32_t, const char*, const char*) {}
     virtual bool PropLoaded(const char*) { return DrinkLoaded(); }
     virtual bool GiveProp(int32_t handle, const PropSpec&, Drink* out) { return Give(handle, out); }
     virtual bool SpotVehicleBlocked(const ambient::Position&, float) { return false; }

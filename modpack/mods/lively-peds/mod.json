@@ -23,6 +23,10 @@
     {
       "from": "build:LivelyPeds.asi",
       "to": "scripts/LivelyPeds.asi"
+    },
+    {
+      "from": "lively_peds.ifp",
+      "to": "coop/anims/lively_peds.ifp"
     }
   ],
   "configs": [

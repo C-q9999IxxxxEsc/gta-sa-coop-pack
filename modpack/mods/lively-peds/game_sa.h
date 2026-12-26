@@ -29,6 +29,8 @@ public:
     bool ClipLoaded(const char* block, const char* clip) override;
     Playing FindClip(int32_t handle, const char* block, const char* clip) override;
     bool PlayClip(int32_t handle, const char* block, const char* clip) override;
+    bool BlendPartial(int32_t handle, const char* block, const char* clip, bool looped) override;
+    void StopPartial(int32_t handle, const char* block, const char* clip) override;
     bool PropLoaded(const char* modelName) override;
     bool GiveProp(int32_t handle, const PropSpec& spec, Drink* out) override;
     bool SpotVehicleBlocked(const ambient::Position& pos, float radiusM) override;

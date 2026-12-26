@@ -57,7 +57,7 @@ struct LivelyRoutines : Scenario {
     int walker = -1;
     uint16_t net = 0;
     uint32_t sampledAt = 0, stepAt = 0;
-    bool shot = false;
+    bool shot = false, noIfpObserver = false, tookShot = false, camera = false;
     int watchModel = lively_routines::kBagModel;
     lively::probe::ShopperState sh{};
     lively::probe::CleanerState cl{};
@@ -111,15 +111,32 @@ struct LivelyRoutines : Scenario {
         pressAim = pressFire = 45;
     }
 
-    LivelyPair::Seen CleanerClip() const {
+    void LookAt() {
+        auto* ped = Ped();
+        if (!ped) return;
+        float h = ped->CurrentRotation() + 0.5f;
+        CVector p = ped->GetPosition();
+        camera = true;
+        Cmd(0x015F).F(p.x - std::sin(h) * 2.2f).F(p.y + std::cos(h) * 2.2f).F(p.z + 0.7f).F(0).F(0).F(0).Run();
+        Cmd(0x0160).F(p.x).F(p.y).F(p.z + 0.35f).I(2).Run();
+    }
+    void LookBack() {
+        if (camera) Cmd(0x02EB).Run();
+        camera = false;
+    }
+
+    LivelyPair::Seen RoutineClip() const {
         LivelyPair::Seen s;
         auto* ped = Ped();
         if (!ped) return s;
-        static const uint32_t key = Call<0x53CF30, uint32_t>("wash_up");
+        static const uint32_t keys[] = {Call<0x53CF30, uint32_t>("lp_sweep_loop"),
+                                        Call<0x53CF30, uint32_t>("lp_carry_bag")};
         for (void* a = anim::First(ped->RwObject()); a; a = anim::Next(a)) {
             auto* h = anim::Hierarchy(a);
-            if (!h || anim::NameKey(h) != key || (s.clip >= 0 && anim::BlendAmount(a) <= s.blend)) continue;
-            s = {0, anim::CurrentTime(a), anim::TotalTime(h), anim::BlendAmount(a), anim::BlendDelta(a)};
+            for (int c = 0; c < 2; ++c) {
+                if (!h || anim::NameKey(h) != keys[c] || (s.clip >= 0 && anim::BlendAmount(a) <= s.blend)) continue;
+                s = {c, anim::CurrentTime(a), anim::TotalTime(h), anim::BlendAmount(a), anim::BlendDelta(a)};
+            }
         }
         return s;
     }
@@ -159,7 +176,7 @@ struct LivelyRoutines : Scenario {
                 p3 = typeAt(3);
                 p4 = typeAt(4);
             }
-            auto clip = CleanerClip();
+            auto clip = RoutineClip();
             CVector rhand{};
             bool hasBone = false;
             if (ped->RwObject()) {
@@ -186,6 +203,52 @@ struct LivelyRoutines : Scenario {
             << ",\"gone\":" << cl.propsGone << ",\"csent\":" << cl.claimsSent << ",\"rsent\":" << cl.releasesSent
             << ",\"rseen\":" << cl.remoteClaimsSeen << ",\"blocker\":\"" << cl.blocker << "\"}";
         AppendProps(out, watchModel);
+    }
+
+    void RunNoIfp() {
+        noIfpObserver = true;
+        fixture.QuietStreet();
+        fixture.Teleport(Observer() ? lively_routines::kRodeoPeer : lively_routines::kRodeoOwner);
+        Cmd(0x01F0).I(0).Run();
+
+        Setup("arm", "arm owner with custom IFP; observer without mod/IFP", 15000, [this] {
+            if (!Observer()) {
+                HMODULE mod = GetModuleHandleA("LivelyPeds.asi");
+                if (!mod) return false;
+                setAuto = (lively::probe::SetAutoFn)(void*)GetProcAddress(mod, "LivelyPedsSetAutoV1");
+                resetMod = (lively::probe::ResetFn)(void*)GetProcAddress(mod, "LivelyPedsResetV1");
+                shopStart = (lively::probe::ShopperStartFn)(void*)GetProcAddress(mod, "LivelyPedsShopperStartV1");
+                shopState = (lively::probe::ShopperStateFn)(void*)GetProcAddress(mod, "LivelyPedsShopperStateV1");
+                shopCancel = (lively::probe::ShopperCancelFn)(void*)GetProcAddress(mod, "LivelyPedsShopperCancelV1");
+                cleanStart = (lively::probe::CleanerStartFn)(void*)GetProcAddress(mod, "LivelyPedsCleanerStartV1");
+                cleanState = (lively::probe::CleanerStateFn)(void*)GetProcAddress(mod, "LivelyPedsCleanerStateV1");
+                cleanCancel = (lively::probe::CleanerCancelFn)(void*)GetProcAddress(mod, "LivelyPedsCleanerCancelV1");
+                if (!Expect(setAuto && resetMod && shopStart && shopState && shopCancel && cleanStart && cleanState &&
+                                cleanCancel,
+                            "T6/T13 debug exports unavailable"))
+                    return false;
+                setAuto(0);
+                resetMod();
+                ReadShop();
+                ReadClean();
+            }
+            if (!stepAt) stepAt = frame.now;
+            if (frame.now - stepAt < 2500) return false;
+            stepAt = 0;
+            Signal("armed");
+            return true;
+        });
+        Wait("peer-armed", "both clients armed", 15000, [this] { return Signalled("armed"); });
+
+        AddShopperLive("shopper-walk", false, lively::probe::RoutineFault::None);
+        AddCleanerLive("cleaner-sweep", false, lively::probe::RoutineFault::None);
+
+        Wait("cleanup", "no-ifp acts completed cleanly", 5000, [this] {
+            LookBack();
+            ClearWalker();
+            if (resetMod) resetMod();
+            return Expect(true, "reset");
+        });
     }
 
     void RunAll() {
@@ -276,6 +339,8 @@ struct LivelyRoutines : Scenario {
             act = n;
             watchModel = lively_routines::kBagModel;
             shot = false;
+            tookShot = false;
+            LookBack();
             if (!stepAt) {
                 ClearWalker();
                 fixture.Teleport(Observer() ? lively_routines::kRodeoPeer : lively_routines::kRodeoOwner);
@@ -318,7 +383,16 @@ struct LivelyRoutines : Scenario {
                     shot = true;
                     Signal(n + "-shoot");
                 }
+                if (!shoot && fault == lively::probe::RoutineFault::None && !noIfpObserver &&
+                    sh.phase == lively::probe::RoutinePhase::Active) {
+                    LookAt();
+                    if (!tookShot && sh.activeMs >= 1000) {
+                        tookShot = true;
+                        core::RequestScreenshot("shopper-carry.shot", false, 1);
+                    }
+                }
                 if (sh.phase == lively::probe::RoutinePhase::Idle) {
+                    LookBack();
                     stepAt = 0;
                     Record("ended");
                     Signal(n + "-ended");
@@ -419,6 +493,8 @@ struct LivelyRoutines : Scenario {
             act = n;
             watchModel = lively_routines::kMopModel;
             shot = false;
+            tookShot = false;
+            LookBack();
             if (!stepAt) {
                 ClearWalker();
                 fixture.Teleport(Observer() ? lively_routines::kRodeoPeer : lively_routines::kRodeoOwner);
@@ -460,7 +536,16 @@ struct LivelyRoutines : Scenario {
                     shot = true;
                     Signal(n + "-shoot");
                 }
+                if (!shoot && fault == lively::probe::RoutineFault::None && !noIfpObserver &&
+                    cl.phase == lively::probe::RoutinePhase::Active) {
+                    LookAt();
+                    if (!tookShot && cl.activeMs >= 700) {
+                        tookShot = true;
+                        core::RequestScreenshot("cleaner-sweep.shot", false, 1);
+                    }
+                }
                 if (cl.phase == lively::probe::RoutinePhase::Idle) {
+                    LookBack();
                     stepAt = 0;
                     Record("ended");
                     Signal(n + "-ended");

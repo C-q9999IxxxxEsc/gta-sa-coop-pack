@@ -2,7 +2,9 @@
 
 An experiment: passers-by with something to do. So far it can play one interruptible sip, without a drink in the hand, on a civilian this game owns. Nothing starts by itself. The mod is off by default and not part of a release.
 
-**State:** on 2026-12-26 all eight acts of the [paired test](#test-it) passed in the game with the guest owning the walkers. With the host as owner seven passed; in `drink2-cold` the walker was already fleeing from something unknown, and the mod left it alone. In `late-view` the observer came back only 0.2 s into the clip; the test now waits until 1.2 s, which has not run yet. Many sips in a row are not tested.
+**State:** on 2026-12-26 all eight acts of the [paired test](#test-it) passed in the game, once with the guest and once with the host owning the walkers. The observer in `late-view` joined the clip at 1.4 to 1.5 s. Not tested: many sips in a row, a busy street, a hand-over or a disconnect during a sip, and other gameplay mods beside it.
+
+In Ganton a walker sometimes flees before its sip: civilians dislike gang members (event 37, source model 105, 8 m away). The mod then refuses with `reacting` and leaves the walker alone.
 
 ## How a sip runs
 

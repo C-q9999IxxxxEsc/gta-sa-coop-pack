@@ -31,6 +31,7 @@ DRINK = {
 }
 SCENARIOS = {"lively-peds/paired-sip": SIP, "lively-peds/paired-drink": DRINK}
 ROAM_SCENARIOS = {"lively-peds/paired-roam", "lively-peds/paired-far"}
+ROUTINE_SCENARIOS = {"lively-peds/paired-routines"}
 WITHOUT_MOD = {("lively-peds/paired-drink", "observer")}  # the client alone has to show the can
 ACTS = SIP | DRINK
 NEW_ID = {"late-view", "goes-away"}         # no onlooker for a while: the walker loses its ID and gets another
@@ -478,9 +479,206 @@ def verify_roam(artifacts, report, results, rows):
                       f"walk {out['walk_m']} m, skips {sum((out['stats'].get('skipped') or {}).values())})")
 
 
+def verify_routines(artifacts, report, results, rows):
+    own_all, obs_all = rows["owner"], rows["observer"]
+    acts = report["acts"] = {}
+    problems = []
+
+    def by_act(src, name):
+        return [r for r in src if r.get("act") == name]
+
+    def max_props(src):
+        return max((len(r.get("props") or []) for r in src), default=0)
+
+    def prop_hand_dists(src):
+        ds = []
+        for r in src:
+            ped = r.get("ped")
+            props = r.get("props") or []
+            if ped and "rhand" in ped and len(props) == 1:
+                ds.append(round(math.dist(props[0]["pos"], ped["rhand"]), 3))
+        return ds
+
+    def walk_disp(src):
+        pts = [r["ped"]["pos"] for r in src if r.get("ped") and r["ped"].get("wander") == WANDER]
+        if len(pts) < 2:
+            return 0.0
+        return round(math.dist(pts[0][:2], pts[-1][:2]), 3)
+
+    # 1-2. Shopper exclusions
+    for name, expected in (("shopper-night", "outside-hours"), ("shopper-outside", "outside-zone")):
+        o = by_act(own_all, name)
+        end = o[-1]["shop"]["end"] if o else None
+        p = []
+        if end != expected:
+            p.append(f"expected {expected}, got {end}")
+        if max_props(o) > 0:
+            p.append("prop created despite exclusion")
+        acts[name] = dict(end=end, problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    # 3. Shopper live moving carry
+    for name in ("shopper-walk",):
+        o, s = by_act(own_all, name), by_act(obs_all, name)
+        p = []
+        ended = [r for r in o if r.get("event") == "ended"]
+        post = [r for r in o if r.get("event") == "post"]
+        active_o = [r for r in o if r["shop"]["phase"] == 3]
+        st = ended[-1]["shop"] if ended else {}
+        if st.get("end") != "completed":
+            p.append(f"expected completed, got {st.get('end')}")
+        if not st.get("gait"):
+            p.append("gait not preserved")
+        if st.get("walk_m", 0) < 1.0:
+            p.append(f"walked only {st.get('walk_m', 0)} m during carry")
+        o_hand = prop_hand_dists(active_o)
+        s_hand = prop_hand_dists(s)
+        if not o_hand:
+            p.append("owner never saw bag prop")
+        if not s_hand:
+            p.append("observer never saw bag prop")
+        if max_props(o) > 1 or max_props(s) > 1:
+            p.append(f"duplicate bag prop (owner={max_props(o)}, obs={max_props(s)})")
+        if post and max_props(post[-3:]) > 0:
+            p.append("owner bag remained after completion")
+        if s and max_props(s[-3:]) > 0:
+            p.append("observer bag remained after completion")
+        rec_m = walk_disp(post)
+        if rec_m < 1.5:
+            p.append(f"recovery walk {rec_m} m < 1.5 m")
+        acts[name] = dict(end=st.get("end"), gait=st.get("gait"), carry_walk_m=st.get("walk_m"),
+                          recovery_m=rec_m, owner_hand_m=[min(o_hand), max(o_hand)] if o_hand else None,
+                          obs_hand_m=[min(s_hand), max(s_hand)] if s_hand else None, problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    # 4. Shopper interruption (shot)
+    for name in ("shopper-shot",):
+        o, s = by_act(own_all, name), by_act(obs_all, name)
+        p = []
+        ended = [r for r in o if r.get("event") == "ended"]
+        post = [r for r in o if r.get("event") == "post"]
+        end = ended[-1]["shop"]["end"] if ended else None
+        if end not in ("danger", "running", "replaced"):
+            p.append(f"expected danger/running interruption, got {end}")
+        if post and max_props(post[-3:]) > 0:
+            p.append("owner bag remained after shot")
+        if s and max_props(s[-3:]) > 0:
+            p.append("observer bag remained after shot")
+        acts[name] = dict(end=end, problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    # 5. Shopper negative control (KeepProp fault MUST be detected as leaked prop)
+    for name in ("shopper-fault-keep-bag",):
+        o = by_act(own_all, name)
+        post = [r for r in o if r.get("event") == "post"]
+        leaked = bool(post and max_props(post) >= 1 and post[0]["shop"]["prop_out"] == 1)
+        p = [] if leaked else ["negative control failed: leaked bag not observed"]
+        acts[name] = dict(fault_detected=leaked, problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    # 6-8. Cleaner exclusions & occupied spot
+    for name, expected in (("cleaner-afternoon", "outside-hours"), ("cleaner-outside", "outside-zone"),
+                           ("cleaner-occupied", "spot-occupied")):
+        o = by_act(own_all, name)
+        end = o[-1]["clean"]["end"] if o else None
+        p = []
+        if end != expected:
+            p.append(f"expected {expected}, got {end}")
+        if max_props(o) > 0:
+            p.append("mop created despite exclusion")
+        acts[name] = dict(end=end, problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    # 9. Cleaner live scheduled sweep
+    for name in ("cleaner-sweep",):
+        o, s = by_act(own_all, name), by_act(obs_all, name)
+        p = []
+        ended = [r for r in o if r.get("event") == "ended"]
+        post = [r for r in o if r.get("event") == "post"]
+        st = ended[-1]["clean"] if ended else {}
+        if st.get("end") != "completed":
+            p.append(f"expected completed, got {st.get('end')}")
+        if st.get("claim") != 0 or st.get("rsent", 0) < 1:
+            p.append("spot lease not released on completion")
+        own_clip = progress(o, 0)
+        obs_clip = progress(s, 0)
+        played("owner", own_clip, p, whole=True)
+        played("mirror", obs_clip, p, whole=True)
+        o_hand = prop_hand_dists([r for r in o if r["clean"]["phase"] == 3])
+        s_hand = prop_hand_dists(s)
+        if not o_hand:
+            p.append("owner never saw mop prop")
+        if not s_hand:
+            p.append("observer never saw mop prop")
+        if post and max_props(post[-3:]) > 0:
+            p.append("owner mop remained after sweep")
+        if s and max_props(s[-3:]) > 0:
+            p.append("observer mop remained after sweep")
+        rec_m = walk_disp(post)
+        if rec_m < 1.5:
+            p.append(f"recovery walk {rec_m} m < 1.5 m")
+        acts[name] = dict(end=st.get("end"), owner_clip=own_clip, mirror_clip=obs_clip, recovery_m=rec_m,
+                          owner_hand_m=[min(o_hand), max(o_hand)] if o_hand else None,
+                          obs_hand_m=[min(s_hand), max(s_hand)] if s_hand else None, problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    # 10. Cleaner interruption (shot)
+    for name in ("cleaner-shot",):
+        o, s = by_act(own_all, name), by_act(obs_all, name)
+        p = []
+        ended = [r for r in o if r.get("event") == "ended"]
+        post = [r for r in o if r.get("event") == "post"]
+        st = ended[-1]["clean"] if ended else {}
+        if st.get("end") not in ("danger", "replaced", "cut"):
+            p.append(f"expected danger interruption, got {st.get('end')}")
+        if st.get("claim") != 0:
+            p.append("spot claim not released after shot")
+        if post and max_props(post[-3:]) > 0:
+            p.append("owner mop remained after shot")
+        if s and max_props(s[-3:]) > 0:
+            p.append("observer mop remained after shot")
+        acts[name] = dict(end=st.get("end"), problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    # 11. Cleaner cross-owner simultaneous claim contention
+    for name in ("cleaner-contend",):
+        o, s = by_act(own_all, name), by_act(obs_all, name)
+        p = []
+        oe = [r for r in o if r.get("event") == "ended"]
+        se = [r for r in s if r.get("event") == "ended"]
+        o_end = oe[-1]["clean"]["end"] if oe else None
+        s_end = se[-1]["clean"]["end"] if se else None
+        both_done = (o_end == "completed" and s_end == "completed")
+        one_won = (o_end == "completed" and s_end in ("spot-claimed", "spot-yielded")) or (
+            s_end == "completed" and o_end in ("spot-claimed", "spot-yielded"))
+        if both_done or not one_won:
+            p.append(f"expected exactly one winner and one yield/reject, got owner={o_end}, observer={s_end}")
+        acts[name] = dict(owner_end=o_end, observer_end=s_end, problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    # 12. Cleaner negative control (KeepProp fault MUST be detected as leaked mop)
+    for name in ("cleaner-fault-keep-prop",):
+        o = by_act(own_all, name)
+        post = [r for r in o if r.get("event") == "post"]
+        leaked = bool(post and max_props(post) >= 1 and post[0]["clean"]["prop_out"] == 1)
+        p = [] if leaked else ["negative control failed: leaked mop not observed"]
+        acts[name] = dict(fault_detected=leaked, problems=p)
+        problems += [f"{name}: {x}" for x in p]
+
+    report["probes"] = {role: result["verdict"] for role, result in results.items()}
+    report["step"] = "routines"
+    incomplete = [role for role, verdict in report["probes"].items() if verdict != "PASS"]
+    if problems or incomplete:
+        report.update(verdict="FAIL", actual="; ".join(problems) or f"probe incomplete: {incomplete}")
+    else:
+        report.update(verdict="PASS", actual=f"{len(acts)} routine acts passed (shopper + cleaner)")
+
+
 def verify_pair(artifacts, report, results, rows):
     if report["scenario"] in ROAM_SCENARIOS:
         return verify_roam(artifacts, report, results, rows)
+    if report["scenario"] in ROUTINE_SCENARIOS:
+        return verify_routines(artifacts, report, results, rows)
     local = report["clients"]["owner"]["local"]
     acts = report["acts"] = {}
     for name in SCENARIOS[report["scenario"]]:

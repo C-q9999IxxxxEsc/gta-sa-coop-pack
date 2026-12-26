@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "NativeCases.h"
+#include "routines.h"
 #include "scheduler.h"
 #include "sip.h"
 
@@ -33,6 +34,27 @@ struct Fake final : Game {
     int stands = 0, drinks = 0, aborts = 0, reads = 0, nextStamp = 0;
     int32_t activeHandle = 77;
     float walkSpeedMps = 0.0f;
+
+    uint8_t clockHour = 12, clockMinute = 0;
+    bool spotVehBlocked = false;
+    std::vector<std::vector<uint8_t>> sentModPackets;
+
+    void Clock(uint8_t* h, uint8_t* m) override {
+        if (h) *h = clockHour;
+        if (m) *m = clockMinute;
+    }
+    bool SpotVehicleBlocked(const ambient::Position&, float) override { return spotVehBlocked; }
+    bool SendModData(uint32_t, const void* data, uint32_t len) override {
+        const auto* b = static_cast<const uint8_t*>(data);
+        sentModPackets.emplace_back(b, b + len);
+        return true;
+    }
+    void Advance(uint32_t dt) {
+        frame.gameTime += dt;
+        frame.now += dt;
+        if (look.move == 4 && walkSpeedMps > 0.0f) ped.pos.x += walkSpeedMps * (dt / 1000.0f);
+        if (kind == Drinking && advances) time += dt / 1000.0f;
+    }
 
     Fake() {
         frame.world = 1;
@@ -921,6 +943,306 @@ void InstallAndLoadOrder() {
     }
 }
 
+void ShopperCarryAndGait() {
+    assert(!ShopperConfig{}.enabled);  // unsupported routine stays disabled by default
+    Fake g;
+    g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
+    g.ped.pos = {1946.0f, -1769.5f, 13.5f};  // Idlewood commercial strip
+    g.look.walkGroup = 12;                  // e.g. woman/man walkcycle
+    g.clockHour = 12;
+    g.walkSpeedMps = 1.4f;
+
+    Shopper s(g);
+    assert(s.Start(77, 2000));
+    assert(s.State().phase == probe::RoutinePhase::Prepare);
+
+    for (int i = 0; i < 60 && s.Active(); ++i) {
+        g.Advance(50);
+        s.Tick();
+    }
+    auto st = s.State();
+    assert(st.phase == probe::RoutinePhase::Idle);
+    assert(st.end == probe::RoutineEnd::Completed);
+    assert(st.gaitPreserved == 1);
+    assert(st.startWalkGroup == 12 && st.lastWalkGroup == 12);
+    assert(st.walkDistM >= 2.0f);
+    assert(g.stands == 0 && g.drinks == 0);  // primary slots never touched
+    assert(st.propsMade == 1 && st.propsRemoved == 1 && st.propOut == 0 && !g.inWorld);
+}
+
+void ShopperExclusionsAndInterrupt() {
+    // Time exclusion (02:00)
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 2;
+        Shopper s(g);
+        assert(s.Start(77, 2000));
+        assert(s.State().end == probe::RoutineEnd::OutsideHours && g.made == 0);
+    }
+    // Location exclusion (Grove Street, outside commercial strip)
+    {
+        Fake g;
+        g.ped.pos = {2496.0f, -1660.0f, 13.3f};
+        g.clockHour = 12;
+        Shopper s(g);
+        assert(s.Start(77, 2000));
+        assert(s.State().end == probe::RoutineEnd::OutsideZone && g.made == 0);
+    }
+    // Running, skating, occupied hands exclusions
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 12;
+        g.look.move = 6;  // running
+        Shopper s(g);
+        assert(s.Start(77, 2000));
+        assert(s.State().end == probe::RoutineEnd::Running && g.made == 0);
+
+        g.look.move = 4;
+        g.look.hazard = true;  // skater
+        assert(s.Start(77, 2000));
+        assert(s.State().end == probe::RoutineEnd::NotReady && g.made == 0);
+
+        g.look.hazard = false;
+        g.look.armed = true;  // occupied hand
+        assert(s.Start(77, 2000));
+        assert(s.State().end == probe::RoutineEnd::NotReady && g.made == 0);
+    }
+    // Mid-carry interruption (danger) releases bag cleanly
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 12;
+        Shopper s(g);
+        assert(s.Start(77, 5000));
+        g.Advance(50);
+        s.Tick();
+        assert(s.State().phase == probe::RoutinePhase::Active && g.inWorld);
+        g.look.primary[0] = 500;  // combat/flee reaction
+        g.Advance(50);
+        s.Tick();
+        assert(s.State().end == probe::RoutineEnd::Danger && s.State().propOut == 0 && !g.inWorld);
+    }
+    // Negative control: KeepProp leaves bag leaked
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 12;
+        Shopper s(g);
+        assert(s.Start(77, 200, false, probe::RoutineFault::KeepProp));
+        for (int i = 0; i < 10 && s.Active(); ++i) {
+            g.Advance(50);
+            s.Tick();
+        }
+        assert(s.State().end == probe::RoutineEnd::Completed && s.State().propOut == 1 && g.inWorld);
+    }
+}
+
+void CleanerSweepAndRelease() {
+    assert(!CleanerConfig{}.enabled);  // unsupported routine stays disabled by default
+    Fake g;
+    g.WithLocalPlayer({1939.0f, -1769.5f, 13.5f});
+    g.ped.pos = {1946.0f, -1769.5f, 13.5f};  // validated Idlewood storefront spot
+    g.clockHour = 6;                         // 05:00..09:00 shift
+    SpotCoordinator spots;
+    Cleaner c(g, spots);
+    assert(c.Start(77, 1, 200));
+    assert(c.State().phase == probe::RoutinePhase::Prepare && c.State().claimHeld == 1);
+    assert(c.State().claimsSent == 1);
+
+    for (int i = 0; i < 120 && c.Active(); ++i) {
+        g.Advance(50);
+        g.frame.now += 50;
+        if (g.kind == Fake::Standing) g.look.move = 1;
+        c.Tick();
+    }
+    auto st = c.State();
+    assert(st.phase == probe::RoutinePhase::Idle);
+    assert(st.end == probe::RoutineEnd::Completed);
+    assert(st.claimHeld == 0 && st.releasesSent == 1);
+    assert(st.propsMade == 1 && st.propsRemoved == 1 && st.propOut == 0 && !g.inWorld);
+    assert(g.look.primary[4] == kWander);  // wander preserved
+}
+
+void CleanerExclusionsAndOccupied() {
+    // Time exclusion (14:00)
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 14;
+        SpotCoordinator spots;
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 200));
+        assert(c.State().end == probe::RoutineEnd::OutsideHours && g.made == 0);
+    }
+    // Location exclusion (far from spot)
+    {
+        Fake g;
+        g.ped.pos = {1966.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        SpotCoordinator spots;
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 200));
+        assert(c.State().end == probe::RoutineEnd::OutsideZone && g.made == 0);
+    }
+    // Occupied by another ped
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        ambient::Ped other{};
+        other.id = {88, 9, 0, 0};
+        other.pos = {1946.5f, -1769.5f, 13.5f};
+        other.alive = 1;
+        g.extraPeds.push_back(other);
+        SpotCoordinator spots;
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 200));
+        assert(c.State().end == probe::RoutineEnd::SpotOccupied && g.made == 0);
+    }
+    // Occupied by a player
+    {
+        Fake g;
+        g.WithLocalPlayer({1946.0f, -1769.5f, 13.5f});
+        g.ped.pos = {1948.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        SpotCoordinator spots;
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 200));
+        assert(c.State().end == probe::RoutineEnd::SpotOccupied && g.made == 0);
+    }
+    // Occupied by a vehicle
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        g.spotVehBlocked = true;
+        SpotCoordinator spots;
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 200));
+        assert(c.State().end == probe::RoutineEnd::SpotOccupied && g.made == 0);
+    }
+    // Interruption (danger) releases prop and spot lease immediately
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        SpotCoordinator spots;
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 100));
+        for (int i = 0; i < 20 && c.State().phase != probe::RoutinePhase::Active; ++i) {
+            g.Advance(50);
+            g.frame.now += 50;
+            if (g.kind == Fake::Standing) g.look.move = 1;
+            c.Tick();
+        }
+        assert(c.State().phase == probe::RoutinePhase::Active && g.inWorld);
+        g.look.primary[0] = 500;
+        g.Advance(50);
+        g.frame.now += 50;
+        c.Tick();
+        assert(c.State().end == probe::RoutineEnd::Danger && c.State().propOut == 0 && !g.inWorld &&
+               c.State().claimHeld == 0 && c.State().releasesSent == 1);
+    }
+}
+
+void CleanerCrossOwnerContention() {
+    // 1. Existing remote lease rejects immediately (SpotClaimed)
+    {
+        Fake g;
+        g.frame.local = 1;
+        g.ped.id.owner = 1;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        SpotCoordinator spots;
+        SpotPacket remote{kSpotProtoVersion, kSpotMsgClaim, 1, 0 /* peer 0 */, 0, 10, 1, 8000};
+        // Spoofed sender rejected
+        assert(!spots.OnPacket(2, 1, &remote, sizeof(remote), g.frame.now));
+        // Valid packet accepted
+        assert(spots.OnPacket(0, 1, &remote, sizeof(remote), g.frame.now));
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 200));
+        assert(c.State().end == probe::RoutineEnd::SpotClaimed && g.made == 0);
+    }
+    // 2. Simultaneous race: Peer 0 (host) vs Peer 1 (guest) both start at the same tick -> Peer 1 yields, Peer 0 wins
+    {
+        Fake g0, g1;
+        g0.frame.local = 0;
+        g0.ped.id.owner = 0;
+        g0.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g0.clockHour = 6;
+        g1.frame.local = 1;
+        g1.ped.id.owner = 1;
+        g1.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g1.clockHour = 6;
+        SpotCoordinator s0, s1;
+        Cleaner c0(g0, s0), c1(g1, s1);
+
+        assert(c0.Start(77, 1, 100));
+        assert(c1.Start(77, 1, 100));
+        // Deliver each other's initial Claim packets
+        for (const auto& pkt : g0.sentModPackets) assert(s1.OnPacket(0, 1, pkt.data(), (uint32_t)pkt.size(), g1.frame.now));
+        for (const auto& pkt : g1.sentModPackets) assert(s0.OnPacket(1, 0, pkt.data(), (uint32_t)pkt.size(), g0.frame.now));
+        g0.sentModPackets.clear();
+        g1.sentModPackets.clear();
+
+        g0.Advance(50);
+        g0.frame.now += 50;
+        g1.Advance(50);
+        g1.frame.now += 50;
+        c0.Tick();
+        c1.Tick();
+        assert(!c1.Active() && c1.State().end == probe::RoutineEnd::SpotYielded && c1.State().claimHeld == 0);
+        assert(c0.Active());
+
+        // Deliver c1's release and let c0 finish cleanly
+        for (const auto& pkt : g1.sentModPackets) assert(s0.OnPacket(1, 0, pkt.data(), (uint32_t)pkt.size(), g0.frame.now));
+        for (int i = 0; i < 120 && c0.Active(); ++i) {
+            g0.Advance(50);
+            g0.frame.now += 50;
+            if (g0.kind == Fake::Standing) g0.look.move = 1;
+            c0.Tick();
+        }
+        assert(c0.State().end == probe::RoutineEnd::Completed && g0.made == 1 && g1.made == 0);
+    }
+}
+
+void CleanerFaultControls() {
+    // KeepProp leaves propOut == 1
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        SpotCoordinator spots;
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 100, false, probe::RoutineFault::KeepProp));
+        for (int i = 0; i < 120 && c.Active(); ++i) {
+            g.Advance(50);
+            g.frame.now += 50;
+            if (g.kind == Fake::Standing) g.look.move = 1;
+            c.Tick();
+        }
+        assert(c.State().end == probe::RoutineEnd::Completed && c.State().propOut == 1 && g.inWorld);
+    }
+    // KeepClaim suppresses Release broadcast
+    {
+        Fake g;
+        g.ped.pos = {1946.0f, -1769.5f, 13.5f};
+        g.clockHour = 6;
+        SpotCoordinator spots;
+        Cleaner c(g, spots);
+        assert(c.Start(77, 1, 100, false, probe::RoutineFault::KeepClaim));
+        for (int i = 0; i < 120 && c.Active(); ++i) {
+            g.Advance(50);
+            g.frame.now += 50;
+            if (g.kind == Fake::Standing) g.look.move = 1;
+            c.Tick();
+        }
+        assert(c.State().end == probe::RoutineEnd::Completed && c.State().claimHeld == 1 && c.State().releasesSent == 0);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -950,5 +1272,11 @@ int main(int argc, char** argv) {
     if (run("disable-reset-cycles")) DisableResetCycles();
     if (run("recovery-diagnostics")) RecoveryDiagnostics();
     if (run("install-and-load-order")) InstallAndLoadOrder();
+    if (run("shopper-carry-and-gait")) ShopperCarryAndGait();
+    if (run("shopper-exclusions-and-interrupt")) ShopperExclusionsAndInterrupt();
+    if (run("cleaner-sweep-and-release")) CleanerSweepAndRelease();
+    if (run("cleaner-exclusions-and-occupied")) CleanerExclusionsAndOccupied();
+    if (run("cleaner-cross-owner-contention")) CleanerCrossOwnerContention();
+    if (run("cleaner-fault-controls")) CleanerFaultControls();
     return run.Result();
 }

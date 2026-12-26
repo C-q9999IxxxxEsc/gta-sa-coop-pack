@@ -35,6 +35,7 @@ struct Look {
     int secondary[6] = {kNoTask, kNoTask, kNoTask, kNoTask, kNoTask, kNoTask};
     TaskRef response;       // primary slot 1
     int move = 0;           // eMoveState
+    int walkGroup = 0;      // CPed+0x4D4 m_nAnimGroup (gait preservation check)
     int freeTasks = 0;      // left in the task pool
     int model = -1;         // CEntity+0x22, for identity stability across handle/pool lifetime
     float health = 100.0f;  // CPed+0x540
@@ -51,10 +52,20 @@ struct Playing {
     float time = 0, total = 0, blend = 0;
 };
 
+struct PropSpec {
+    const char* modelName = "CJ_JUICE_CAN";
+    uint8_t bone = 5;  // ePedNode (5 = left hand, 6 = right hand)
+    float ox = 0.1f, oy = 0.1f, oz = 0.0f;
+};
+
 class Game {
 public:
     virtual ~Game() = default;
     virtual void Frame(ambient::Frame* out) = 0;
+    virtual void Clock(uint8_t* hour, uint8_t* minute) {
+        if (hour) *hour = 12;
+        if (minute) *minute = 0;
+    }
     virtual uint32_t Enumerate(ambient::Ped* out, uint32_t capacity) = 0;
     virtual bool Resolve(int32_t handle, ambient::Ped* out) = 0;
     virtual bool Read(int32_t handle, Look* out) = 0;
@@ -71,6 +82,15 @@ public:
     // compares object, generation and task itself. False: the can was gone already.
     virtual bool TakeBack(int32_t handle, const Drink& drink) = 0;
     virtual void Log(const probe::State& state) = 0;
+
+    // Extended hooks for T6 prototype routines (default to drink equivalents for backward compatibility in tests).
+    virtual bool ClipLoaded(const char*, const char*) { return Loaded(Clip::VendDrink2); }
+    virtual Playing FindClip(int32_t handle, const char*, const char*) { return Find(handle, Clip::VendDrink2); }
+    virtual bool PlayClip(int32_t handle, const char*, const char*) { return Play(handle, Clip::VendDrink2); }
+    virtual bool PropLoaded(const char*) { return DrinkLoaded(); }
+    virtual bool GiveProp(int32_t handle, const PropSpec&, Drink* out) { return Give(handle, out); }
+    virtual bool SpotVehicleBlocked(const ambient::Position&, float) { return false; }
+    virtual bool SendModData(uint32_t, const void*, uint32_t) { return false; }
 };
 
 // Why this ped cannot start a sip now, null when it can.

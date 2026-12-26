@@ -11,6 +11,7 @@
 
 #include "game_sa.h"
 #include "hot_reload_api.h"
+#include "routines.h"
 #include "scheduler.h"
 
 namespace {
@@ -19,9 +20,24 @@ using VoidFn = void(__cdecl*)();
 constexpr uintptr_t kTickCall = 0x53E981;  // call CGame::Process
 
 VoidFn g_previous = nullptr;
-bool g_enabled = false, g_debug = false;
+bool g_enabled = false, g_debug = false, g_modCbRegistered = false;
 lively::NativeGame g_game;
 lively::Scheduler g_scheduler(g_game);
+lively::SpotCoordinator g_spots;
+lively::Shopper g_shopper(g_game);
+lively::Cleaner g_cleaner(g_game, g_spots);
+
+void __cdecl OnModPacket(uint8_t fromPeer, uint32_t modTag, const void* data, uint32_t len) {
+    if (!g_enabled || modTag != lively::kSpotModTag) return;
+    ambient::Frame f{};
+    g_game.Frame(&f);
+    g_spots.OnPacket(fromPeer, f.local, data, len, f.now);
+}
+
+void EnsureModCallback() {
+    if (g_modCbRegistered) return;
+    g_modCbRegistered = g_game.SetModDataCallback(lively::kSpotModTag, &OnModPacket);
+}
 
 bool SupportedGame() {
     auto* base = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
@@ -34,7 +50,12 @@ bool SupportedGame() {
 
 void __cdecl Tick() {
     if (g_previous) g_previous();
-    if (g_enabled) g_scheduler.Tick();
+    if (g_enabled) {
+        EnsureModCallback();
+        g_scheduler.Tick();
+        g_shopper.Tick();
+        g_cleaner.Tick();
+    }
 }
 
 // Chains to whatever the call led to before (the client, other mods). Anything but a call there: stay out.
@@ -172,8 +193,43 @@ __declspec(dllexport) int __cdecl LivelyPedsSetAutoV1(int enabled) {
 
 __declspec(dllexport) int __cdecl LivelyPedsResetV1() {
     if (!g_enabled || !g_debug) return 0;
+    g_shopper.Cancel();
+    g_cleaner.Cancel();
+    g_spots.Reset();
     return g_scheduler.Reset();
 }
+
+__declspec(dllexport) int __cdecl LivelyPedsShopperStartV1(const lively::probe::ShopperStart* in) {
+    if (!g_enabled || !g_debug || !in || in->size != sizeof(*in) || in->carryMs > 60000 ||
+        in->fault > lively::probe::RoutineFault::KeepClaim) return 0;
+    EnsureModCallback();
+    return g_shopper.Start(in->handle, in->carryMs, in->allowUnannounced != 0, in->fault);
+}
+
+__declspec(dllexport) int __cdecl LivelyPedsShopperStateV1(lively::probe::ShopperState* out) {
+    if (!g_enabled || !g_debug || !out || out->size != sizeof(*out)) return 0;
+    *out = g_shopper.State();
+    out->size = sizeof(*out);
+    return 1;
+}
+
+__declspec(dllexport) int __cdecl LivelyPedsShopperCancelV1() { return g_enabled && g_debug && g_shopper.Cancel(); }
+
+__declspec(dllexport) int __cdecl LivelyPedsCleanerStartV1(const lively::probe::CleanerStart* in) {
+    if (!g_enabled || !g_debug || !in || in->size != sizeof(*in) || in->standMs > 10000 ||
+        in->fault > lively::probe::RoutineFault::KeepClaim) return 0;
+    EnsureModCallback();
+    return g_cleaner.Start(in->handle, in->spotId, in->standMs, in->allowUnannounced != 0, in->fault);
+}
+
+__declspec(dllexport) int __cdecl LivelyPedsCleanerStateV1(lively::probe::CleanerState* out) {
+    if (!g_enabled || !g_debug || !out || out->size != sizeof(*out)) return 0;
+    *out = g_cleaner.State();
+    out->size = sizeof(*out);
+    return 1;
+}
+
+__declspec(dllexport) int __cdecl LivelyPedsCleanerCancelV1() { return g_enabled && g_debug && g_cleaner.Cancel(); }
 
 // Development only: DevHotReload.asi calls these on the game thread and owns the tick.
 __declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() { return hotreload::kApiVersion; }
@@ -189,6 +245,9 @@ __declspec(dllexport) void __cdecl HotReloadOnConfigChanged(const hotreload::Hot
     if (!ctx) return;
     auto cfg = ReadConfig(HostPath(ctx, "LivelyPeds.ini"));
     if (!g_enabled) {
+        g_shopper.Cancel();
+        g_cleaner.Cancel();
+        g_spots.Reset();
         g_scheduler.Disable();
         LogStats("disabled");
     } else {
@@ -197,12 +256,24 @@ __declspec(dllexport) void __cdecl HotReloadOnConfigChanged(const hotreload::Hot
 }
 
 __declspec(dllexport) void __cdecl HotReloadTick() {
-    if (g_enabled) g_scheduler.Tick();
+    if (g_enabled) {
+        EnsureModCallback();
+        g_scheduler.Tick();
+        g_shopper.Tick();
+        g_cleaner.Tick();
+    }
 }
 
 // The DLL goes after this. The game's own code runs both tasks, so one that is no longer ours may stay.
 __declspec(dllexport) void __cdecl HotReloadShutdown() {
     g_enabled = false;
+    g_shopper.Cancel();
+    g_cleaner.Cancel();
+    g_spots.Reset();
+    if (g_modCbRegistered) {
+        g_game.SetModDataCallback(lively::kSpotModTag, nullptr);
+        g_modCbRegistered = false;
+    }
     g_scheduler.Disable();
     LogStats("shutdown");
     if (g_game.log) std::fclose(g_game.log);

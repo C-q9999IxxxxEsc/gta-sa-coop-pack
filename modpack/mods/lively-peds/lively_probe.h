@@ -129,4 +129,93 @@ using StatsFn = int(__cdecl*)(Stats*);
 using SetAutoFn = int(__cdecl*)(int);
 using ResetFn = int(__cdecl*)();
 
+// T6 experimental prototype routines (disabled by default in LivelyPeds.ini; Debug=1 probe exports only).
+enum class RoutinePhase : uint8_t { Idle, Prepare, Stand, Active };
+
+enum class RoutineEnd : uint8_t {
+    None,
+    Completed,
+    OutsideHours,
+    OutsideZone,
+    SpotOccupied,
+    SpotClaimed,
+    SpotYielded,
+    NotReady,
+    NotAssigned,
+    StandEnded,
+    NoClip,
+    Frozen,
+    Cut,
+    Danger,
+    Running,
+    Replaced,
+    Unavailable,
+    Lost,
+    WorldChanged,
+    NoProp,
+    PropLost,
+};
+
+enum class RoutineFault : uint8_t { None, KeepProp, KeepClaim };
+
+struct ShopperStart {
+    uint32_t size;
+    int32_t handle;
+    uint32_t carryMs;
+    uint8_t allowUnannounced;
+    RoutineFault fault;
+};
+
+struct ShopperState {
+    uint32_t size, sequence;
+    RoutinePhase phase;
+    RoutineEnd end;
+    int32_t handle;
+    uint16_t netId;
+    uint8_t owner;
+    uint8_t gaitPreserved;
+    int32_t startWalkGroup;
+    int32_t lastWalkGroup;
+    uint32_t prepareMs, activeMs;
+    float walkDistM;
+    char blocker[24];
+    int32_t prop;
+    uint8_t propOut;
+    uint32_t propsMade, propsRemoved, propsGone;
+};
+
+struct CleanerStart {
+    uint32_t size;
+    int32_t handle;
+    uint32_t standMs;
+    uint16_t spotId;
+    uint8_t allowUnannounced;
+    RoutineFault fault;
+};
+
+struct CleanerState {
+    uint32_t size, sequence;
+    RoutinePhase phase;
+    RoutineEnd end;
+    uint16_t spotId;
+    int32_t handle;
+    uint16_t netId;
+    uint8_t owner;
+    uint8_t claimHeld;
+    uint32_t prepareMs, standMs, activeMs;
+    float clipTime, clipTotal;
+    char blocker[24];
+    int32_t prop;
+    uint8_t propOut;
+    uint32_t propsMade, propsRemoved, propsGone;
+    uint32_t claimsSent, releasesSent, remoteClaimsSeen;
+};
+
+using ShopperStartFn = int(__cdecl*)(const ShopperStart*);
+using ShopperStateFn = int(__cdecl*)(ShopperState*);
+using ShopperCancelFn = int(__cdecl*)();
+using CleanerStartFn = int(__cdecl*)(const CleanerStart*);
+using CleanerStateFn = int(__cdecl*)(CleanerState*);
+using CleanerCancelFn = int(__cdecl*)();
+
 }  // namespace lively::probe

@@ -4,5 +4,5 @@
     "verifier": "lively_peds",
     "outputs": ["man-raise.shot", "man-sip.shot", "man-lower.shot", "woman-raise.shot", "woman-sip.shot", "woman-lower.shot", "short-clip-raise.shot", "short-clip-sip.shot", "short-clip-lower.shot", "emote.shot"]
   },
-  "native": {"sources": ["sip.cpp", "scheduler.cpp"], "named": true}
+  "native": {"sources": ["sip.cpp", "scheduler.cpp", "routines.cpp"], "named": true}
 }

@@ -22,6 +22,8 @@ In Ganton a walker sometimes flees before its sip: civilians dislike gang member
 | `[DrinkBreak] AreaCellM` | `35` | Grid cell size in metres for area cooldowns (`10..200`). |
 | `[DrinkBreak] MinRangeM`, `MaxRangeM` | `4.0`, `38.0` | Distance band (m) from the local player (`MinRangeM`: `2.5..25`, `MaxRangeM`: `min+4..80`). |
 | `[DrinkBreak] Clip` | `0` | `0` = `VEND_Drink2_P` (left arm, 3.33 s), `1` = `VEND_Drink_P` (both arms, 1.33 s), `2` = alternate. |
+| `[Shopper] Enabled` | `0` | Experimental moving bag-carrying walker (`CJ_BS_BAG` 2663, Idlewood commercial strip `08:00..21:00`). Disabled by default (no stock one-handed carry partial anim). |
+| `[StreetCleaner] Enabled` | `0` | Experimental scheduled storefront cleaner (`CJ_MOP` 2712 + `INT_HOUSE/wash_up`, `05:00..09:00`, `G_MOD_DATA` spot lease). Disabled by default (missing stock broom model and sweeping clip). |
 
 ## How selection and a sip run
 
@@ -135,6 +137,8 @@ All on the game thread, except LP-34, which runs once while the DLL loads (with 
 | LP-51 | read | `CPhysical+0xFC` (`AttachedTo`), `CPed+0x71C` (`TargetedObject`) | refuse attached or combat-targeting walkers | read only; same offsets as `Game.h` | L0 |
 | LP-52 | read | `CPed+0x4D4` (`m_nAnimGroup == 138` skate walk set) | exclude roller-skaters | read only; same offset as `Peds.cpp:496` | L0 |
 | LP-53 | read | `0xB74494` `VehiclePool` (0xA18 bytes each): `+0x36` type, `+0x14`/`+0x04` position, `+0x44` `MoveSpeed` | refuse spots obstructed by nearby (`< 3.2 m`) or approaching (`< 7.5 m`) vehicles | read only; pool size read dynamically | L0 |
+| LP-54 | read | `0xB70153` (`CClock::ms_nGameClockHours`), `0xB70152` (`CClock::ms_nGameClockMinutes`), 1 byte each | time-of-day gating for experimental shopper (`08:00..21:00`) and street cleaner (`05:00..09:00`) routines | read only; synced across clients by core `World.cpp` | L0 |
+| LP-55 | API | `CoopSendModPacket`, `CoopSetModPacketCallback` (`G_MOD_DATA`, tag `0x4C565044` `"LVPD"`) | cross-owner spot-lease coordination (`Claim`/`Release`, 16-byte versioned packet, lower-peer-wins tie-break) for experimental street cleaner | read/broadcast only when cleaner routine is active; callback cleared in `HotReloadShutdown` | L0 |
 
 No inline hook, no patch of game code apart from LP-30, no packet and no script command.
 

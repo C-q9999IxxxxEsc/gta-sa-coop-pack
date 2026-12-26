@@ -11,6 +11,7 @@ public:
     FILE* log = nullptr;
 
     void Frame(ambient::Frame* out) override;
+    void Clock(uint8_t* hour, uint8_t* minute) override;
     uint32_t Enumerate(ambient::Ped* out, uint32_t capacity) override;
     bool Resolve(int32_t handle, ambient::Ped* out) override;
     bool Read(int32_t handle, Look* out) override;
@@ -25,8 +26,19 @@ public:
     bool TakeBack(int32_t handle, const Drink& drink) override;
     void Log(const probe::State& state) override;
 
+    bool ClipLoaded(const char* block, const char* clip) override;
+    Playing FindClip(int32_t handle, const char* block, const char* clip) override;
+    bool PlayClip(int32_t handle, const char* block, const char* clip) override;
+    bool PropLoaded(const char* modelName) override;
+    bool GiveProp(int32_t handle, const PropSpec& spec, Drink* out) override;
+    bool SpotVehicleBlocked(const ambient::Position& pos, float radiusM) override;
+    bool SendModData(uint32_t tag, const void* data, uint32_t len) override;
+    bool SetModDataCallback(uint32_t tag, void(__cdecl* cb)(uint8_t, uint32_t, const void*, uint32_t));
+
 private:
     const ambient::Api* api = nullptr;
+    int(__cdecl* sendModPacket)(uint8_t, uint32_t, const void*, uint32_t) = nullptr;
+    void(__cdecl* setModPacketCb)(uint32_t, void(__cdecl*)(uint8_t, uint32_t, const void*, uint32_t)) = nullptr;
     bool missingApiLogged = false;
     bool Bind();
 };

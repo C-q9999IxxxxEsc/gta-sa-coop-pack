@@ -110,10 +110,10 @@ CObject* ObjectOf(const Drink& drink) {
 }
 
 // By name, since a mod may have moved the numbers. -1: this game has no such object.
-int DrinkModel() {
+int ModelByName(const char* name) {
     int index = -1;
-    void* info = Call<0x4C5940, void*>(kDrinkModel, &index);  // CModelInfo::GetModelInfo
-    int type = info ? CallVirtual<4, uint8_t>(info) : 6;      // 6 a vehicle, 7 a ped
+    void* info = Call<0x4C5940, void*>(name, &index);    // CModelInfo::GetModelInfo
+    int type = info ? CallVirtual<4, uint8_t>(info) : 6;  // 6 a vehicle, 7 a ped
     return index >= 0 && type != 6 && type != 7 ? index : -1;
 }
 
@@ -122,12 +122,12 @@ bool ModelLoaded(int model) {
     return Ref<uint8_t>(ImmAfter(0x47EFFF, {0x80, 0x3C, 0x95}, 0x8E4CD0) + (uintptr_t)model * 0x14) == 1;
 }
 
-int BlockOf(Clip clip) {
+int BlockByName(const char* blockName) {
     for (int i = 0, n = Ref<int32_t>(0xB4EA30); i < n; ++i)
-        if (!_stricmp((const char*)anim::Block(i), probe::BlockName(clip))) return i;
+        if (!_stricmp((const char*)anim::Block(i), blockName)) return i;
     return -1;
 }
-uint32_t KeyOf(Clip clip) { return Call<0x53CF30, uint32_t>(probe::ClipName(clip)); }  // CKeyGen::GetUppercaseKey
+uint32_t KeyByName(const char* clipName) { return Call<0x53CF30, uint32_t>(clipName); }  // CKeyGen::GetUppercaseKey
 
 // Puts the task into slot 1, which the caller found empty or holding our own task.
 bool Respond(CPed* ped, void* task) {
@@ -142,8 +142,15 @@ bool NativeGame::Bind() {
     if (api) return true;
     HMODULE client = GetModuleHandleA("coop.asi");
     if (!client) client = GetModuleHandleA("coop.dll");
-    if (client) api = ambient::Bind(reinterpret_cast<ambient::GetApi>(
-                    reinterpret_cast<void*>(GetProcAddress(client, "CoopGetAmbientPedApiV1"))));
+    if (client) {
+        api = ambient::Bind(reinterpret_cast<ambient::GetApi>(
+            reinterpret_cast<void*>(GetProcAddress(client, "CoopGetAmbientPedApiV1"))));
+        sendModPacket = reinterpret_cast<int(__cdecl*)(uint8_t, uint32_t, const void*, uint32_t)>(
+            reinterpret_cast<void*>(GetProcAddress(client, "CoopSendModPacket")));
+        setModPacketCb =
+            reinterpret_cast<void(__cdecl*)(uint32_t, void(__cdecl*)(uint8_t, uint32_t, const void*, uint32_t))>(
+                reinterpret_cast<void*>(GetProcAddress(client, "CoopSetModPacketCallback")));
+    }
     if (!api && !missingApiLogged) {
         missingApiLogged = true;
         if (log) {
@@ -157,6 +164,11 @@ bool NativeGame::Bind() {
 void NativeGame::Frame(ambient::Frame* out) {
     *out = {};
     if (Bind()) api->frame(out);
+}
+
+void NativeGame::Clock(uint8_t* hour, uint8_t* minute) {
+    if (hour) *hour = Ref<uint8_t>(0xB70153);    // CClock::ms_nGameClockHours (LP-54)
+    if (minute) *minute = Ref<uint8_t>(0xB70152);  // CClock::ms_nGameClockMinutes (LP-54)
 }
 
 uint32_t NativeGame::Enumerate(ambient::Ped* out, uint32_t capacity) {
@@ -184,7 +196,8 @@ bool NativeGame::Read(int32_t handle, Look* out) {
     for (auto& r : pedtasks::records)
         if (r.ped == ped && (r.event || (r.task && r.task != walk))) out->scripted = true;
     for (int i = 0; i < pool->size; ++i) out->freeTasks += pool->byteMap[i] < 0;
-    bool skater = Field<int32_t>(ped, 0x4D4) == kSkateWalkGroup;
+    out->walkGroup = Field<int32_t>(ped, 0x4D4);
+    bool skater = out->walkGroup == kSkateWalkGroup;
     out->hazard = !ped->RwObject() || ped->IsInTheAir() || ped->IsDucking() || ped->InVehicle() ||
                   ped->AttachedTo() != nullptr || ped->TargetedObject() != nullptr || skater ||
                   (ped->PhysicalFlags() & (CPhysical::PF_SUBMERGED_IN_WATER | CPhysical::PF_TOUCHING_WATER));
@@ -192,19 +205,27 @@ bool NativeGame::Read(int32_t handle, Look* out) {
     return true;
 }
 
-bool NativeGame::Loaded(Clip clip) { return anim::Find(BlockOf(clip), KeyOf(clip)) != nullptr; }
+bool NativeGame::ClipLoaded(const char* block, const char* clip) {
+    return anim::Find(BlockByName(block), KeyByName(clip)) != nullptr;
+}
 
-Playing NativeGame::Find(int32_t handle, Clip clip) {
+bool NativeGame::Loaded(Clip clip) { return ClipLoaded(probe::BlockName(clip), probe::ClipName(clip)); }
+
+Playing NativeGame::FindClip(int32_t handle, const char* blockName, const char* clipName) {
     auto* ped = Usable(handle);
     if (!ped) return {};
-    int block = BlockOf(clip), b, i;
-    uint32_t key = KeyOf(clip);
+    int block = BlockByName(blockName), b, i;
+    uint32_t key = KeyByName(clipName);
     for (void* a = anim::First(ped->RwObject()); a; a = anim::Next(a)) {
         void* h = anim::Hierarchy(a);
         if (anim::Locate(h, b, i) && b == block && anim::NameKey(h) == key && anim::BlendDelta(a) >= 0)
             return {true, anim::CurrentTime(a), anim::TotalTime(h), anim::BlendAmount(a)};
     }
     return {};
+}
+
+Playing NativeGame::Find(int32_t handle, Clip clip) {
+    return FindClip(handle, probe::BlockName(clip), probe::ClipName(clip));
 }
 
 bool NativeGame::Stand(int32_t handle, uint32_t ms) {
@@ -214,15 +235,19 @@ bool NativeGame::Stand(int32_t handle, uint32_t ms) {
     return Respond(ped, task);
 }
 
-bool NativeGame::Play(int32_t handle, Clip clip) {
+bool NativeGame::PlayClip(int32_t handle, const char* blockName, const char* clipName) {
     auto* ped = Usable(handle);
     void* task = ped ? Call<0x61A5A0, void*>(0x64) : nullptr;
     // CTaskSimpleRunNamedAnim: partial and fading out at its end. Time -1 plays it through; 0 would end it at once.
     // Never looped, held on its last frame or uninterruptible: it has to end without us.
     if (task)
-        CallMethod<0x61A990>(task, probe::ClipName(clip), probe::BlockName(clip), (int)(anim::F_PARTIAL | 0x8), kBlend, -1,
-                             false, false, false, false);
+        CallMethod<0x61A990>(task, clipName, blockName, (int)(anim::F_PARTIAL | 0x8), kBlend, -1, false, false, false,
+                             false);
     return Respond(ped, task);
+}
+
+bool NativeGame::Play(int32_t handle, Clip clip) {
+    return PlayClip(handle, probe::BlockName(clip), probe::ClipName(clip));
 }
 
 void NativeGame::Abort(int32_t handle) {
@@ -233,18 +258,20 @@ void NativeGame::Abort(int32_t handle) {
     CallMethod<0x681AF0>(Manager(ped), (void*)nullptr, kResponseSlot, false);
 }
 
-bool NativeGame::DrinkLoaded() {
-    int model = DrinkModel();
+bool NativeGame::PropLoaded(const char* modelName) {
+    int model = ModelByName(modelName);
     if (model < 0) return false;
     if (ModelLoaded(model)) return true;
     RequestModel(model, 0x8);  // KEEP_IN_MEMORY, as the game asks for its own peds: no shared flag to clear afterwards
     return false;
 }
 
-bool NativeGame::Give(int32_t handle, struct Drink* out) {
+bool NativeGame::DrinkLoaded() { return PropLoaded(kDrinkModel); }
+
+bool NativeGame::GiveProp(int32_t handle, const PropSpec& spec, struct Drink* out) {
     auto* ped = Usable(handle);
     auto* pool = Ref<CPoolHeader*>(addr::ObjectPool);
-    int model = DrinkModel(), room = 0;
+    int model = ModelByName(spec.modelName), room = 0;
     for (int i = 0; pool && i < pool->size; ++i) room += pool->byteMap[i] < 0;
     if (!ped || Partial(ped) || model < 0 || !ModelLoaded(model) || room <= kFreeObjects) return false;
     void* task = Call<0x61A5A0, void*>(0x3C);
@@ -261,10 +288,40 @@ bool NativeGame::Give(int32_t handle, struct Drink* out) {
     CallMethod<0x446F90>(o);                // CEntity::UpdateRW
     CallMethod<0x532B00>(o);                // CEntity::UpdateRwFrame
     Call<0x563220>(o);                      // CWorld::Add
-    CVector offset{0.1f, 0.1f, 0};
-    CallMethod<0x6913A0>(task, (CEntity*)o, &offset, kLeftHand, kOnBone, kNoAnim, 0, true);  // CTaskSimpleHoldEntity
+    CVector offset{spec.ox, spec.oy, spec.oz};
+    CallMethod<0x6913A0>(task, (CEntity*)o, &offset, spec.bone, kOnBone, kNoAnim, 0, true);  // CTaskSimpleHoldEntity
     CallMethod<0x681B60>(Manager(ped), task, kPartialSlot);                                  // SetTaskSecondary
     *out = {(uint32_t)(uintptr_t)o, Call<0x550020, int>(o), RefOf(task)};
+    return true;
+}
+
+bool NativeGame::Give(int32_t handle, struct Drink* out) {
+    return GiveProp(handle, PropSpec{kDrinkModel, kLeftHand, 0.1f, 0.1f, 0.0f}, out);
+}
+
+bool NativeGame::SpotVehicleBlocked(const ambient::Position& pos, float radiusM) {
+    auto* pool = Ref<CPoolHeader*>(addr::VehiclePool);
+    if (!pool || !pool->objects || !pool->byteMap) return false;
+    float r2 = radiusM * radiusM;
+    for (int i = 0; i < pool->size; ++i) {
+        if (pool->byteMap[i] < 0) continue;
+        auto* v = reinterpret_cast<CVehicle*>(pool->objects + static_cast<size_t>(i) * kVehiclePoolElemSize);
+        if (!v->IsVehicle()) continue;
+        CVector vp = v->GetPosition();
+        if (std::fabs(vp.z - pos.z) > 2.5f) continue;
+        float dx = pos.x - vp.x, dy = pos.y - vp.y;
+        if (dx * dx + dy * dy < r2) return true;
+    }
+    return false;
+}
+
+bool NativeGame::SendModData(uint32_t tag, const void* data, uint32_t len) {
+    return Bind() && sendModPacket && sendModPacket(0 /* CH_RELIABLE */, tag, data, len) != 0;
+}
+
+bool NativeGame::SetModDataCallback(uint32_t tag, void(__cdecl* cb)(uint8_t, uint32_t, const void*, uint32_t)) {
+    if (!Bind() || !setModPacketCb) return false;
+    setModPacketCb(tag, cb);
     return true;
 }
 

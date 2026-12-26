@@ -18,7 +18,9 @@
 #include "shared/lib/memory/Memory.h"
 
 namespace coop::test {
-namespace {
+// Named, and its variables inline: one copy for all cases. In an anonymous namespace each case had a trigger of its own,
+// but the linker kept one Shoot for all, and paired-sip never fired (2026-12-26).
+namespace lively_pair {
 using namespace game;
 using namespace game::script;
 namespace probe = lively::probe;
@@ -35,17 +37,17 @@ struct Act {
     float at = 0.6f;       // seconds into the clip, for its trouble: 0.6 is at the mouth
     bool pictures = false;  // as <act>-raise.shot, -sip and -lower
 };
-constexpr auto D2 = probe::Clip::VendDrink2, D1 = probe::Clip::VendDrink;
-constexpr int kGun = 22, kGunModel = 346, kBottleEmote = 225;
-constexpr const char* kDrinkModel = "CJ_JUICE_CAN";
-constexpr float kReturnAt = 1.2f;   // the absent player needs about 0.3 s more to see the walker
-const CVector kOwnerAt{2490, -1666, 13.5f}, kPeerAt{2484, -1666, 13.5f}, kFarAt{1944.852f, -1769.554f, 13.5f};
+inline constexpr auto D2 = probe::Clip::VendDrink2, D1 = probe::Clip::VendDrink;
+inline constexpr int kGun = 22, kGunModel = 346, kBottleEmote = 225;
+inline constexpr const char* kDrinkModel = "CJ_JUICE_CAN";
+inline constexpr float kReturnAt = 1.2f;   // the absent player needs about 0.3 s more to see the walker
+inline const CVector kOwnerAt{2490, -1666, 13.5f}, kPeerAt{2484, -1666, 13.5f}, kFarAt{1944.852f, -1769.554f, 13.5f};
 
 // The real trigger, pressed after the pads are read: the shot and its way to the other game are the player's own.
 // Installed once and left in place, since later hooks may chain to it.
-int pressFire = 0, pressAim = 0;
-void(__cdecl* updatePads)() = nullptr;
-void __cdecl PressedPads() {
+inline int pressFire = 0, pressAim = 0;
+inline void(__cdecl* updatePads)() = nullptr;
+inline void __cdecl PressedPads() {
     updatePads();
     if (pressFire > 0) --pressFire, GetPad(0)->NewState.ButtonCircle = 255;
     if (pressAim > 0) --pressAim, GetPad(0)->NewState.RightShoulder1 = 255;
@@ -53,11 +55,11 @@ void __cdecl PressedPads() {
 
 // Every native place the mod uses and the core detours on its way: the running game's bytes, before any sip. Compared with
 // the file they show who else patched them.
-constexpr uintptr_t kNative[] = {0x53E981, 0x4087E0, 0x408A76, 0x464790, 0x4CDE57, 0x4CF190, 0x4D15E0, 0x4D39A5, 0x4D6AB0,
+inline constexpr uintptr_t kNative[] = {0x53E981, 0x4087E0, 0x408A76, 0x464790, 0x4CDE57, 0x4CF190, 0x4D15E0, 0x4D39A5, 0x4D6AB0,
                                  0x53CF30, 0x54FF90, 0x5A1910, 0x611FC0, 0x615DC0, 0x61A5A0, 0x61A790, 0x61A990, 0x61BF20,
                                  0x62F310, 0x62F370, 0x681AF0, 0x446F90, 0x47EFFF, 0x4C5940, 0x532B00, 0x550020, 0x563220,
                                  0x563280, 0x5A1F60, 0x61A5B0, 0x681B60, 0x6913A0};
-std::string NativeBytes() {
+inline std::string NativeBytes() {
     std::ostringstream out;
     out << "native" << std::hex << std::setfill('0');
     for (uintptr_t at : kNative) {
@@ -67,13 +69,14 @@ std::string NativeBytes() {
     return out.str();
 }
 
-float BoneGap(CPed* ped, int a, int b) {
+inline float BoneGap(CPed* ped, int a, int b) {
     CVector from, to;
     CallMethod<0x5E4280>(ped, &from, a, true);  // CPed::GetBonePosition; without the update it gives a fixed pose
     CallMethod<0x5E4280>(ped, &to, b, true);
     return (from - to).Length();
 }
-}  // namespace
+}  // namespace lively_pair
+using namespace lively_pair;
 
 struct LivelyPair : Scenario {
     probe::StartFn start = nullptr;

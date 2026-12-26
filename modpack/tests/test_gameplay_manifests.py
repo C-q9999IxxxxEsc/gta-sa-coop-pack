@@ -112,6 +112,12 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "invalid mutation"):
                 manifests.discover(self.root)
 
+    def test_probe_headers_keep_one_state_for_all_cases(self):
+        """Each case that includes an anonymous namespace gets its own variables, but the linker keeps one copy of a class's
+        functions: in paired-sip the trigger was pulled for paired-drink, and no gun fired (2026-12-26)."""
+        for header in (native.ROOT / "tools/gameplay_tests/probe").rglob("*.h"):
+            self.assertNotRegex(header.read_text(encoding="utf-8"), r"(?m)^\s*namespace\s*\{", header.name)
+
     def test_changed_includes_shared_header_fixture_and_replay_dependencies(self):
         catalog = native.suites()
         self.assertEqual(native.affected(catalog, ["modpack/tests/test_hot_mod.cpp"]), ["hot_reload"])

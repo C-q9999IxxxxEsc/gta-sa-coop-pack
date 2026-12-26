@@ -176,12 +176,13 @@ def discover(root=mod_registry.ROOT):
                 register(mod["build"]["target"], data["native"], directory, replay)
         except ValueError as exc:
             raise ValueError(f"{path}: {exc}") from exc
-    # Built-in features share the client build target, so each supplies its own suite name.
-    for path in sorted((root / "src/client/features").glob("*/gameplay-tests.json")):
-        try:
-            data = mod_registry.read_json(path)
-            fields(data, ("name", "native"))
-            register(data["name"], data["native"], path.parent, common=root / "src/common")
-        except ValueError as exc:
-            raise ValueError(f"{path}: {exc}") from exc
+    # Built-in client modules share the client build target, so each supplies its own suite name.
+    for group in ("entities", "features"):
+        for path in sorted((root / "src/client" / group).glob("*/gameplay-tests.json")):
+            try:
+                data = mod_registry.read_json(path)
+                fields(data, ("name", "native"))
+                register(data["name"], data["native"], path.parent, common=root / "src/common")
+            except ValueError as exc:
+                raise ValueError(f"{path}: {exc}") from exc
     return Catalog(frozenset(mods), live, dict(sorted(native.items())))

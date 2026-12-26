@@ -310,6 +310,7 @@ struct CPed : CPhysical {
     float& MaxHealth() { return Field<float>(this, 0x544); }
     int16_t& Money() { return Field<int16_t>(this, 0x756); }
     float& Armour() { return Field<float>(this, 0x548); }
+    uint32_t& TimeTillWeNeed() { return Field<uint32_t>(this, 0x54C); }  // m_nTimeTillWeNeedThisPed (CPopulation::ManagePed)
     float& CurrentRotation() { return Field<float>(this, 0x558); }
     float& AimingRotation() { return Field<float>(this, 0x55C); }
     CVehicle*& Vehicle() { return Field<CVehicle*>(this, 0x58C); }

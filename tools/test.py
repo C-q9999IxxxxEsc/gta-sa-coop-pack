@@ -22,6 +22,7 @@ atomic = warm.atomic
 
 DOWNTOWN = "ask-for-ride/downtown-traffic"
 JUNCTION = "ask-for-ride/downtown-junction"
+PAIR_TIMEOUTS = {"ambient/far-owner": 285}
 RIDE_TIMEOUTS = {DOWNTOWN: 190, JUNCTION: 95, route_batch.CASE: route_batch.TIMEOUT}
 RECORDABLE_WORLD = {DOWNTOWN, JUNCTION} | {"ask-for-ride/waypoint-ride-and-exit"}
 
@@ -188,7 +189,7 @@ def main():
                 args.asi = Path(previous)
         if args.timeout is None:
             args.timeout = RIDE_TIMEOUTS.get(args.scenario, 150 if args.scenario in ride_world.CALIBRATIONS
-                                            else 90 if args.coop else 60)
+                                            else PAIR_TIMEOUTS.get(args.scenario, 90) if args.coop else 60)
         cases = registry.discover()
         if args.scenario not in cases:
             parser.error("select an available scenario with --game or --coop; use --list")
@@ -294,10 +295,10 @@ def paired_case(args, suite):
                     asi=str(args.asi.resolve()) if args.asi else None)
         atomic(warm.LAST, json.dumps(last))
         report["step"] = "build"
-        report["build"] = host.build(artifacts, [] if args.asi else [suite.target])
-        mod = args.asi or host.BIN / f"{suite.plugin}.asi"
+        report["build"] = host.build(artifacts, [] if args.asi or not suite.target else [suite.target])
+        mod = (args.asi or host.BIN / f"{suite.plugin}.asi") if suite.plugin else None
         report["sha256"] = {"game": sha(instance / "gta_sa.exe"), "loader": sha(instance / "vorbisFile.dll"),
-                            "plugin": sha(mod), "save": sha(save), "client": sha(host.BIN / "coop.dll"),
+                            "plugin": sha(mod) if mod else None, "save": sha(save), "client": sha(host.BIN / "coop.dll"),
                             "server": sha(host.BIN / "coop-server.exe")}
         pair.launch(instance, save, suite, mod, artifacts, report, args.timeout)
         report["step"] = "evidence"

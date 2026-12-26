@@ -27,11 +27,13 @@ def launch(instance, save, suite, mod, artifacts, report, timeout):
                 proxy, session = links.enter_context(network.relay(session, artifacts, report["network"]))
             game = games[role] = stack.enter_context(host.sandbox(instance, save, session=session, guest=guest))
             stack.enter_context(host.evidence(game, folder, suite.plugin, outputs=suite.outputs))
-            installed = game / f"scripts/{suite.plugin}.asi"
-            shutil.copyfile(mod, installed)
-            if host.sha(installed) != report["sha256"]["plugin"] or host.sha(game / "coop.asi") != report["sha256"]["client"]:
+            binaries = {"client": game / "coop.asi"}
+            if suite.plugin:
+                binaries["plugin"] = game / f"scripts/{suite.plugin}.asi"
+                shutil.copyfile(mod, binaries["plugin"])
+                (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
+            if any(host.sha(path) != report["sha256"][name] for name, path in binaries.items()):
                 raise ValueError(f"{side}: binary changed during deployment")
-            (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
             (game / "warm.txt").touch()
             if guest:
                 (game / "guest.txt").touch()

@@ -110,12 +110,12 @@ struct GalleryConfig {
     bool vendingEnabled = true;
     bool roadworkEnabled = true;
     bool buskerEnabled = true;
-    uint32_t scanIntervalMs = 2000;
-    uint32_t minStationaryIntervalMs = 18000;
-    uint32_t minWalkerIntervalMs = 10000;
-    uint32_t pedCooldownMs = 180000;
-    float minRangeM = 4.0f;
-    float maxRangeM = 38.0f;
+    uint32_t scanIntervalMs = 800;
+    uint32_t minStationaryIntervalMs = 4000;
+    uint32_t minWalkerIntervalMs = 3000;
+    uint32_t pedCooldownMs = 60000;
+    float minRangeM = 3.5f;
+    float maxRangeM = 28.0f;
 };
 
 class SpotCoordinator {
@@ -147,7 +147,8 @@ public:
     const ShopperConfig& Config() const { return config; }
 
     bool Start(int32_t handle, uint32_t carryMs, bool allowUnannounced = false,
-               probe::RoutineFault fault = probe::RoutineFault::None, bool useBriefcase = false);
+               probe::RoutineFault fault = probe::RoutineFault::None, bool useBriefcase = false,
+               bool anyUrbanStreet = false);
     void Tick();
     bool Cancel();
     const probe::ShopperState& State() const { return state; }
@@ -279,10 +280,10 @@ public:
     void SetAuto(bool enabled) { config.autoSelect = enabled; }
     const GalleryConfig& Config() const { return config; }
 
-    Shopper& GetShopper() { return shopper; }
+    Shopper& GetShopper() { return shoppers[0]; }
     Cleaner& GetCleaner() { return cleaner; }
     RainWalker& GetRain() { return rain; }
-    StationaryAct& GetStationary() { return stationary; }
+    StationaryAct& GetStationary() { return stationary[0]; }
 
     void Tick(int32_t drinkActiveHandle);
     void Disable();
@@ -294,10 +295,10 @@ private:
     Game& game;
     SpotCoordinator& spots;
     GalleryConfig config{};
-    Shopper shopper;
+    Shopper shoppers[2];
     Cleaner cleaner;
     RainWalker rain;
-    StationaryAct stationary;
+    StationaryAct stationary[2];
 
     uint32_t world = 0;
     bool hasWorld = false;

@@ -459,6 +459,12 @@ void Scheduler::Scan(const ambient::Frame& f) {
 
         ++stats.eligible;
         float score = std::fabs(localDist - kPreferredRangeM);
+        float fx = 0.0f, fy = 0.0f;
+        if (localDist > 0.5f && game.PlayerForward(&fx, &fy)) {
+            const auto& lp = f.players[f.local].pos;
+            float dot = ((p.pos.x - lp.x) * fx + (p.pos.y - lp.y) * fy) / localDist;
+            score += (1.0f - dot) * 25.0f;  // strongly prefer pedestrians in front of the player
+        }
         if (score < bestScore) {
             bestScore = score;
             bestIdx = static_cast<int>(i);

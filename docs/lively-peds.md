@@ -148,6 +148,7 @@ All on the game thread, except LP-34, which runs once while the DLL loads (with 
 | LP-56 | call | `0x4D4410` `CAnimManager::BlendAnimation`, `CAnimBlendAssociation` `+0x0E` (`m_nAnimGroup` = `-1`), `+0x1C` (`BlendDelta`), `+0x2E` (`Flags`) | blend (`F_PARTIAL | F_SECONDARY | F_LOOPED`) and cleanly fade out custom partial overlays (`C_LIVELY_PEDS/lp_carry_bag`, `lp_rain_shield`, loaded by `Emotes.cpp` from `coop/anims/lively_peds.ifp`) while walking | same call as `Peds.cpp` / `Anims.cpp`; `F_SECONDARY` prevents walking mirror `SetMoveAnim` from fading the overlay, and `+0x0E = -1` lets `CaptureAnim` replicate it | L0 |
 | LP-57 | read | `0xC81324` (`CWeather::Rain`, float), `0xC81320` (`OldWeatherType`), `0xC8131C` (`NewWeatherType`) | detect rain weather for `[RainWalker]` | read only; synced across clients by core `World.cpp` | L0 |
 | LP-58 | call | `0x56A490` `CWorld::GetIsLineOfSightClear` (vertical ray `+1 m..+15 m`, buildings + objects) | confirm clear overhead sky for `[RainWalker]` and stop immediately under shelter/roofs | read only; same function used by `Emotes.cpp` | L0 |
+| LP-59 | read | `FindPlayerPed(0)` `+0x558` (`CurrentRotation`) | prefer pedestrians in front of the player's facing direction (skipping peds behind the player) so activities happen where the player is looking | read only; same field used by `Peds.cpp` | L0 |
 
 No inline hook, no patch of game code apart from LP-30, no packet and no script command.
 

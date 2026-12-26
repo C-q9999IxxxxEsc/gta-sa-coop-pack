@@ -91,6 +91,8 @@ public:
     virtual void StopPartial(int32_t, const char*, const char*) {}
     virtual bool IsRaining() { return false; }
     virtual bool ClearOverhead(int32_t) { return true; }
+    virtual bool PlayerForward(float*, float*) { return false; }
+    virtual void LogLine(const char*) {}
     virtual bool PropLoaded(const char*) { return DrinkLoaded(); }
     virtual bool GiveProp(int32_t handle, const PropSpec&, Drink* out) { return Give(handle, out); }
     virtual bool SpotVehicleBlocked(const ambient::Position&, float) { return false; }

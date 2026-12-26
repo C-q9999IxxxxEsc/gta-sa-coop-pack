@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace lively {
@@ -186,7 +187,8 @@ bool SpotCoordinator::HigherPeerClaims(uint16_t spotId, uint8_t localPeer, uint3
 
 // ---- Shopper ----
 
-bool Shopper::Start(int32_t handle, uint32_t durationMs, bool allowUnannounced, RoutineFault f, bool useBriefcase) {
+bool Shopper::Start(int32_t handle, uint32_t durationMs, bool allowUnannounced, RoutineFault f, bool useBriefcase,
+                    bool anyUrbanStreet) {
     if (Active() || handle < 0) return false;
     ambient::Frame frame{};
     game.Frame(&frame);
@@ -236,7 +238,7 @@ bool Shopper::Start(int32_t handle, uint32_t durationMs, bool allowUnannounced, 
     }
     state.netId = ped.id.netId;
     state.owner = ped.id.owner;
-    if (!config.InZone(ped.pos)) {
+    if (!anyUrbanStreet && !config.InZone(ped.pos)) {
         CopyBlocker(state.blocker, "outside zone");
         Finish(RoutineEnd::OutsideZone);
         return true;
@@ -333,11 +335,6 @@ void Shopper::Tick() {
 
     if (state.phase == RoutinePhase::Prepare) {
         state.prepareMs = frame.gameTime - requestedAt;
-        if (!config.InZone(ped.pos)) {
-            CopyBlocker(state.blocker, "outside zone");
-            Finish(RoutineEnd::OutsideZone);
-            return;
-        }
         if (const char* why = Blocker(frame, ped, look, unannounced)) {
             CopyBlocker(state.blocker, why);
             if (Expired(requestedAt, frame.gameTime, kPrepareLimitMs))
@@ -1015,25 +1012,28 @@ void StationaryAct::Tick() {
 // ---- GalleryManager ----
 
 GalleryManager::GalleryManager(Game& g, SpotCoordinator& s, GalleryConfig cfg)
-    : game(g), spots(s), config(cfg), shopper(g), cleaner(g, s), rain(g), stationary(g, s) {
+    : game(g), spots(s), config(cfg), shoppers{Shopper(g), Shopper(g)}, cleaner(g, s), rain(g),
+      stationary{StationaryAct(g, s), StationaryAct(g, s)} {
     Configure(cfg);
 }
 
 void GalleryManager::Configure(GalleryConfig cfg) {
     config = cfg;
-    auto sc = shopper.Config();
-    sc.enabled = cfg.shopperEnabled;
-    shopper.Configure(sc);
+    for (auto& sh : shoppers) {
+        auto sc = sh.Config();
+        sc.enabled = cfg.shopperEnabled;
+        sh.Configure(sc);
+    }
     auto cc = cleaner.Config();
     cc.enabled = cfg.cleanerEnabled;
     cleaner.Configure(cc);
 }
 
 void GalleryManager::Disable() {
-    shopper.Cancel();
+    for (auto& sh : shoppers) sh.Cancel();
     cleaner.Cancel();
     rain.Cancel();
-    stationary.Cancel();
+    for (auto& st : stationary) st.Cancel();
     pedCooldowns.clear();
 }
 
@@ -1050,10 +1050,10 @@ bool GalleryManager::IsPedOnCooldown(int32_t handle, uint32_t now) const {
 }
 
 void GalleryManager::Tick(int32_t drinkActiveHandle) {
-    shopper.Tick();
+    for (auto& sh : shoppers) sh.Tick();
     cleaner.Tick();
     rain.Tick();
-    stationary.Tick();
+    for (auto& st : stationary) st.Tick();
 
     ambient::Frame frame{};
     game.Frame(&frame);
@@ -1090,54 +1090,88 @@ void GalleryManager::Scan(const ambient::Frame& frame, int32_t drinkActiveHandle
     uint8_t hour = 12, minute = 0;
     game.Clock(&hour, &minute);
     bool raining = game.IsRaining();
+    float fx = 0.0f, fy = 0.0f;
+    bool hasFwd = game.PlayerForward(&fx, &fy);
 
-    bool canWalker = !shopper.Active() && !rain.Active() &&
+    Shopper* freeShopper = !shoppers[0].Active() ? &shoppers[0] : (!shoppers[1].Active() ? &shoppers[1] : nullptr);
+    StationaryAct* freeStat =
+        !stationary[0].Active() ? &stationary[0] : (!stationary[1].Active() ? &stationary[1] : nullptr);
+
+    bool canWalker = (freeShopper != nullptr || !rain.Active()) &&
                      (!lastWalkerAt || now - lastWalkerAt >= config.minWalkerIntervalMs);
-    bool canStat = drinkActiveHandle < 0 && !cleaner.Active() && !stationary.Active() &&
+    bool canStat = (freeStat != nullptr || !cleaner.Active()) &&
                    (!lastStatAt || now - lastStatAt >= config.minStationaryIntervalMs);
 
-    for (uint32_t i = 0; i < n && (canWalker || canStat); ++i) {
+    // Collect and sort eligible candidates so pedestrians right in front of the player are always chosen first.
+    struct Cand {
+        uint32_t idx;
+        float dist;
+        float score;
+    };
+    std::vector<Cand> cands;
+    for (uint32_t i = 0; i < n; ++i) {
         const auto& p = enumBuf[i];
         int32_t h = p.id.handle;
         if (p.id.owner != frame.local || !p.alive || !p.eligible || !p.onFoot || p.area != 0) continue;
-        if (h == drinkActiveHandle || h == shopper.ActiveHandle() || h == cleaner.ActiveHandle() ||
-            h == rain.ActiveHandle() || h == stationary.ActiveHandle() || IsPedOnCooldown(h, now))
+        if (h == drinkActiveHandle || h == shoppers[0].ActiveHandle() || h == shoppers[1].ActiveHandle() ||
+            h == cleaner.ActiveHandle() || h == rain.ActiveHandle() || h == stationary[0].ActiveHandle() ||
+            h == stationary[1].ActiveHandle() || IsPedOnCooldown(h, now))
             continue;
         float dist = Dist2D(p.pos, me.pos);
         if (dist < config.minRangeM || dist > config.maxRangeM) continue;
-
+        float dot = 0.5f;
+        if (hasFwd && dist > 0.5f) {
+            dot = ((p.pos.x - me.pos.x) * fx + (p.pos.y - me.pos.y) * fy) / dist;
+            if (dot < -0.15f && dist > 7.5f) continue;  // never waste activities on peds behind the player
+        }
         Look look{};
         if (!game.Read(h, &look) || Blocker(frame, p, look, true) != nullptr) continue;
+        float score = std::fabs(dist - 10.0f) + (1.0f - dot) * 20.0f;
+        cands.push_back({i, dist, score});
+    }
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.score < b.score; });
 
-        // 1. Moving walker overlay (RainWalker during rain, else Shopper in curated commercial zones)
+    auto logStart = [&](const char* kind, int32_t h, float d) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "gallery: start %s ped=%d dist=%.1fm hour=%02u", kind, h, d, hour);
+        game.LogLine(buf);
+    };
+
+    for (const auto& c : cands) {
+        if (!canWalker && !canStat) break;
+        const auto& p = enumBuf[c.idx];
+        int32_t h = p.id.handle;
+
+        // 1. Moving walker overlay (RainWalker during rain, else Shopper on commercial or urban streets)
         if (canWalker) {
-            if (config.rainEnabled && raining && game.ClearOverhead(h)) {
+            if (config.rainEnabled && raining && !rain.Active() && game.ClearOverhead(h)) {
                 if (rain.Start(h, 15000, true)) {
                     pedCooldowns[h] = now + config.pedCooldownMs;
                     lastWalkerAt = now;
                     ++autoStarted;
                     canWalker = false;
+                    logStart("rain", h, c.dist);
                     continue;
                 }
-            } else if (config.shopperEnabled && shopper.Config().InHours(hour)) {
+            } else if (config.shopperEnabled && freeShopper && freeShopper->Config().InHours(hour)) {
                 bool business = false;
-                if (shopper.Config().InZone(p.pos, &business)) {
-                    bool useBrief = business || ((rrPick++ & 1u) != 0);
-                    if (shopper.Start(h, 15000, true, RoutineFault::None, useBrief) && shopper.Active()) {
-                        pedCooldowns[h] = now + config.pedCooldownMs;
-                        lastWalkerAt = now;
-                        ++autoStarted;
-                        canWalker = false;
-                        continue;
-                    }
+                bool inZone = freeShopper->Config().InZone(p.pos, &business);
+                bool useBrief = business || ((rrPick++ & 1u) != 0);
+                if (freeShopper->Start(h, 15000, true, RoutineFault::None, useBrief, /*anyUrbanStreet=*/!inZone) &&
+                    freeShopper->Active()) {
+                    pedCooldowns[h] = now + config.pedCooldownMs;
+                    lastWalkerAt = now;
+                    ++autoStarted;
+                    canWalker = false;
+                    logStart(useBrief ? "briefcase" : "shopper", h, c.dist);
+                    continue;
                 }
             }
         }
 
-        // 2. Stationary routine (curated spots first, then general street life)
+        // 2. Stationary routine (curated spots first, then general street life right in front of the player)
         if (canStat) {
-            // 2a. Curated morning cleaner spots
-            if (config.cleanerEnabled) {
+            if (config.cleanerEnabled && !cleaner.Active()) {
                 for (const auto& cs : kCleanerSpots) {
                     if (!cs.InHours(hour)) continue;
                     if (std::fabs(p.pos.z - cs.pos.z) <= 3.0f && Dist2D(p.pos, cs.pos) <= cs.approachRadiusM) {
@@ -1146,45 +1180,58 @@ void GalleryManager::Scan(const ambient::Frame& frame, int32_t drinkActiveHandle
                             lastStatAt = now;
                             ++autoStarted;
                             canStat = false;
+                            logStart("cleaner", h, c.dist);
                             break;
                         }
                     }
                 }
                 if (!canStat) continue;
             }
-            // 2b. Curated vending / roadwork / busker spots
-            for (const auto& gs : kGallerySpots) {
-                bool enabled = (gs.kind == GalleryActKind::VendingUse && config.vendingEnabled) ||
-                               (gs.kind == GalleryActKind::Roadwork && config.roadworkEnabled) ||
-                               (gs.kind == GalleryActKind::Busker && config.buskerEnabled);
-                if (!enabled || !HourInWindow(hour, gs.startHour, gs.endHour)) continue;
-                if (std::fabs(p.pos.z - gs.pos.z) <= 3.0f && Dist2D(p.pos, gs.pos) <= gs.radiusM) {
-                    if (stationary.Start(h, gs.kind, gs.spotId, 350, true)) {
-                        pedCooldowns[h] = now + config.pedCooldownMs;
-                        lastStatAt = now;
-                        ++autoStarted;
-                        canStat = false;
-                        break;
+            if (freeStat) {
+                for (const auto& gs : kGallerySpots) {
+                    bool enabled = (gs.kind == GalleryActKind::VendingUse && config.vendingEnabled) ||
+                                   (gs.kind == GalleryActKind::Roadwork && config.roadworkEnabled) ||
+                                   (gs.kind == GalleryActKind::Busker && config.buskerEnabled);
+                    if (!enabled || !HourInWindow(hour, gs.startHour, gs.endHour)) continue;
+                    if (std::fabs(p.pos.z - gs.pos.z) <= 3.0f && Dist2D(p.pos, gs.pos) <= gs.radiusM) {
+                        if (freeStat->Start(h, gs.kind, gs.spotId, 350, true)) {
+                            pedCooldowns[h] = now + config.pedCooldownMs;
+                            lastStatAt = now;
+                            ++autoStarted;
+                            canStat = false;
+                            logStart(gs.kind == GalleryActKind::VendingUse ? "vending"
+                                     : gs.kind == GalleryActKind::Roadwork ? "roadwork"
+                                                                           : "busker",
+                                     h, c.dist);
+                            break;
+                        }
                     }
                 }
-            }
-            if (!canStat) continue;
+                if (!canStat) continue;
 
-            // 2c. General outdoor street life (evening bottle, daytime snack, phone/watch pause)
-            GalleryActKind pick = GalleryActKind::None;
-            uint32_t slot = rrPick++ % 3;
-            if (config.snackEnabled && HourInWindow(hour, 17, 4) && slot == 0)
-                pick = GalleryActKind::EveningBottle;
-            else if (config.snackEnabled && HourInWindow(hour, 7, 22) && slot == 1)
-                pick = GalleryActKind::SnackBurger;
-            else if (config.pauseEnabled && HourInWindow(hour, 7, 22))
-                pick = (rrPick & 1u) ? GalleryActKind::PhonePause : GalleryActKind::WatchPause;
-
-            if (pick != GalleryActKind::None && stationary.Start(h, pick, 0, 350, true)) {
-                pedCooldowns[h] = now + config.pedCooldownMs;
-                lastStatAt = now;
-                ++autoStarted;
-                canStat = false;
+                GalleryActKind pick = GalleryActKind::None;
+                const char* label = "pause";
+                uint32_t slot = rrPick++ % 4;
+                if (config.snackEnabled && HourInWindow(hour, 17, 4) && slot == 0) {
+                    pick = GalleryActKind::EveningBottle;
+                    label = "bottle";
+                } else if (config.snackEnabled && HourInWindow(hour, 7, 22) && slot == 1) {
+                    pick = GalleryActKind::SnackBurger;
+                    label = "burger";
+                } else if (config.pauseEnabled && HourInWindow(hour, 7, 22) && slot == 2) {
+                    pick = GalleryActKind::PhonePause;
+                    label = "phone";
+                } else if (config.pauseEnabled) {
+                    pick = GalleryActKind::WatchPause;
+                    label = "watch";
+                }
+                if (pick != GalleryActKind::None && freeStat->Start(h, pick, 0, 350, true)) {
+                    pedCooldowns[h] = now + config.pedCooldownMs;
+                    lastStatAt = now;
+                    ++autoStarted;
+                    canStat = false;
+                    logStart(label, h, c.dist);
+                }
             }
         }
     }

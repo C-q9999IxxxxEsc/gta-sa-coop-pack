@@ -292,6 +292,21 @@ bool NativeGame::ClearOverhead(int32_t handle) {
     return Call<0x56A490, bool>(&from, &to, true, false, false, true, false, false, false);
 }
 
+bool NativeGame::PlayerForward(float* fx, float* fy) {
+    auto* me = FindPlayerPed(0);  // LP-59
+    if (!me) return false;
+    float h = me->CurrentRotation();
+    if (fx) *fx = -std::sin(h);
+    if (fy) *fy = std::cos(h);
+    return true;
+}
+
+void NativeGame::LogLine(const char* text) {
+    if (!log || !text) return;
+    std::fprintf(log, "%s\n", text);
+    std::fflush(log);
+}
+
 void NativeGame::Abort(int32_t handle) {
     auto* ped = Usable(handle);
     void* task = ped ? TaskIn(ped, kResponseSlot) : nullptr;

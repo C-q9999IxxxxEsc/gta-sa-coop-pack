@@ -109,8 +109,8 @@ struct LivelyRoam : Scenario {
         return std::sqrt(dx * dx + dy * dy);
     }
 
-    void RunRoam(bool far) {
-        farMode = far;
+    void RunRoam(bool isFar) {
+        farMode = isFar;
         CVector ownerStart = farMode ? lively_roam::kFarOwner : lively_roam::kBusyOwner;
         CVector peerStart = farMode ? lively_roam::kHomeObserver : lively_roam::kBusyPeer;
         fixture.Teleport(Observer() ? peerStart : ownerStart);
@@ -207,7 +207,7 @@ struct LivelyRoam : Scenario {
                     PedState s;
                     if (s.Read(walker) && s.move == 4 && s.slots[0] < 0 && s.slots[1] < 0 && s.slots[2] < 0 &&
                         (s.slots[3] == 912 || s.slots[4] == 912)) {
-                        if (walk.Update(frame.gameTime, ped->GetPosition()) >= 2.0f) {
+                        if (walk.Update(walker, true, frame.gameTime, 2.0f, 800)) {
                             Record("recovered");
                             LookBack();
                             Signal("over", net);
@@ -310,7 +310,9 @@ struct LivelyRoam : Scenario {
     }
 
     void Details(std::ostream& out) const override {
-        out << ",\"mode\":\"" << (farMode ? "far" : "roam") << "\""
+        out << ",\"tick\":" << GetTickCount()
+            << ",\"frame\":" << Ref<uint32_t>(addr::FrameCounter)
+            << ",\"mode\":\"" << (farMode ? "far" : "roam") << "\""
             << ",\"mod\":" << (read ? 1 : 0)
             << ",\"peer_dist\":" << std::fixed << std::setprecision(1) << PeerDistance()
             << ",\"handle\":" << walker
@@ -346,7 +348,7 @@ struct LivelyRoam : Scenario {
             if (!stats.skipped[i]) continue;
             if (!firstSkip) out << ',';
             firstSkip = false;
-            out << '"' << lively::probe::ReasonName(static_cast<lively::Reason>(i)) << "\":" << stats.skipped[i];
+            out << '"' << lively::probe::ReasonName(static_cast<lively::probe::Reason>(i)) << "\":" << stats.skipped[i];
         }
         out << "},\"cans\":[";
         bool firstCan = true;

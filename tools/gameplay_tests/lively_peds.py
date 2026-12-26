@@ -410,11 +410,38 @@ def verify_roam(artifacts, report, results, rows):
     if any(r["ped"] and r.get("phase", 0) >= 2 and r.get("sip_handle") == r["handle"] for r in seen):
         problems.append("observer scheduler targeted the mirrored walker")
 
-    # Can lifecycle on owner and observer.
+    # Can lifecycle on owner and observer. Both clients run LivelyPeds.asi with Auto=1, so when the
+    # observer's own scheduler is simultaneously running a break on a different civilian, exclude at
+    # most one far (> BODY) can during the peer's drink_out window (+ replication clear margin).
+    peer_drink_ticks = [r["tick"] for r in seen if r.get("drink_out")]
+
+    def peer_busy(tick):
+        return any(t - 100 <= tick <= t + OBSERVER_CLEAR_MS for t in peer_drink_ticks)
+
+    def without_peer_can(rows_in):
+        if not peer_drink_ticks:
+            return rows_in
+        filtered = []
+        for r in rows_in:
+            cans = r["cans"]
+            if cans and peer_busy(r["tick"]):
+                ped = r["ped"]
+                dropped = False
+                kept = []
+                for c in cans:
+                    if not dropped and (not ped or math.dist(c["pos"], ped["pos"]) > BODY):
+                        dropped = True
+                        continue
+                    kept.append(c)
+                if dropped:
+                    r = r | dict(cans=kept)
+            filtered.append(r)
+        return filtered
+
     clip_start = next((r["tick"] for r in before_end if r["phase"] == 3), ended["tick"])
-    can_window_own = [r for r in own if r["tick"] >= started["tick"]]
+    can_window_own = without_peer_can([r for r in own if r["tick"] >= started["tick"]])
     obs_start = next((x["tick"] + 150 for x in seen if x["event"] == "approaching"), started["tick"]) if far else started["tick"]
-    can_window_obs = [r for r in seen if r["tick"] >= obs_start]
+    can_window_obs = without_peer_can([r for r in seen if r["tick"] >= obs_start])
     out["owner_can"], bad_own = drinks("man", "owner", can_window_own, clip_start, ended["tick"], clip)
     out["observer_can"], bad_obs = drinks("late-view" if far else "man", "observer", can_window_obs, clip_start, ended["tick"], clip)
     problems += bad_own + bad_obs
@@ -424,14 +451,16 @@ def verify_roam(artifacts, report, results, rows):
         problems.append("no recovery: the walker did not walk 1.5 m over 0.8 s under its wander")
 
     # Disable / reset cleanliness (no retained resources).
-    post_disable = [r for r in own if pre_reset and r["tick"] >= pre_reset[0]["tick"]]
+    post_disable = own[own.index(pre_reset[0]):] if pre_reset else []
     if not post_disable or not any(r["event"] == "disable verified" for r in post_disable):
         problems.append("disable/reset verification did not complete")
     else:
-        if any(r["auto_on"] or r["phase"] or r["drink_out"] or r["cans"] or r["ped_cd"] or r["area_cd"]
-               for r in post_disable[1:]):
-            problems.append("retained state or can remained after disable/reset")
-        if any(r["cans"] for r in seen if r["tick"] >= post_disable[-1]["tick"] - 500):
+        for r in post_disable[1:]:
+            own_cans = without_peer_can([r])[0]["cans"]
+            if r["auto_on"] or r["phase"] or r["drink_out"] or own_cans or r["ped_cd"] or r["area_cd"]:
+                problems.append("retained state or can remained after disable/reset")
+                break
+        if any(without_peer_can([r])[0]["cans"] for r in seen if r["tick"] >= post_disable[-1]["tick"] - 500):
             problems.append("observer still showed a can after disable/reset")
 
     if own_last.get("made", 0) != own_last.get("removed", 0) + own_last.get("gone", 0):

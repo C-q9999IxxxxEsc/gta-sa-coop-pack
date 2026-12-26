@@ -371,7 +371,7 @@ class SipEvidence(unittest.TestCase):
             start_tick = 1000
             announced_tick = start_tick + 350
             clip_start_tick = start_tick + 400
-            end_tick = clip_start_tick + int(total * 1000)
+            end_tick = clip_start_tick + 3350
             recover_end_tick = end_tick + 2500
             disable_tick = recover_end_tick + 200
             done_tick = disable_tick + 3000

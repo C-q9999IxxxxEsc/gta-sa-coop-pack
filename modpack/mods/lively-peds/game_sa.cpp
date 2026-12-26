@@ -346,14 +346,15 @@ bool NativeGame::GiveProp(int32_t handle, const PropSpec& spec, struct Drink* ou
     CallMethod<0x532B00>(o);                // CEntity::UpdateRwFrame
     Call<0x563220>(o);                      // CWorld::Add
     CVector offset{spec.ox, spec.oy, spec.oz};
-    CallMethod<0x6913A0>(task, (CEntity*)o, &offset, spec.bone, kOnBone, kNoAnim, 0, true);  // CTaskSimpleHoldEntity
-    CallMethod<0x681B60>(Manager(ped), task, kPartialSlot);                                  // SetTaskSecondary
+    CallMethod<0x6913A0>(task, (CEntity*)o, &offset, spec.bone, spec.boneFlags, kNoAnim, 0, true);  // CTaskSimpleHoldEntity
+    if (spec.rotation != 0.0f) Field<float>(task, 0x1C) = spec.rotation;                             // m_fRotation
+    CallMethod<0x681B60>(Manager(ped), task, kPartialSlot);                                          // SetTaskSecondary
     *out = {(uint32_t)(uintptr_t)o, Call<0x550020, int>(o), RefOf(task)};
     return true;
 }
 
 bool NativeGame::Give(int32_t handle, struct Drink* out) {
-    return GiveProp(handle, PropSpec{kDrinkModel, kLeftHand, 0.1f, 0.1f, 0.0f}, out);
+    return GiveProp(handle, PropSpec{kDrinkModel, kLeftHand, 0.1f, 0.1f, 0.0f, kOnBone, 0.0f}, out);
 }
 
 bool NativeGame::SpotVehicleBlocked(const ambient::Position& pos, float radiusM) {

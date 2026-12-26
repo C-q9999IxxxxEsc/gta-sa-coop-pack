@@ -56,6 +56,8 @@ struct PropSpec {
     const char* modelName = "CJ_JUICE_CAN";
     uint8_t bone = 5;  // ePedNode (5 = left hand, 6 = right hand)
     float ox = 0.1f, oy = 0.1f, oz = 0.0f;
+    uint8_t boneFlags = 0x10;  // 0x10 = bone-local axes, 0x00 = ped-upright + rotation
+    float rotation = 0.0f;     // CTaskSimpleHoldEntity::m_fRotation (+0x1C, radians)
 };
 
 class Game {

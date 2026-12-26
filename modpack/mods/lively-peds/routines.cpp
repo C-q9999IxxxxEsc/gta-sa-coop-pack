@@ -24,8 +24,9 @@ constexpr float kEndSlackS = 0.01f;
 constexpr float kClipSlackS = 0.05f;
 constexpr float kClipMovedS = 0.005f;
 
-constexpr PropSpec kShopperBagSpec{kShopperPropModel, 6 /* right hand */, 0.03f, 0.04f, -0.18f};
-constexpr PropSpec kBriefcaseSpec{kBriefcasePropModel, 6 /* right hand */, 0.03f, 0.04f, -0.20f};
+// Ped-upright (boneFlags=0x00) + 90-deg yaw (1.5708 rad) so bag/briefcase hangs straight down along walking direction.
+constexpr PropSpec kShopperBagSpec{kShopperPropModel, 6 /* right hand */, 0.06f, 0.0f, -0.24f, 0x00, 1.5708f};
+constexpr PropSpec kBriefcaseSpec{kBriefcasePropModel, 6 /* right hand */, 0.07f, 0.0f, -0.20f, 0x00, 1.5708f};
 constexpr PropSpec kCleanerMopSpec{kCleanerPropModel, 6 /* right hand */, 0.05f, 0.05f, -0.20f};
 constexpr PropSpec kPhoneSpec{kPhonePropModel, 6 /* right hand */, 0.04f, 0.03f, 0.02f};
 constexpr PropSpec kShovelSpec{kShovelPropModel, 6 /* right hand */, 0.05f, 0.05f, -0.22f};

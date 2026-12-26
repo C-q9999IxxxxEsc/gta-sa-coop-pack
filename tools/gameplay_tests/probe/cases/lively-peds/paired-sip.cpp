@@ -43,6 +43,7 @@ const Act kActs[] = {
 constexpr int kActCount = sizeof(kActs) / sizeof(*kActs);
 constexpr int kModel = 7, kGun = 22, kGunModel = 346, kBottleEmote = 225;
 constexpr float kDisturbAt = 0.6f;  // seconds into the clip, while the can is up
+constexpr float kReturnAt = 1.2f;   // the absent player needs about 0.3 s more to see the walker
 const CVector kOwnerAt{2490, -1666, 13.5f}, kPeerAt{2484, -1666, 13.5f}, kFarAt{1944.852f, -1769.554f, 13.5f};
 
 // The real trigger, pressed after the pads are read: the shot and its way to the other game are the player's own.
@@ -84,7 +85,7 @@ struct PairedSip final : Scenario {
     probe::State sip{};
     int act = 0, walker = -1;
     uint16_t net = 0;
-    uint32_t sampledAt = 0, stepAt = 0, shotAt = 0;
+    uint32_t sampledAt = 0, stepAt = 0, shotAt = 0, calmAt = 0;
     int ammoBefore = 0;
     bool troubled = false, pictured = false, away = false, camera = false, renamed = false;
     Walk walk;
@@ -132,6 +133,18 @@ struct PairedSip final : Scenario {
         for (int i = 0, n = Ref<int32_t>(0xB4EA30); block < 0 && i < n; ++i)
             if (!_stricmp((const char*)anim::Block(i), probe::BlockName(D2))) block = i;
         return block >= 0 && anim::BlockLoaded(block);
+    }
+    // What the ped reacts to: [event type, model and distance of its source]. The handler is at +0x34 of the intelligence
+    // (0x607179), its lasting and passing event at +8 and +0xC of that (0x4C3F10).
+    static std::string EventOf(CPed* ped, int offset) {
+        void* event = Field<void*>(ped->Intelligence(), offset);
+        if (!event) return "null";
+        std::ostringstream out;
+        out << '[' << CallVirtual<1, int>(event);
+        if (auto* source = CallVirtual<10, CEntity*>(event))
+            out << ',' << Field<int16_t>(source, 0x22) << ',' << (source->GetPosition() - ped->GetPosition()).Length2D();
+        out << ']';
+        return out.str();
     }
     bool ReadSip() {
         sip.size = sizeof(sip);
@@ -197,7 +210,7 @@ struct PairedSip final : Scenario {
         act = i;
         net = 0;
         walker = -1;
-        shotAt = 0;
+        shotAt = calmAt = 0;
         troubled = pictured = away = renamed = false;
         walk = {};
         sip = {};
@@ -211,7 +224,18 @@ struct PairedSip final : Scenario {
             ambient::Ped p{};
             if (!ambientBridge.resolve(walker, &p) || !p.eligible) return false;
             if (!net) {
-                if (!p.id.netId) return false;
+                // a walker that reacts to something of its own says nothing about sips: take another, and say so
+                PedState now;
+                bool calm = now.Read(walker) && now.slots[0] < 0 && now.slots[1] < 0 && now.slots[2] < 0;
+                if (!calm) {
+                    calmAt = 0;
+                    if (now.slots[2] < 0) return false;
+                    Record("disturbed before the sip");
+                    Remove();
+                    return false;
+                }
+                if (!calmAt) calmAt = frame.now;
+                if (!p.id.netId || frame.now - calmAt < 700) return false;
                 net = p.id.netId;
                 Record("announced");
                 Signal(Name(i, "walker"));
@@ -233,7 +257,7 @@ struct PairedSip final : Scenario {
             if (a.trouble == Trouble::None && drinking) LookAt(), Picture(sip.clipTime);
             if (a.trouble == Trouble::ShotWhileStanding && (shotAt || (sip.phase == probe::Phase::Stand && sip.slotMs > 700))) Shoot();
             if (a.trouble == Trouble::OwnerShot && (shotAt || (drinking && sip.clipTime >= kDisturbAt))) Shoot();
-            if (a.trouble == Trouble::LateView && !troubled && drinking && sip.clipTime > 0) {
+            if (a.trouble == Trouble::LateView && !troubled && drinking && sip.clipTime >= kReturnAt) {
                 troubled = true;
                 Signal(Name(i, "started"));
             }
@@ -423,7 +447,7 @@ struct PairedSip final : Scenario {
             << ",\"alive\":" << int(p.alive) << ",\"age_ms\":" << p.age << ",\"pos\":[" << at.x << ',' << at.y << ',' << at.z
             << "],\"move\":" << tasks.move << ",\"slots\":[";
         for (int i = 0; i < 5; ++i) out << (i ? "," : "") << tasks.slots[i];
-        out << "],\"partial\":" << (partial ? CallVirtual<4, int>(partial) : -1) << ",\"damage_ms\":" << p.damageTime
+        out << "],\"events\":[" << EventOf(ped, 0x3C) << ',' << EventOf(ped, 0x40) << "],\"partial\":" << (partial ? CallVirtual<4, int>(partial) : -1) << ",\"damage_ms\":" << p.damageTime
             << ",\"clip\":" << c.clip << ",\"clip_s\":" << c.time << ",\"clip_total\":" << c.total << ",\"blend\":" << c.blend
             << ",\"blend_delta\":" << c.delta << ",\"left_m\":" << BoneGap(ped, 34, 5) << ",\"right_m\":" << BoneGap(ped, 24, 5)
             << "}";

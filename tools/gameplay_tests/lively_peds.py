@@ -170,7 +170,8 @@ def judge(name, owner, observer, local):
                 out[f"{role}_loaded_ms"] = loaded and loaded["tick"] - first["tick"]
     if name == "late-view":
         back = next((r for r in observer if r["event"] == "coming back"), None)
-        if not back or any(r["ped"] for r in observer[:observer.index(back)] if r["event"] == "sample"):
+        gone = next((r for r in observer if r["event"] == "out of sight"), None)  # until then it saw the walker appear
+        if not back or not gone or any(r["ped"] for r in observer[observer.index(gone):observer.index(back)]):
             problems.append("mirror: it was in sight before the entry")
         elif not copy:
             untested.append("the copy appeared after the clip was over")

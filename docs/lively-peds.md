@@ -2,7 +2,7 @@
 
 An experiment: passers-by with something to do. So far it can play one interruptible sip, without a drink in the hand, on a civilian this game owns. Nothing starts by itself. The mod is off by default and not part of a release.
 
-**State:** on 2026-12-26 seven of the eight acts of the [paired test](#test-it) met their conditions in the game, once each, with the guest owning the walkers. `late-view`, the host as owner and repeated sips are not confirmed yet.
+**State:** on 2026-12-26 all eight acts of the [paired test](#test-it) passed in the game with the guest owning the walkers. With the host as owner seven passed; in `drink2-cold` the walker was already fleeing from something unknown, and the mod left it alone. In `late-view` the observer came back only 0.2 s into the clip; the test now waits until 1.2 s, which has not run yet. Many sips in a row are not tested.
 
 ## How a sip runs
 
@@ -51,7 +51,7 @@ The first two need no game. The other two start two clients each, with the guest
 | `early-cut` | the clip's task aborted, and the ped goes on standing |
 | `late-view` | the observer comes back in the middle of the clip |
 
-The probe only records. [lively_peds.py](../tools/gameplay_tests/lively_peds.py) recomputes progress, lag, displacement and recovery from the samples of both clients, and lists what could not be tested. Both games run on one PC, so its clock can compare the two clips directly. The game moves a clip on by 60 ms at most in one frame, so the checker counts a longer frame as 60 ms.
+The probe only records. [lively_peds.py](../tools/gameplay_tests/lively_peds.py) recomputes progress, lag, displacement and recovery from the samples of both clients, and lists what could not be tested. Before each act the walker must be calm for 0.7 s. One that reacts to something else is replaced and the row says `disturbed before the sip`; `events` names what it reacted to. Both games run on one PC, so its clock can compare the two clips directly. The game moves a clip on by 60 ms at most in one frame, so the checker counts a longer frame as 60 ms.
 
 ## Native access
 

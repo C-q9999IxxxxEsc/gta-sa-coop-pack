@@ -108,6 +108,14 @@ class SipEvidence(unittest.TestCase):
                         row["ped"]["clip_s"] *= factor
                     self.rejects(f"{name}: the clip did not advance", "drink2-cold", *rows)
 
+    def test_copy_before_leaving_is_fine_but_not_while_away(self):
+        """In the run of 2026-12-26 with the host as owner the copy was there for a moment before the observer left."""
+        for away, allowed in ((False, True), (True, False)):
+            owner, observer = self.act("late-view", entry=1.2)
+            i = next(i for i, r in enumerate(observer) if r["event"] == "out of sight") + away
+            observer.insert(i, dict(observer[0], event="sample", tick=50 * away, game_ms=50 * away, ped=ped()))
+            self.assertEqual(self.judge("late-view", owner, observer)["problems"] == [], allowed)
+
     def test_new_id_only_when_nobody_was_near(self):
         for name, allowed in (("late-view", True), ("drink2-cold", False)):
             owner, observer = self.act(name, entry=1.2 if allowed else 0)

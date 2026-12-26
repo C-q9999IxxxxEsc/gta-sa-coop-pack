@@ -123,9 +123,12 @@ def make_carry_bag():
 
 
 def make_sweep_loop():
-    dur, steps = 2.0, 24
+    """10.0 s (5 smooth back-and-forth sweeping cycles) on 12 upper-body & arm bones."""
+    cycles, cycle_dur = 5, 2.0
+    dur = cycles * cycle_dur
+    steps = cycles * 16
     times = [dur * i / steps for i in range(steps + 1)]
-    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / dur))) for t in times])
+    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / cycle_dur))) for t in times])
     return build_clip("lp_sweep_loop", [
         track(" Spine",           lambda ph: q_euler(6.0 * math.sin(ph), 0.0, 5.0)),
         track(" Spine1",          lambda ph: q_euler(10.0 * math.sin(ph), 0.0, 6.0 + 1.5 * math.cos(2 * ph))),
@@ -156,10 +159,10 @@ def make_rain_shield():
 
 
 def make_phone_check():
-    """3.2 s stationary pause: looking slightly down while holding cellphone (model 330) in right hand."""
-    dur, steps = 3.2, 16
+    """6.4 s stationary pause: looking slightly down while holding cellphone (model 330) in right hand."""
+    dur, steps = 6.4, 24
     times = [dur * i / steps for i in range(steps + 1)]
-    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / dur))) for t in times])
+    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / 3.2))) for t in times])
     return build_clip("lp_phone_check", [
         track(" Neck",            lambda ph: q_euler(3.0 * math.sin(ph), 0.0, 10.0)),
         track(" Head",            lambda ph: q_euler(4.0 * math.sin(ph), 0.0, 12.0)),
@@ -171,10 +174,12 @@ def make_phone_check():
 
 
 def make_work_dig():
-    """2.2 s maintenance/roadwork loop on 12 upper-body bones paired with stock CJ_SHOVEL (2228)."""
-    dur, steps = 2.2, 22
+    """8.8 s (4 steady maintenance/shovel cycles) on 12 upper-body bones paired with stock CJ_SHOVEL (2228)."""
+    cycles, cycle_dur = 4, 2.2
+    dur = cycles * cycle_dur
+    steps = cycles * 16
     times = [dur * i / steps for i in range(steps + 1)]
-    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / dur))) for t in times])
+    track = lambda b, fn: (b, BONE_IDS[b], [(t, q_mul(FRONT_BASE[b], fn(2.0 * math.pi * t / cycle_dur))) for t in times])
     return build_clip("lp_work_dig", [
         track(" Spine",           lambda ph: q_euler(4.0 * math.sin(ph), 0.0, 10.0 + 6.0 * math.sin(ph))),
         track(" Spine1",          lambda ph: q_euler(5.0 * math.sin(ph), 0.0, 8.0 + 5.0 * math.sin(ph))),

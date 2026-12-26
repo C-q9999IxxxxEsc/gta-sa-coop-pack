@@ -9,6 +9,7 @@
 #include <string>
 
 #include "game_sa.h"
+#include "hot_reload_api.h"
 
 namespace {
 
@@ -16,7 +17,7 @@ using VoidFn = void(__cdecl*)();
 constexpr uintptr_t kTickCall = 0x53E981;  // call CGame::Process
 
 VoidFn g_previous = nullptr;
-bool g_debug = false;
+bool g_enabled = false, g_debug = false;
 lively::NativeGame g_game;
 lively::Sip g_sip(g_game);
 
@@ -50,22 +51,36 @@ bool InstallTick() {
     return true;
 }
 
+void ReadConfig(const std::string& ini) {
+    g_enabled = GetPrivateProfileIntA("General", "Enabled", 0, ini.c_str()) != 0;
+    g_debug = GetPrivateProfileIntA("General", "Debug", 0, ini.c_str()) != 0;
+}
+
+void OpenLog(const std::string& path, const char* status) {
+    g_game.log = std::fopen(path.c_str(), "w");
+    if (!g_game.log) return;
+    std::fprintf(g_game.log, "LivelyPeds: %s, enabled=%d debug=%d, previous tick %08X\n", status, g_enabled, g_debug,
+                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_previous)));
+    std::fflush(g_game.log);
+}
+
 void Install(HMODULE self) {
     char path[MAX_PATH] = {};
     DWORD length = GetModuleFileNameA(self, path, MAX_PATH);
     if (!length || length >= MAX_PATH) return;
     std::string stem(path, length);
     stem.resize(stem.find_last_of('.'));
-    bool enabled = GetPrivateProfileIntA("General", "Enabled", 0, (stem + ".ini").c_str()) != 0;
-    g_debug = GetPrivateProfileIntA("General", "Debug", 0, (stem + ".ini").c_str()) != 0;
-    if (!enabled) return;
-    g_game.log = std::fopen((stem + ".log").c_str(), "w");
+    ReadConfig(stem + ".ini");
+    if (!g_enabled) return;
     const char* status = !SupportedGame() ? "unsupported game" : !InstallTick() ? "tick call not found" : "ready";
-    if (std::strcmp(status, "ready")) g_debug = false;  // nothing would run a started sip
-    if (!g_game.log) return;
-    std::fprintf(g_game.log, "LivelyPeds: %s, debug=%d, previous tick %08X\n", status, g_debug,
-                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_previous)));
-    std::fflush(g_game.log);
+    if (std::strcmp(status, "ready")) g_enabled = false;  // nothing would run a started sip
+    OpenLog(stem + ".log", status);
+}
+
+std::string HostPath(const hotreload::HotReloadContext* ctx, const char* name) {
+    char dir[MAX_PATH] = {};
+    WideCharToMultiByte(CP_ACP, 0, ctx->configDir, -1, dir, MAX_PATH, nullptr, nullptr);
+    return std::string(dir) + name;
 }
 
 }  // namespace
@@ -74,24 +89,55 @@ void lively::NativeGame::Log(const probe::State& s) {
     if (!log) return;
     std::fprintf(log,
                  "seq=%u ped=%u:%04x/%d clip=%s phase=%d end=%d prepare=%u stand=%u slot=%u time=%.3f/%.3f loaded=%d "
-                 "blocker=%s\n",
+                 "blocker=%s drink=%d out=%d made=%u removed=%u gone=%u\n",
                  s.sequence, s.owner, s.netId, s.handle, probe::ClipName(s.clip), int(s.phase), int(s.end), s.prepareMs,
-                 s.standMs, s.slotMs, s.clipTime, s.clipTotal, s.loadedAtStart, s.blocker[0] ? s.blocker : "-");
+                 s.standMs, s.slotMs, s.clipTime, s.clipTotal, s.loadedAtStart, s.blocker[0] ? s.blocker : "-", s.drink, s.drinkOut,
+                 s.drinksMade, s.drinksRemoved, s.drinksGone);
     std::fflush(log);
 }
 
 extern "C" {
 
 __declspec(dllexport) int __cdecl LivelyPedsStartV1(const lively::probe::Start* in) {
-    if (!g_debug || !in || in->size != sizeof(*in) || in->clip > lively::Clip::VendDrink || in->standMs > 10000) return 0;
-    return g_sip.Start(in->handle, in->clip, in->standMs, in->allowUnannounced);
+    if (!g_enabled || !g_debug || !in || in->size != sizeof(*in) || in->clip > lively::Clip::VendDrink ||
+        in->standMs > 10000 || in->fault > lively::probe::Fault::KeepDrink) return 0;
+    return g_sip.Start(in->handle, in->clip, in->standMs, in->allowUnannounced, in->fault);
 }
 
 __declspec(dllexport) int __cdecl LivelyPedsGetStateV1(lively::probe::State* out) {
-    if (!g_debug || !out || out->size != sizeof(*out)) return 0;
+    if (!g_enabled || !g_debug || !out || out->size != sizeof(*out)) return 0;
     *out = g_sip.State();
     out->size = sizeof(*out);
     return 1;
+}
+
+// What switching the mod off does, without switching it off.
+__declspec(dllexport) int __cdecl LivelyPedsCancelV1() { return g_enabled && g_debug && g_sip.Cancel(); }
+
+// Development only: DevHotReload.asi calls these on the game thread and owns the tick.
+__declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() { return hotreload::kApiVersion; }
+
+__declspec(dllexport) bool __cdecl HotReloadInit(const hotreload::HotReloadContext* ctx) {
+    if (!ctx || ctx->apiVersion != hotreload::kApiVersion || !SupportedGame()) return false;
+    ReadConfig(HostPath(ctx, "LivelyPeds.ini"));
+    OpenLog(HostPath(ctx, "LivelyPeds.log"), "hot reload");
+    return true;
+}
+
+__declspec(dllexport) void __cdecl HotReloadOnConfigChanged(const hotreload::HotReloadContext* ctx) {
+    if (!ctx) return;
+    ReadConfig(HostPath(ctx, "LivelyPeds.ini"));
+    if (!g_enabled) g_sip.Cancel();
+}
+
+__declspec(dllexport) void __cdecl HotReloadTick() { g_sip.Tick(); }
+
+// The DLL goes after this. The game's own code runs both tasks, so one that is no longer ours may stay.
+__declspec(dllexport) void __cdecl HotReloadShutdown() {
+    g_enabled = false;
+    g_sip.Cancel();
+    if (g_game.log) std::fclose(g_game.log);
+    g_game.log = nullptr;
 }
 
 }  // extern "C"
@@ -99,8 +145,8 @@ __declspec(dllexport) int __cdecl LivelyPedsGetStateV1(lively::probe::State* out
 BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(self);
-        Install(self);
+        if (!hotreload::IsBeingLoadedByHost() && !hotreload::IsDeferredToHost(self)) Install(self);
     }
-    // No work on detach: it is not the game thread, and both tasks end by themselves.
+    // No work on detach: it may not be the game thread. A standalone copy is never unloaded before the game closes.
     return TRUE;
 }

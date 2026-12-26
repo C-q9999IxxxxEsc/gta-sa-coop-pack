@@ -13,11 +13,11 @@
     "kind": "dll",
     "out": "LivelyPeds.asi",
     "sources": ["*.cpp"],
-    "includes": [".", "repo:src/client", "repo:src/client/shared/api"],
+    "includes": [".", "repo:modpack/hot-reload", "repo:src/client", "repo:src/client/shared/api"],
     "defines": [],
     "cflags": ["-Werror"],
     "libs": ["-lkernel32", "-luser32"],
-    "hotReload": false
+    "hotReload": true
   },
   "install": [
     {

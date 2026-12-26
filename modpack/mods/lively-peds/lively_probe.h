@@ -24,7 +24,12 @@ enum class End : uint8_t {
     Unavailable,     // a mission, a scene, a save or a disabled mod
     Lost,            // the ped died, left or changed hands
     WorldChanged,
+    NoDrink,         // the can could not be made or put into the hand
+    DrinkLost,       // the can or its hold task went during the clip: no empty-handed sip
 };
+
+// Faults the tests ask for: the checks must notice them.
+enum class Fault : uint8_t { None, KeepDrink /* the end leaves the can behind */ };
 
 struct Start {
     uint32_t size;
@@ -32,6 +37,7 @@ struct Start {
     uint32_t standMs;  // keeps standing this long before the clip
     Clip clip;
     uint8_t allowUnannounced;  // no other player is near enough to see it: its network ID is 0
+    Fault fault;
 };
 
 // Clip time, stand-still and slot lifetime are apart on purpose: an empty slot does not prove a finished sip.
@@ -47,9 +53,13 @@ struct State {
     uint32_t prepareMs, standMs, slotMs;  // game time
     float clipTime, clipTotal;            // seconds, of the animation itself
     char blocker[24];                     // the last reason it could not start
+    int32_t drink;                        // script handle of the last can, -1: none was made
+    uint8_t drinkOut;                     // the mod has still to remove it
+    uint32_t drinksMade, drinksRemoved, drinksGone;  // since the game began; gone: something else had removed it
 };
 
 using StartFn = int(__cdecl*)(const Start*);
 using StateFn = int(__cdecl*)(State*);
+using CancelFn = int(__cdecl*)();  // the same as switching the mod off
 
 }  // namespace lively::probe

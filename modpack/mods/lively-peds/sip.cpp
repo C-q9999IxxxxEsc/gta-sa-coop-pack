@@ -34,29 +34,36 @@ const char* Blocker(const ambient::Frame& f, const ambient::Ped& p, const Look& 
     if ((look.primary[3] != kNoTask ? look.primary[3] : look.primary[4]) != kWander) return "not wandering";
     if (look.crossing) return "crossing";
     // attack, duck and partial animation; speech, face and IK do not mind a sip
-    if (look.secondary[0] != kNoTask || look.secondary[1] != kNoTask || look.secondary[4] != kNoTask) return "hands busy";
+    if (look.secondary[0] != kNoTask || look.secondary[1] != kNoTask || look.secondary[4] != kNoTask ||
+        look.armed) return "hands busy";
     if (look.scripted) return "script";
     if (look.hazard) return "hazard";
     if (look.freeTasks < kTaskReserve) return "task pool";
     return nullptr;
 }
 
-bool Sip::Start(int32_t handle, Clip clip, uint32_t standMs, bool allowUnannounced) {
+bool Sip::Start(int32_t handle, Clip clip, uint32_t standMs, bool allowUnannounced, probe::Fault asked) {
     ambient::Frame f{};
     ambient::Ped p{};
-    if (state.phase != Phase::Idle) return false;
+    if (state.phase != Phase::Idle || drink.object) return false;
     game.Frame(&f);
     if (!f.ready || f.restarting || !game.Resolve(handle, &p)) return false;
-    uint32_t sequence = state.sequence + 1;
+    probe::State last = state;
     state = {};
     state.size = sizeof(state);
-    state.sequence = sequence;
+    state.sequence = last.sequence + 1;
+    state.drinksMade = last.drinksMade;
+    state.drinksRemoved = last.drinksRemoved;
+    state.drinksGone = last.drinksGone;
+    state.drink = -1;
+    fault = asked;
     state.phase = Phase::Prepare;
     state.clip = clip;
     state.handle = handle;
     state.netId = p.id.netId;
     state.owner = p.id.owner;
     state.loadedAtStart = game.Loaded(clip);
+    game.DrinkLoaded();
     state.standMs = standMs;  // the time asked for until it is measured
     world = f.world;
     requestedAt = f.gameTime;
@@ -83,12 +90,37 @@ bool Sip::Adopt() {
     return true;
 }
 
+bool Sip::Ours(const ambient::Frame& f) {
+    ambient::Ped p{};
+    Look look;
+    return f.ready && !f.restarting && task.address && game.Resolve(state.handle, &p) && p.id.owner == f.local &&
+           !p.id.player && p.alive && game.Read(state.handle, &look) && look.response == task;
+}
+
+// After every end, also without a ped: it may have died, left, or belong to another player by now. While a world is torn
+// down nothing is touched. Afterwards the can's handle is out of date and TakeBack finds nothing.
+bool Sip::Clear(const ambient::Frame& f) {
+    if (!drink.object) return true;
+    if (f.restarting) return false;
+    if (fault != probe::Fault::KeepDrink) ++(game.TakeBack(state.handle, drink) ? state.drinksRemoved : state.drinksGone);
+    drink = {};
+    state.drinkOut = false;
+    game.Log(state);
+    return true;
+}
+
 void Sip::Tick() {
-    if (state.phase == Phase::Idle) return;
+    if (state.phase == Phase::Idle && !drink.object) return;
     ambient::Frame f{};
     game.Frame(&f);
-    // Another world: the handle and the task may name something else. Touch nothing.
-    if (!f.ready || f.restarting || f.world != world) return Finish(End::WorldChanged);
+    if (state.phase != Phase::Idle) Step(f);
+    if (state.phase == Phase::Idle) Clear(f);
+}
+
+void Sip::Step(const ambient::Frame& f) {
+    // The number changes with a new game, and also when a player leaves or starts over: then the ped and our tasks are
+    // still there, and end now.
+    if (!f.ready || f.restarting || f.world != world) return Finish(End::WorldChanged, Ours(f));
     ambient::Ped p{};
     // The ID comes and goes with the other players' distance, also during a sip: from or to 0 it is the same ped (its
     // handle has a generation), and its next ID is a new one.
@@ -105,6 +137,7 @@ void Sip::Prepare(const ambient::Frame& f, const ambient::Ped& p, const Look& lo
     state.prepareMs = f.gameTime - requestedAt;
     const char* why = Blocker(f, p, look, unannounced);
     if (!why && !game.Loaded(state.clip)) why = "clip loading";
+    if (!why && !game.DrinkLoaded()) why = "drink loading";
     std::snprintf(state.blocker, sizeof(state.blocker), "%s", why ? why : "");
     if (why) {
         ready = false;
@@ -136,8 +169,15 @@ void Sip::Act(const ambient::Frame& f, const ambient::Ped& p, const Look& look) 
         if (danger) return Finish(End::Danger, true);
         if (!Usable(f)) return Finish(End::Unavailable, true);
         // Standing first: the named animation's task does not stop a walker, and the block must still be in memory now.
-        if (look.move > kStill || state.slotMs < state.standMs || !game.Loaded(state.clip)) return;
-        if (!game.Drink(state.handle, state.clip) || !Adopt()) return Finish(End::NotAssigned, true);
+        if (look.move > kStill || state.slotMs < state.standMs || !game.Loaded(state.clip) ||
+            !game.DrinkLoaded()) return;
+        // The can first: no clip without it.
+        if (!game.Give(state.handle, &drink)) return Finish(End::NoDrink, true);
+        state.drink = drink.handle;
+        state.drinkOut = true;
+        ++state.drinksMade;
+        if (!game.Holds(state.handle, drink)) return Finish(End::NoDrink, true);
+        if (!game.Play(state.handle, state.clip) || !Adopt()) return Finish(End::NotAssigned, Ours(f));
         state.standMs = state.slotMs;
         clipAt = seenAt = movedAt = f.gameTime;
         state.phase = Phase::Drink;
@@ -161,20 +201,17 @@ void Sip::Act(const ambient::Frame& f, const ambient::Ped& p, const Look& look) 
     }
     if (danger) return Finish(End::Danger, true);
     if (!Usable(f)) return Finish(End::Unavailable, true);
+    if (!game.Holds(state.handle, drink)) return Finish(End::DrinkLost, true);
     if (!state.clipTotal && f.gameTime - clipAt >= kAppearMs) return Finish(End::NoClip, true);
     if (state.clipTotal > 0 && f.gameTime - movedAt >= kFrozenMs) return Finish(End::Frozen, true);
 }
 
-void Sip::Cancel() {
-    if (state.phase == Phase::Idle) return;
+bool Sip::Cancel() {
+    if (state.phase == Phase::Idle && !drink.object) return true;
     ambient::Frame f{};
     game.Frame(&f);
-    if (!f.ready || f.restarting || f.world != world) return Finish(End::WorldChanged);
-    ambient::Ped p{};
-    Look look;
-    bool ours = task.address && game.Resolve(state.handle, &p) && p.id.owner == f.local && p.alive &&
-                game.Read(state.handle, &look) && look.response == task;
-    Finish(End::Unavailable, ours);
+    if (state.phase != Phase::Idle) Finish(End::Unavailable, Ours(f));
+    return Clear(f);
 }
 
 }  // namespace lively

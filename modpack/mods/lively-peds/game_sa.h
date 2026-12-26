@@ -16,8 +16,12 @@ public:
     bool Loaded(Clip clip) override;
     Playing Find(int32_t handle, Clip clip) override;
     bool Stand(int32_t handle, uint32_t ms) override;
-    bool Drink(int32_t handle, Clip clip) override;
+    bool Play(int32_t handle, Clip clip) override;
     void Abort(int32_t handle) override;
+    bool DrinkLoaded() override;
+    bool Give(int32_t handle, Drink* out) override;
+    bool Holds(int32_t handle, const Drink& drink) override;
+    bool TakeBack(int32_t handle, const Drink& drink) override;
     void Log(const probe::State& state) override;
 
 private:

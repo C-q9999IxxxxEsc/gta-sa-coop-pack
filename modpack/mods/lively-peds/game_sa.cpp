@@ -36,11 +36,22 @@ constexpr int kResponseSlot = 1;
 constexpr int kCrossRoad = 227;  // the wander's child
 constexpr float kBlend = 8.0f;
 
+// The can as the game's own scripts hand it out with these clips (home_brains.scm): left hand, in the bone's axes.
+constexpr const char* kDrinkModel = "CJ_JUICE_CAN";
+constexpr uint8_t kLeftHand = 5;       // ePedNode
+constexpr uint8_t kOnBone = 0x10;      // eHoldEntityBoneFlags: turns with the bone
+constexpr int kPartialSlot = 4;        // TASK_SECONDARY_PARTIAL_ANIM
+constexpr int kNoAnim = 191;           // ANIM_ID_NO_ANIMATION_SET: the hold task only holds
+constexpr uint8_t kScriptObject = 6;   // OBJECT_MISSION2: not saved, not culled by the population
+constexpr uintptr_t kObjectVtable = 0x866F60;
+constexpr int kFreeObjects = 20;       // left for the game, as the client does
+
 CPoolHeader* TaskPool() { return Ref<CPoolHeader*>(0xB744A8); }
 constexpr size_t kTaskSize = 0x80;
 
 void* Manager(CPed* ped) { return (uint8_t*)ped->Intelligence() + 4; }
 void* TaskIn(CPed* ped, int slot) { return Field<void*>(Manager(ped), 4 * slot); }
+void* Partial(CPed* ped) { return TaskIn(ped, 5 + kPartialSlot); }
 int TypeOf(void* task) { return task ? CallVirtual<4, int>(task) : kNoTask; }
 
 TaskRef RefOf(void* task) {
@@ -53,6 +64,29 @@ TaskRef RefOf(void* task) {
 CPed* Usable(int32_t handle) {
     auto* ped = GetPed(handle);
     return ped && ped->Intelligence() ? ped : nullptr;
+}
+
+// The can itself: a destroyed one, or another object in its place, is not.
+CObject* ObjectOf(const Drink& drink) {
+    auto* pool = Ref<CPoolHeader*>(addr::ObjectPool);
+    int index = drink.handle >> 8;
+    if (!drink.object || drink.handle < 0 || !pool || index >= pool->size || pool->byteMap[index] != (drink.handle & 0xFF))
+        return nullptr;
+    auto* o = (CObject*)(pool->objects + (size_t)index * kObjectPoolElemSize);
+    return (uint32_t)(uintptr_t)o == drink.object && Field<uintptr_t>(o, 0) == kObjectVtable ? o : nullptr;
+}
+
+// By name, since a mod may have moved the numbers. -1: this game has no such object.
+int DrinkModel() {
+    int index = -1;
+    void* info = Call<0x4C5940, void*>(kDrinkModel, &index);  // CModelInfo::GetModelInfo
+    int type = info ? CallVirtual<4, uint8_t>(info) : 6;      // 6 a vehicle, 7 a ped
+    return index >= 0 && type != 6 && type != 7 ? index : -1;
+}
+
+// Where the game itself reads a model's load state (cmp byte [edx*4 + table], 1): limit adjusters move the table.
+bool ModelLoaded(int model) {
+    return Ref<uint8_t>(ImmAfter(0x47EFFF, {0x80, 0x3C, 0x95}, 0x8E4CD0) + (uintptr_t)model * 0x14) == 1;
 }
 
 int BlockOf(Clip clip) {
@@ -96,6 +130,7 @@ bool NativeGame::Read(int32_t handle, Look* out) {
     for (int i = 0; i < 6; ++i) out->secondary[i] = TypeOf(TaskIn(ped, 5 + i));
     out->response = RefOf(TaskIn(ped, kResponseSlot));
     out->move = ped->MoveState();
+    out->armed = ped->ActiveWeapon().type != 0;
     void* walk = TaskIn(ped, 3) ? TaskIn(ped, 3) : TaskIn(ped, 4);
     for (void* t = walk; t; t = CallVirtual<2, void*>(t))  // CTask::GetSubTask
         if (TypeOf(t) == kCrossRoad) out->crossing = true;
@@ -129,7 +164,7 @@ bool NativeGame::Stand(int32_t handle, uint32_t ms) {
     return Respond(ped, task);
 }
 
-bool NativeGame::Drink(int32_t handle, Clip clip) {
+bool NativeGame::Play(int32_t handle, Clip clip) {
     auto* ped = Usable(handle);
     void* task = ped ? Call<0x61A5A0, void*>(0x64) : nullptr;
     // CTaskSimpleRunNamedAnim: partial and fading out at its end. Time -1 plays it through; 0 would end it at once.
@@ -146,6 +181,61 @@ void NativeGame::Abort(int32_t handle) {
     if (!task) return;
     CallVirtual<6, bool>(task, ped, 1 /* ABORT_PRIORITY_URGENT */, (void*)nullptr);  // CTask::MakeAbortable
     CallMethod<0x681AF0>(Manager(ped), (void*)nullptr, kResponseSlot, false);
+}
+
+bool NativeGame::DrinkLoaded() {
+    int model = DrinkModel();
+    if (model < 0) return false;
+    if (ModelLoaded(model)) return true;
+    RequestModel(model, 0x8);  // KEEP_IN_MEMORY, as the game asks for its own peds: no shared flag to clear afterwards
+    return false;
+}
+
+bool NativeGame::Give(int32_t handle, struct Drink* out) {
+    auto* ped = Usable(handle);
+    auto* pool = Ref<CPoolHeader*>(addr::ObjectPool);
+    int model = DrinkModel(), room = 0;
+    for (int i = 0; pool && i < pool->size; ++i) room += pool->byteMap[i] < 0;
+    if (!ped || Partial(ped) || model < 0 || !ModelLoaded(model) || room <= kFreeObjects) return false;
+    void* task = Call<0x61A5A0, void*>(0x3C);
+    if (!task) return false;
+    auto* o = Call<0x5A1F60, CObject*>(model, false);  // CObject::Create
+    if (!o) {
+        Call<0x61A5B0>(task);  // CTask::operator delete: nothing was built in it yet
+        return false;
+    }
+    Field<uint8_t>(o, 0x13C) = kScriptObject;
+    o->Flags() &= ~1u;  // CEntity::m_bUsesCollision: only to be seen
+    o->AreaCode() = ped->AreaCode();
+    o->SetPositionRaw(ped->GetPosition());  // in the hand from this frame's drawing on
+    CallMethod<0x446F90>(o);                // CEntity::UpdateRW
+    CallMethod<0x532B00>(o);                // CEntity::UpdateRwFrame
+    Call<0x563220>(o);                      // CWorld::Add
+    CVector offset{0.1f, 0.1f, 0};
+    CallMethod<0x6913A0>(task, (CEntity*)o, &offset, kLeftHand, kOnBone, kNoAnim, 0, true);  // CTaskSimpleHoldEntity
+    CallMethod<0x681B60>(Manager(ped), task, kPartialSlot);                                  // SetTaskSecondary
+    *out = {(uint32_t)(uintptr_t)o, Call<0x550020, int>(o), RefOf(task)};
+    return true;
+}
+
+bool NativeGame::Holds(int32_t handle, const struct Drink& drink) {
+    auto* ped = Usable(handle);
+    auto* o = ObjectOf(drink);
+    void* task = ped ? Partial(ped) : nullptr;
+    return o && task && RefOf(task) == drink.hold && Field<void*>(task, 0x08) == o;  // m_pEntityToHold
+}
+
+// The hold task's destructor only marks the can for removal, and CWorld::Process looks at moving objects alone; dropped or
+// never processed, it is not even marked. So it is always deleted here.
+bool NativeGame::TakeBack(int32_t handle, const struct Drink& drink) {
+    auto* ped = Usable(handle);
+    if (ped && drink.hold.address && RefOf(Partial(ped)) == drink.hold)
+        CallMethod<0x681B60>(Manager(ped), (void*)nullptr, kPartialSlot);
+    auto* o = ObjectOf(drink);
+    if (!o) return false;
+    Call<0x563280>(o);     // CWorld::Remove
+    CallVirtual<0>(o, 1);  // the destructor, and its pool slot back
+    return true;
 }
 
 }  // namespace lively

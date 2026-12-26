@@ -21,6 +21,14 @@ struct TaskRef {
     bool operator==(const TaskRef&) const = default;
 };
 
+// The can in the hand. The object is ours until we delete it. The hold task belongs to the game once it is in its slot:
+// it may let go of the can, or mark it for removal, without telling us.
+struct Drink {
+    uint32_t object = 0;
+    int32_t handle = -1;  // carries the pool slot's generation
+    TaskRef hold;         // in the secondary slot for partial animations
+};
+
 struct Look {
     int primary[5] = {kNoTask, kNoTask, kNoTask, kNoTask, kNoTask};    // task types, highest priority first
     int secondary[6] = {kNoTask, kNoTask, kNoTask, kNoTask, kNoTask, kNoTask};
@@ -28,6 +36,7 @@ struct Look {
     int move = 0;           // eMoveState
     int freeTasks = 0;      // left in the task pool
     bool crossing = false;  // the walk's subtask 227
+    bool armed = false;     // a weapon in the hand
     bool scripted = false;  // a script's order is pending or running
     bool hazard = false;    // in water, in the air or without a model
 };
@@ -47,8 +56,14 @@ public:
     virtual Playing Find(int32_t handle, Clip clip) = 0;
     // Both put a new task into primary slot 1. False: no room in the pool, and nothing was changed.
     virtual bool Stand(int32_t handle, uint32_t ms) = 0;
-    virtual bool Drink(int32_t handle, Clip clip) = 0;
+    virtual bool Play(int32_t handle, Clip clip) = 0;
     virtual void Abort(int32_t handle) = 0;  // the task in slot 1: only after a check that it is ours
+    virtual bool DrinkLoaded() = 0;          // asks for the model when it is not
+    virtual bool Give(int32_t handle, Drink* out) = 0;  // false: nothing was made
+    virtual bool Holds(int32_t handle, const Drink& drink) = 0;
+    // Deletes the can wherever it is, and empties the secondary slot if our hold task is still in it. Needs no ped, and
+    // compares object, generation and task itself. False: the can was gone already.
+    virtual bool TakeBack(int32_t handle, const Drink& drink) = 0;
     virtual void Log(const probe::State& state) = 0;
 };
 
@@ -58,9 +73,12 @@ const char* Blocker(const ambient::Frame& frame, const ambient::Ped& ped, const 
 class Sip {
 public:
     explicit Sip(Game& game) : game(game) {}
-    bool Start(int32_t handle, Clip clip, uint32_t standMs, bool allowUnannounced = false);
+    bool Start(int32_t handle, Clip clip, uint32_t standMs, bool allowUnannounced = false,
+               probe::Fault fault = probe::Fault::None);
     void Tick();
-    void Cancel();  // disabled or unloaded: ends our own task, if it is still there
+    // Disabled or unloaded, on the game thread: ends our own task if it is still there, and removes the can. False: the
+    // world is being torn down, and that removes the can.
+    bool Cancel();
     const probe::State& State() const { return state; }
 
 private:
@@ -71,11 +89,16 @@ private:
     uint32_t readyAt = 0;  // the last tick on which nothing blocked it
     bool ready = false, unannounced = false;
     TaskRef task;
+    Drink drink;
+    probe::Fault fault = probe::Fault::None;
 
+    void Step(const ambient::Frame& frame);
     void Prepare(const ambient::Frame& frame, const ambient::Ped& ped, const Look& look);
     void Act(const ambient::Frame& frame, const ambient::Ped& ped, const Look& look);
     bool Adopt();
     void Finish(End why, bool abort = false);
+    bool Ours(const ambient::Frame& frame);   // the same living ped, still this game's, with our task in slot 1
+    bool Clear(const ambient::Frame& frame);  // removes the can; false: not now
 };
 
 }  // namespace lively

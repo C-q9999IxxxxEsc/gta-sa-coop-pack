@@ -99,6 +99,7 @@ enum class GalleryActKind : uint8_t {
     VendingUse,
     Roadwork,
     Busker,
+    AmbientSweep,
 };
 
 struct GalleryConfig {

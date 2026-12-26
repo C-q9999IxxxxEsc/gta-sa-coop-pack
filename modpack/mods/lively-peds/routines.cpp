@@ -816,6 +816,7 @@ const char* StationaryAct::ClipBlock() const {
         case GalleryActKind::VendingUse:    return "VENDING";
         case GalleryActKind::Roadwork:      return kCleanerClipBlock;
         case GalleryActKind::Busker:        return "RAPPING";
+        case GalleryActKind::AmbientSweep:  return kCleanerClipBlock;
         default:                            return "";
     }
 }
@@ -829,6 +830,7 @@ const char* StationaryAct::ClipName() const {
         case GalleryActKind::VendingUse:    return "VEND_Use";
         case GalleryActKind::Roadwork:      return kWorkClipName;
         case GalleryActKind::Busker:        return "RAP_B_Loop";
+        case GalleryActKind::AmbientSweep:  return kCleanerClipName;
         default:                            return "";
     }
 }
@@ -837,8 +839,9 @@ bool StationaryAct::UsesProp(PropSpec* out) const {
     switch (kind) {
         case GalleryActKind::SnackBurger:   if (out) *out = kBurgerSpec; return true;
         case GalleryActKind::EveningBottle: if (out) *out = kBottleSpec; return true;
-        case GalleryActKind::PhonePause:    if (out) *out = kPhoneSpec;  return true;
-        case GalleryActKind::Roadwork:      if (out) *out = kShovelSpec; return true;
+        case GalleryActKind::PhonePause:    if (out) *out = kPhoneSpec;       return true;
+        case GalleryActKind::Roadwork:      if (out) *out = kShovelSpec;      return true;
+        case GalleryActKind::AmbientSweep:  if (out) *out = kCleanerMopSpec;  return true;
         default:                            return false;
     }
 }
@@ -1234,21 +1237,29 @@ void GalleryManager::Scan(const ambient::Frame& frame, int32_t drinkActiveHandle
 
                 GalleryActKind pick = GalleryActKind::None;
                 const char* label = "pause";
-                uint32_t slot = rrPick++ % 4;
-                if (config.snackEnabled && HourInWindow(hour, 17, 4) && slot == 0) {
+                uint16_t dynSpot = 0;
+                uint32_t slot = rrPick++ % 5;
+                if (config.cleanerEnabled && HourInWindow(hour, 5, 16) && slot == 0) {
+                    pick = GalleryActKind::AmbientSweep;
+                    label = "sweeper";
+                    // Cell-hashed dynamic spotId (1000..60000) so two co-op owners don't sweep the exact same block.
+                    int32_t cx = static_cast<int32_t>(std::floor(p.pos.x / 20.0f));
+                    int32_t cy = static_cast<int32_t>(std::floor(p.pos.y / 20.0f));
+                    dynSpot = static_cast<uint16_t>(1000u + (static_cast<uint32_t>(cx * 73856093 ^ cy * 19349663) % 59000u));
+                } else if (config.snackEnabled && HourInWindow(hour, 17, 4) && slot == 1) {
                     pick = GalleryActKind::EveningBottle;
                     label = "bottle";
-                } else if (config.snackEnabled && HourInWindow(hour, 7, 22) && slot == 1) {
+                } else if (config.snackEnabled && HourInWindow(hour, 7, 22) && slot == 2) {
                     pick = GalleryActKind::SnackBurger;
                     label = "burger";
-                } else if (config.pauseEnabled && HourInWindow(hour, 7, 22) && slot == 2) {
+                } else if (config.pauseEnabled && HourInWindow(hour, 7, 22) && slot == 3) {
                     pick = GalleryActKind::PhonePause;
                     label = "phone";
                 } else if (config.pauseEnabled) {
                     pick = GalleryActKind::WatchPause;
                     label = "watch";
                 }
-                if (pick != GalleryActKind::None && freeStat->Start(h, pick, 0, 350, true)) {
+                if (pick != GalleryActKind::None && freeStat->Start(h, pick, dynSpot, 350, true)) {
                     pedCooldowns[h] = now + config.pedCooldownMs;
                     lastStatAt = now;
                     ++autoStarted;

@@ -363,6 +363,142 @@ class SipEvidence(unittest.TestCase):
                                                  [r.update(mod=0) for r in rows["observer"]])["actual"])
                 self.assertIsNotNone(registry.discover()[scenario].verify_pair)
 
+    def test_roam_and_far_verdicts_and_negative_controls(self):
+        def build_roam(far=False):
+            owner, observer = [], []
+            total = 3.33
+            step = 50
+            start_tick = 1000
+            announced_tick = start_tick + 350
+            clip_start_tick = start_tick + 400
+            end_tick = clip_start_tick + int(total * 1000)
+            recover_end_tick = end_tick + 2500
+            disable_tick = recover_end_tick + 200
+            done_tick = disable_tick + 3000
+
+            def make_can(t_clip):
+                raise_z = 1.45 if 0.5 <= t_clip <= 1.5 else 0.9
+                return [dict(pos=[0.0, 0.0, raise_z], visible=1, type=6)]
+
+            frame = 1
+            for tick in range(start_tick, done_tick + 1, step):
+                frame += 1
+                in_stand = start_tick <= tick < clip_start_tick
+                in_clip = clip_start_tick <= tick < end_tick
+                after = tick >= end_tick
+                disabled = tick >= disable_tick
+                t_clip = max(0.0, (tick - clip_start_tick) / 1000.0) if in_clip else 0.0
+                net_id = 0 if (far and tick < announced_tick) else 8242
+                walk_x = (tick - end_tick) / 1000.0 * 1.5 if after else 0.0
+                hand_z = 1.45 if (in_clip and 0.5 <= t_clip <= 1.5) else 0.9
+                event = "sample"
+                if tick == start_tick:
+                    event = "far started" if far else "auto started"
+                elif far and tick == announced_tick:
+                    event = "announced"
+                elif tick == end_tick:
+                    event = "sip completed"
+                elif tick == disable_tick:
+                    event = "disabled and reset"
+                elif tick == done_tick:
+                    event = "disable verified"
+
+                own_cans = make_can(t_clip) if in_clip else []
+                owner.append(dict(
+                    tick=tick, game_ms=tick, frame=frame, event=event, mode="far" if far else "roam",
+                    mod=1, peer_dist=985.0 if (far and tick < announced_tick) else 12.0,
+                    handle=5635, seq=1, phase=2 if in_stand else (3 if in_clip else 0),
+                    end=END["completed"] if tick >= end_tick else 0,
+                    sip_net=net_id, sip_handle=5635,
+                    sip_s=t_clip if in_clip else total, sip_total=total,
+                    prepare_ms=100, stand_ms=400, slot_ms=int(t_clip * 1000) + 400,
+                    blocker="", drink_out=1 if in_clip else 0,
+                    made=1 if tick >= clip_start_tick else 0,
+                    removed=1 if tick >= end_tick else 0, gone=0,
+                    auto_on=0 if disabled else 1,
+                    scans=0 if disabled else 4, candidates=0 if disabled else 12,
+                    eligible=0 if disabled else 2, auto_started=0 if disabled else 1,
+                    completed=0 if disabled else (1 if tick >= end_tick else 0),
+                    interrupted=0, pre_refused=0, recovered=0 if disabled else (1 if tick >= recover_end_tick else 0),
+                    ped_cd=0 if disabled else (1 if tick >= end_tick else 0),
+                    area_cd=0 if disabled else (1 if tick >= end_tick else 0),
+                    skipped={} if disabled else {"reacting": 3, "not a civilian": 2, "unsettled": 2},
+                    cans=own_cans,
+                    ped=dict(owner=0, net_id=net_id, model=7, eligible=1, alive=1,
+                             move=1 if (in_stand or in_clip) else 4,
+                             slots=[-1, 401 if in_clip else (203 if in_stand else -1), -1, -1, 912],
+                             pos=[walk_x, 0.0, 0.0], hand=[0.0, 0.0, hand_z], head=[0.0, 0.0, 1.65],
+                             clip=0 if in_clip else -1, clip_s=t_clip, clip_total=total,
+                             blend=1.0 if in_clip else 0.0, blend_delta=0.0, events=[None, None]),
+                ))
+
+                obs_ev = "sample"
+                if far and tick == start_tick + 100:
+                    obs_ev = "approaching"
+                elif tick == announced_tick + 50:
+                    obs_ev = "mirrored"
+                elif tick == done_tick:
+                    obs_ev = "mirror moved"
+                obs_sees = (not far or tick >= announced_tick + 50)
+                obs_clip = in_clip and obs_sees and tick >= clip_start_tick + 50
+                obs_t = max(0.0, (tick - clip_start_tick - 50) / 1000.0) if obs_clip else 0.0
+                obs_cans = make_can(obs_t) if obs_clip else []
+                obs_hand_z = 1.45 if (obs_clip and 0.5 <= obs_t <= 1.5) else 0.9
+                observer.append(dict(
+                    tick=tick, game_ms=tick, frame=frame, event=obs_ev, mode="far" if far else "roam",
+                    mod=1, peer_dist=985.0 if (far and tick < start_tick + 100) else 12.0,
+                    handle=7173 if obs_sees else -1, seq=0, phase=0, end=0,
+                    sip_net=0, sip_handle=-1, sip_s=0.0, sip_total=0.0,
+                    prepare_ms=0, stand_ms=0, slot_ms=0, blocker="", drink_out=0,
+                    made=0, removed=0, gone=0, auto_on=1, scans=3, candidates=0,
+                    eligible=0, auto_started=0, completed=0, interrupted=0, pre_refused=0,
+                    recovered=0, ped_cd=0, area_cd=0, skipped={"not ours": 4},
+                    cans=obs_cans,
+                    ped=(dict(owner=0, net_id=8242, model=7, eligible=1, alive=1,
+                              move=1 if (in_stand or obs_clip) else 4,
+                              slots=[-1, -1, -1, -1, 912],
+                              pos=[walk_x, 0.0, 0.0], hand=[0.0, 0.0, obs_hand_z], head=[0.0, 0.0, 1.65],
+                              clip=0 if obs_clip else -1, clip_s=obs_t, clip_total=total,
+                              blend=1.0 if obs_clip else 0.0, blend_delta=0.0, events=[None, None])
+                         if obs_sees else None),
+                ))
+            return dict(owner=owner, observer=observer)
+
+        def run_verdict(scenario, mutate=lambda rows: None):
+            rows = build_roam(far=scenario.endswith("far"))
+            mutate(rows)
+            report = dict(scenario=scenario, clients=dict(owner=dict(local=0), observer=dict(local=1)))
+            with tempfile.TemporaryDirectory() as folder:
+                lively_peds.verify_pair(Path(folder), report, {role: dict(verdict="PASS") for role in rows}, rows)
+            return report
+
+        for scenario in sorted(lively_peds.ROAM_SCENARIOS):
+            with self.subTest(scenario=scenario):
+                ok = run_verdict(scenario)
+                self.assertEqual(ok["verdict"], "PASS", ok["actual"])
+                self.assertIsNotNone(registry.discover()[scenario].verify_pair)
+                # Negative control 1: frozen mirror clip.
+                self.assertEqual(run_verdict(scenario, lambda r: [x["ped"].update(clip_s=0.5)
+                                 for x in r["observer"] if x["ped"] and x["ped"]["clip"] == 0])["verdict"], "FAIL")
+                # Negative control 2: lingering can after disable/reset.
+                self.assertEqual(run_verdict(scenario, lambda r: r["owner"][-1]["cans"].append(
+                    dict(pos=[0, 0, 0], visible=1, type=6)))["verdict"], "FAIL")
+                # Negative control 3: stationary owner (no walking recovery).
+                self.assertEqual(run_verdict(scenario, lambda r: [x["ped"].update(pos=[0.0, 0.0, 0.0])
+                                 for x in r["owner"] if x["ped"]])["verdict"], "FAIL")
+                # Negative control 4: observer scheduler hijacks mirrored walker.
+                self.assertEqual(run_verdict(scenario, lambda r: r["observer"][20].update(
+                    phase=3, sip_handle=7173))["verdict"], "FAIL")
+                # Negative control 5: retained cooldown after reset.
+                self.assertEqual(run_verdict(scenario, lambda r: r["owner"][-1].update(ped_cd=1))["verdict"], "FAIL")
+
+        # Roam-specific negative control: zero refusal counts on busy street.
+        self.assertEqual(run_verdict("lively-peds/paired-roam", lambda r: [x.update(skipped={}) for x in r["owner"]])["verdict"], "FAIL")
+        # Far-specific negative controls: non-zero ID at far start, or model change on announcement.
+        self.assertEqual(run_verdict("lively-peds/paired-far", lambda r: r["owner"][0]["ped"].update(net_id=100))["verdict"], "FAIL")
+        self.assertEqual(run_verdict("lively-peds/paired-far", lambda r: next(
+            x for x in r["owner"] if x["event"] == "announced")["ped"].update(model=99))["verdict"], "FAIL")
+
 
 if __name__ == "__main__":
     unittest.main()

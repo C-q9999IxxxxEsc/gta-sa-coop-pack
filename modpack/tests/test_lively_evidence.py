@@ -116,6 +116,21 @@ class SipEvidence(unittest.TestCase):
             observer.insert(i, dict(observer[0], event="sample", tick=50 * away, game_ms=50 * away, ped=ped()))
             self.assertEqual(self.judge("late-view", owner, observer)["problems"] == [], allowed)
 
+    def test_replaced_walker_is_listed_and_only_before_the_sip(self):
+        """In the run of 2026-12-26 with the host as owner the first walker fled before the sip (task 911)."""
+        fleeing = ped(net=4, slots=[-1, -1, 911, -1, 912])
+        for late in (False, True):
+            owner, observer = self.act("drink2-cold")
+            i = next(i for i, r in enumerate(owner) if r["phase"]) + 5 if late else 1
+            owner[i:i] = [dict(owner[0], ped=fleeing, handle=8),
+                          dict(owner[0], ped=fleeing, handle=8, event="disturbed before the sip")]
+            result = self.judge("drink2-cold", owner, observer)
+            self.assertEqual(result["problems"] == [], not late, result["problems"])
+            self.assertEqual([r["ped"]["net_id"] for r in result["replaced"]], [] if late else [4])
+
+    def test_an_early_return_is_no_late_view(self):
+        self.assertIn("already", self.judge("late-view", *self.act("late-view", entry=.3))["untested"][0])
+
     def test_new_id_only_when_nobody_was_near(self):
         for name, allowed in (("late-view", True), ("drink2-cold", False)):
             owner, observer = self.act(name, entry=1.2 if allowed else 0)

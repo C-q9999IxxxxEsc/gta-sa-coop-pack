@@ -92,13 +92,18 @@ def lag(owner, observer, clip):
 def judge(name, owner, observer, local):
     clip, expected = ACTS[name]
     problems, untested = [], []
+    # walkers that reacted to something else before the sip was asked for: listed, not judged
+    asked = next((i for i, r in enumerate(owner) if r["phase"] or r["event"] in ("requested", "sip ended")), 0)
+    dropped = [i for i in range(asked) if owner[i]["event"] == "disturbed before the sip"]
+    replaced = [dict(tick=owner[i]["tick"], ped=owner[i]["ped"]) for i in dropped]
+    owner = owner[dropped[-1] + 1:] if dropped else owner
     ended = next((r for r in owner if r["event"] == "sip ended"), None)
     if not ended:
-        return dict(problems=["the act did not run to its end"], untested=[])
+        return dict(replaced=replaced, problems=["the act did not run to its end"], untested=[])
     before, after = owner[:owner.index(ended) + 1], owner[owner.index(ended) + 1:]
     end = ENDS[ended["end"]]
     mine, copy = progress(before, clip), progress(observer, clip)
-    out = dict(end=end, net_id=ended["sip_net"], clip_s=ended["sip_s"], clip_total=ended["sip_total"],
+    out = dict(replaced=replaced, end=end, net_id=ended["sip_net"], clip_s=ended["sip_s"], clip_total=ended["sip_total"],
                prepare_ms=ended["prepare_ms"], stand_ms=ended["stand_ms"], slot_ms=ended["slot_ms"],
                blocker=ended["blocker"], owner=mine, mirror=copy, lag_s=lag(owner, observer, clip))
     if end not in expected:
@@ -180,6 +185,8 @@ def judge(name, owner, observer, local):
             played("mirror", copy, problems, whole=True)
             if copy["first_s"] < .2:
                 problems.append(f"mirror: the clip began anew at {copy['first_s']:.2f} s")
+            elif copy["first_s"] < 1:
+                untested.append(f"the observer was back at {copy['first_s']:.2f} s already, not in the middle of the clip")
     if copy and playing([r for r in observer if r["event"] == "mirror moved"], clip):
         problems.append("mirror: it walked off with the clip still playing")
     if name not in ("new-order",) and not any(r["event"] == "mirror moved" for r in observer):

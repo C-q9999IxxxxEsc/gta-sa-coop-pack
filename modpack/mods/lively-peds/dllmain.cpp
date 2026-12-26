@@ -5,11 +5,13 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
 #include "game_sa.h"
 #include "hot_reload_api.h"
+#include "scheduler.h"
 
 namespace {
 
@@ -19,48 +21,88 @@ constexpr uintptr_t kTickCall = 0x53E981;  // call CGame::Process
 VoidFn g_previous = nullptr;
 bool g_enabled = false, g_debug = false;
 lively::NativeGame g_game;
-lively::Sip g_sip(g_game);
+lively::Scheduler g_scheduler(g_game);
 
 bool SupportedGame() {
     auto* base = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
-    if (reinterpret_cast<uintptr_t>(base) != 0x400000) return false;
+    if (reinterpret_cast<uintptr_t>(base) != lively::kExpectedBase) return false;
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
-    return nt->OptionalHeader.AddressOfEntryPoint == 0x424570 && nt->OptionalHeader.SizeOfImage == 0x1177000 &&
-           *reinterpret_cast<const uint32_t*>(0x82457C) == 0x94BF;
+    return lively::SupportedImage(reinterpret_cast<uintptr_t>(base), nt->OptionalHeader.AddressOfEntryPoint,
+                                  nt->OptionalHeader.SizeOfImage, *reinterpret_cast<const uint32_t*>(0x82457C));
 }
 
 void __cdecl Tick() {
     if (g_previous) g_previous();
-    g_sip.Tick();
+    if (g_enabled) g_scheduler.Tick();
 }
 
 // Chains to whatever the call led to before (the client, other mods). Anything but a call there: stay out.
 bool InstallTick() {
     auto* code = reinterpret_cast<uint8_t*>(kTickCall);
     if (*code != 0xE8) return false;
-    int32_t offset;
-    std::memcpy(&offset, code + 1, sizeof(offset));
-    g_previous = reinterpret_cast<VoidFn>(kTickCall + 5 + offset);
-    offset = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Tick) - (kTickCall + 5));
     DWORD old = 0, ignored = 0;
-    if (!VirtualProtect(code + 1, sizeof(offset), PAGE_EXECUTE_READWRITE, &old)) return false;
-    std::memcpy(code + 1, &offset, sizeof(offset));
-    VirtualProtect(code + 1, sizeof(offset), old, &ignored);
-    FlushInstructionCache(GetCurrentProcess(), code, 5);
-    return true;
+    if (!VirtualProtect(code + 1, sizeof(int32_t), PAGE_EXECUTE_READWRITE, &old)) return false;
+    uintptr_t prev = 0;
+    bool ok = lively::PatchRelativeCall(code, kTickCall, reinterpret_cast<uintptr_t>(&Tick), &prev);
+    VirtualProtect(code + 1, sizeof(int32_t), old, &ignored);
+    if (ok) {
+        g_previous = reinterpret_cast<VoidFn>(prev);
+        FlushInstructionCache(GetCurrentProcess(), code, 5);
+    }
+    return ok;
 }
 
-void ReadConfig(const std::string& ini) {
+float ReadFloat(const char* section, const char* key, float fallback, const std::string& ini) {
+    char buf[64] = {};
+    if (!GetPrivateProfileStringA(section, key, "", buf, sizeof(buf), ini.c_str()) || !buf[0]) return fallback;
+    char* end = nullptr;
+    float value = std::strtof(buf, &end);
+    return end && end != buf ? value : fallback;
+}
+
+lively::Config ReadConfig(const std::string& ini) {
     g_enabled = GetPrivateProfileIntA("General", "Enabled", 0, ini.c_str()) != 0;
     g_debug = GetPrivateProfileIntA("General", "Debug", 0, ini.c_str()) != 0;
+
+    lively::Config cfg{};
+    cfg.autoSelect = GetPrivateProfileIntA("General", "Auto", 1, ini.c_str()) != 0;
+    cfg.scanIntervalMs = GetPrivateProfileIntA("DrinkBreak", "ScanIntervalMs", static_cast<int>(cfg.scanIntervalMs), ini.c_str());
+    cfg.minIntervalMs = GetPrivateProfileIntA("DrinkBreak", "MinIntervalMs", static_cast<int>(cfg.minIntervalMs), ini.c_str());
+    cfg.calmMs = GetPrivateProfileIntA("DrinkBreak", "CalmMs", static_cast<int>(cfg.calmMs), ini.c_str());
+    cfg.standMs = GetPrivateProfileIntA("DrinkBreak", "StandMs", static_cast<int>(cfg.standMs), ini.c_str());
+    cfg.pedCooldownMs =
+        static_cast<uint32_t>(GetPrivateProfileIntA("DrinkBreak", "PedCooldownSec", static_cast<int>(cfg.pedCooldownMs / 1000), ini.c_str())) * 1000u;
+    cfg.areaCooldownMs =
+        static_cast<uint32_t>(GetPrivateProfileIntA("DrinkBreak", "AreaCooldownSec", static_cast<int>(cfg.areaCooldownMs / 1000), ini.c_str())) * 1000u;
+    cfg.areaCellM = ReadFloat("DrinkBreak", "AreaCellM", cfg.areaCellM, ini);
+    cfg.minRangeM = ReadFloat("DrinkBreak", "MinRangeM", cfg.minRangeM, ini);
+    cfg.maxRangeM = ReadFloat("DrinkBreak", "MaxRangeM", cfg.maxRangeM, ini);
+    cfg.clipMode = static_cast<uint8_t>(GetPrivateProfileIntA("DrinkBreak", "Clip", cfg.clipMode, ini.c_str()));
+    cfg.Clamp();
+    return cfg;
+}
+
+void LogStats(const char* tag) {
+    if (!g_game.log) return;
+    auto st = g_scheduler.Stats();
+    std::fprintf(g_game.log,
+                 "stats(%s): scans=%u cand=%u elig=%u auto=%u done=%u int=%u preRef=%u rec=%u resets=%u cd=%u/%u",
+                 tag, st.scans, st.candidates, st.eligible, st.autoStarted, st.completed, st.interrupted,
+                 st.prePerformRefused, st.recovered, st.worldResets, st.activePedCooldowns, st.activeAreaCooldowns);
+    for (size_t i = 0; i < lively::probe::kReasonCount; ++i) {
+        if (st.skipped[i])
+            std::fprintf(g_game.log, " skip[%s]=%u", lively::probe::ReasonName(static_cast<lively::Reason>(i)), st.skipped[i]);
+    }
+    std::fprintf(g_game.log, "\n");
+    std::fflush(g_game.log);
 }
 
 void OpenLog(const std::string& path, const char* status) {
     g_game.log = std::fopen(path.c_str(), "w");
     if (!g_game.log) return;
-    std::fprintf(g_game.log, "LivelyPeds: %s, enabled=%d debug=%d, previous tick %08X\n", status, g_enabled, g_debug,
-                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_previous)));
+    std::fprintf(g_game.log, "LivelyPeds: %s, enabled=%d auto=%d debug=%d, previous tick %08X\n", status, g_enabled,
+                 g_scheduler.AutoEnabled(), g_debug, static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_previous)));
     std::fflush(g_game.log);
 }
 
@@ -70,7 +112,8 @@ void Install(HMODULE self) {
     if (!length || length >= MAX_PATH) return;
     std::string stem(path, length);
     stem.resize(stem.find_last_of('.'));
-    ReadConfig(stem + ".ini");
+    auto cfg = ReadConfig(stem + ".ini");
+    g_scheduler.Configure(cfg);
     if (!g_enabled) return;
     const char* status = !SupportedGame() ? "unsupported game" : !InstallTick() ? "tick call not found" : "ready";
     if (std::strcmp(status, "ready")) g_enabled = false;  // nothing would run a started sip
@@ -101,41 +144,67 @@ extern "C" {
 __declspec(dllexport) int __cdecl LivelyPedsStartV1(const lively::probe::Start* in) {
     if (!g_enabled || !g_debug || !in || in->size != sizeof(*in) || in->clip > lively::Clip::VendDrink ||
         in->standMs > 10000 || in->fault > lively::probe::Fault::KeepDrink) return 0;
-    return g_sip.Start(in->handle, in->clip, in->standMs, in->allowUnannounced, in->fault);
+    return g_scheduler.Start(in->handle, in->clip, in->standMs, in->allowUnannounced != 0, in->fault);
 }
 
 __declspec(dllexport) int __cdecl LivelyPedsGetStateV1(lively::probe::State* out) {
     if (!g_enabled || !g_debug || !out || out->size != sizeof(*out)) return 0;
-    *out = g_sip.State();
+    *out = g_scheduler.State();
     out->size = sizeof(*out);
     return 1;
 }
 
 // What switching the mod off does, without switching it off.
-__declspec(dllexport) int __cdecl LivelyPedsCancelV1() { return g_enabled && g_debug && g_sip.Cancel(); }
+__declspec(dllexport) int __cdecl LivelyPedsCancelV1() { return g_enabled && g_debug && g_scheduler.Cancel(); }
+
+__declspec(dllexport) int __cdecl LivelyPedsGetStatsV1(lively::probe::Stats* out) {
+    if (!g_enabled || !g_debug || !out || out->size != sizeof(*out)) return 0;
+    *out = g_scheduler.Stats();
+    out->size = sizeof(*out);
+    return 1;
+}
+
+__declspec(dllexport) int __cdecl LivelyPedsSetAutoV1(int enabled) {
+    if (!g_enabled || !g_debug) return 0;
+    g_scheduler.SetAuto(enabled != 0);
+    return 1;
+}
+
+__declspec(dllexport) int __cdecl LivelyPedsResetV1() {
+    if (!g_enabled || !g_debug) return 0;
+    return g_scheduler.Reset();
+}
 
 // Development only: DevHotReload.asi calls these on the game thread and owns the tick.
 __declspec(dllexport) uint32_t __cdecl HotReloadGetApiVersion() { return hotreload::kApiVersion; }
 
 __declspec(dllexport) bool __cdecl HotReloadInit(const hotreload::HotReloadContext* ctx) {
     if (!ctx || ctx->apiVersion != hotreload::kApiVersion || !SupportedGame()) return false;
-    ReadConfig(HostPath(ctx, "LivelyPeds.ini"));
+    g_scheduler.Configure(ReadConfig(HostPath(ctx, "LivelyPeds.ini")));
     OpenLog(HostPath(ctx, "LivelyPeds.log"), "hot reload");
     return true;
 }
 
 __declspec(dllexport) void __cdecl HotReloadOnConfigChanged(const hotreload::HotReloadContext* ctx) {
     if (!ctx) return;
-    ReadConfig(HostPath(ctx, "LivelyPeds.ini"));
-    if (!g_enabled) g_sip.Cancel();
+    auto cfg = ReadConfig(HostPath(ctx, "LivelyPeds.ini"));
+    if (!g_enabled) {
+        g_scheduler.Disable();
+        LogStats("disabled");
+    } else {
+        g_scheduler.Configure(cfg);
+    }
 }
 
-__declspec(dllexport) void __cdecl HotReloadTick() { g_sip.Tick(); }
+__declspec(dllexport) void __cdecl HotReloadTick() {
+    if (g_enabled) g_scheduler.Tick();
+}
 
 // The DLL goes after this. The game's own code runs both tasks, so one that is no longer ours may stay.
 __declspec(dllexport) void __cdecl HotReloadShutdown() {
     g_enabled = false;
-    g_sip.Cancel();
+    g_scheduler.Disable();
+    LogStats("shutdown");
     if (g_game.log) std::fclose(g_game.log);
     g_game.log = nullptr;
 }

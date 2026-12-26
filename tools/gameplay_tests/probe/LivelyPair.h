@@ -82,6 +82,7 @@ struct LivelyPair : Scenario {
     probe::StartFn start = nullptr;
     probe::StateFn read = nullptr;
     probe::CancelFn cancel = nullptr;
+    probe::SetAutoFn setAuto = nullptr;
     std::vector<Act> acts;
     bool observerHasMod = true, emote = false;
     probe::State sip{};
@@ -455,7 +456,10 @@ struct LivelyPair : Scenario {
                 start = (probe::StartFn)(void*)GetProcAddress(mod, "LivelyPedsStartV1");
                 read = (probe::StateFn)(void*)GetProcAddress(mod, "LivelyPedsGetStateV1");
                 cancel = (probe::CancelFn)(void*)GetProcAddress(mod, "LivelyPedsCancelV1");
+                setAuto = (probe::SetAutoFn)(void*)GetProcAddress(mod, "LivelyPedsSetAutoV1");
                 if (!Expect(start && cancel && ReadSip(), "the mod's debug exports are off")) return false;
+                if (setAuto) setAuto(0);
+                cancel();
             }
             if (!fixture.Stream({acts[act].model, kGunModel})) return false;
             if (!stepAt) stepAt = frame.now;

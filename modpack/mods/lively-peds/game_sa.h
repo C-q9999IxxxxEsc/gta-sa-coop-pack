@@ -11,6 +11,7 @@ public:
     FILE* log = nullptr;
 
     void Frame(ambient::Frame* out) override;
+    uint32_t Enumerate(ambient::Ped* out, uint32_t capacity) override;
     bool Resolve(int32_t handle, ambient::Ped* out) override;
     bool Read(int32_t handle, Look* out) override;
     bool Loaded(Clip clip) override;
@@ -26,6 +27,7 @@ public:
 
 private:
     const ambient::Api* api = nullptr;
+    bool missingApiLogged = false;
     bool Bind();
 };
 

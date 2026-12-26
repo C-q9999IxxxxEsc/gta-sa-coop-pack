@@ -11,6 +11,7 @@ namespace lively {
 using probe::Clip;
 using probe::End;
 using probe::Phase;
+using probe::Reason;
 
 constexpr int kNoTask = -1, kWander = 912;
 
@@ -35,10 +36,14 @@ struct Look {
     TaskRef response;       // primary slot 1
     int move = 0;           // eMoveState
     int freeTasks = 0;      // left in the task pool
+    int model = -1;         // CEntity+0x22, for identity stability across handle/pool lifetime
+    float health = 100.0f;  // CPed+0x540
+    float maxHealth = 100.0f;  // CPed+0x544
     bool crossing = false;  // the walk's subtask 227
     bool armed = false;     // a weapon in the hand
     bool scripted = false;  // a script's order is pending or running
-    bool hazard = false;    // in water, in the air or without a model
+    bool hazard = false;    // in water, in the air, ducking, attached, targeted, skater or without a model
+    bool obstructed = false;  // vehicle too close or approaching the spot
 };
 
 struct Playing {
@@ -50,6 +55,7 @@ class Game {
 public:
     virtual ~Game() = default;
     virtual void Frame(ambient::Frame* out) = 0;
+    virtual uint32_t Enumerate(ambient::Ped* out, uint32_t capacity) = 0;
     virtual bool Resolve(int32_t handle, ambient::Ped* out) = 0;
     virtual bool Read(int32_t handle, Look* out) = 0;
     virtual bool Loaded(Clip clip) = 0;  // asks for the block when it is not
@@ -68,7 +74,13 @@ public:
 };
 
 // Why this ped cannot start a sip now, null when it can.
-const char* Blocker(const ambient::Frame& frame, const ambient::Ped& ped, const Look& look, bool allowUnannounced = false);
+const char* Blocker(const ambient::Frame& frame, const ambient::Ped& ped, const Look& look,
+                    bool allowUnannounced = false, Reason* reason = nullptr);
+
+// Recheck immediately before performing (in Phase::Stand, right before Give+Play): slot 1 holds our own stand task and
+// the ped is standing still; every other safety invariant must still hold.
+const char* PrePerformBlocker(const ambient::Frame& frame, const ambient::Ped& ped, const Look& look,
+                              bool allowUnannounced = false, Reason* reason = nullptr);
 
 class Sip {
 public:
@@ -80,6 +92,11 @@ public:
     // world is being torn down, and that removes the can.
     bool Cancel();
     const probe::State& State() const { return state; }
+    bool Active() const { return state.phase != Phase::Idle; }
+    bool DrinkOut() const { return drink.object != 0; }
+    int Model() const { return model; }
+    bool ReachedAct() const { return reachedAct; }
+    Reason LastBlockerReason() const { return lastReason; }
 
 private:
     Game& game;
@@ -87,7 +104,9 @@ private:
     uint32_t world = 0, damageTime = 0;
     uint32_t requestedAt = 0, standAt = 0, clipAt = 0, seenAt = 0, movedAt = 0;  // game time
     uint32_t readyAt = 0;  // the last tick on which nothing blocked it
-    bool ready = false, unannounced = false;
+    int model = -1;
+    bool ready = false, unannounced = false, reachedAct = false;
+    Reason lastReason = Reason::Count;
     TaskRef task;
     Drink drink;
     probe::Fault fault = probe::Fault::None;

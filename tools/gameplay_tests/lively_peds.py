@@ -30,6 +30,7 @@ DRINK = {
     "kept-drink": (0, {"completed"}),
 }
 SCENARIOS = {"lively-peds/paired-sip": SIP, "lively-peds/paired-drink": DRINK}
+ROAM_SCENARIOS = {"lively-peds/paired-roam", "lively-peds/paired-far"}
 WITHOUT_MOD = {("lively-peds/paired-drink", "observer")}  # the client alone has to show the can
 ACTS = SIP | DRINK
 NEW_ID = {"late-view", "goes-away"}         # no onlooker for a while: the walker loses its ID and gets another
@@ -319,7 +320,138 @@ def judge(name, owner, observer, local):
     return out | dict(problems=problems, untested=untested)
 
 
+def verify_roam(artifacts, report, results, rows):
+    """Judge natural free-roam (`paired-roam`) and distant-guest convergence (`paired-far`) runs."""
+    scenario = report["scenario"]
+    far = scenario == "lively-peds/paired-far"
+    local = report["clients"]["owner"]["local"]
+    own = [r for r in rows["owner"] if "ped" in r]
+    seen = [r for r in rows["observer"] if "ped" in r]
+    problems, untested = [], []
+
+    start_ev = "far started" if far else "auto started"
+    ended = next((r for r in own if r["event"] == "sip completed"), None) or next(
+        (r for r in reversed(own) if r["event"] == "sip interrupted"), None)
+    started = next((r for r in reversed(own) if r["event"] == start_ev
+                    and (not ended or r["tick"] <= ended["tick"])), None)
+    if not started or not ended:
+        report.update(verdict="FAIL", step="roam",
+                      actual="no unforced drink break ran to completion")
+        return
+
+    before_end = [r for r in own if started["tick"] <= r["tick"] <= ended["tick"]]
+    after_end = [r for r in own if r["tick"] > ended["tick"]]
+    clip = next((r["ped"]["clip"] for r in before_end if r["ped"] and r["ped"]["clip"] >= 0), 0)
+    mine = progress(before_end, clip)
+    copy = progress([r for r in seen if r["tick"] >= started["tick"]], clip)
+    end_name = ENDS[ended["end"]] if 0 <= ended["end"] < len(ENDS) else "unknown"
+
+    # Stats from right before disable/reset (reset clears stats counters).
+    pre_reset = [r for r in own if r["event"] == "disabled and reset"]
+    stat_row = own[own.index(pre_reset[0]) - 1] if pre_reset and own.index(pre_reset[0]) > 0 else ended
+    obs_last = seen[-1] if seen else {}
+    own_last = own[-1] if own else {}
+
+    out = dict(
+        mode="far" if far else "roam",
+        end=end_name,
+        started_net=started["ped"]["net_id"] if started["ped"] else 0,
+        ended_net=ended["sip_net"],
+        start_peer_dist=started.get("peer_dist"),
+        handle=started["handle"],
+        model=started["ped"]["model"] if started["ped"] else -1,
+        owner=mine,
+        mirror=copy,
+        lag_s=lag(before_end, [r for r in seen if r["tick"] >= started["tick"]], clip),
+        walk_m=walked(after_end),
+        stats={k: stat_row.get(k) for k in ("scans", "candidates", "eligible", "auto_started",
+                                             "completed", "interrupted", "pre_refused", "recovered",
+                                             "ped_cd", "area_cd", "skipped")},
+    )
+
+    if end_name != "completed":
+        problems.append(f"unforced break ended as {end_name}, expected completed")
+    if stat_row.get("scans", 0) < 2 or stat_row.get("auto_started", 0) < 1:
+        problems.append(f"scheduler did not start automatically (scans={stat_row.get('scans')}, auto={stat_row.get('auto_started')})")
+    if not far and not stat_row.get("skipped"):
+        problems.append("no refusal counts recorded on the busy street")
+    if far:
+        if out["started_net"] != 0:
+            problems.append(f"far start expected net_id 0, got {out['started_net']}")
+        if (out["start_peer_dist"] or 0) < 400:
+            problems.append(f"far start peer distance too close: {out['start_peer_dist']} m")
+        announced = next((r for r in before_end if r["event"] == "announced"), None)
+        if not announced or not announced["ped"] or not announced["ped"]["net_id"]:
+            problems.append("walker never transitioned from ID 0 to announced on approach")
+        else:
+            out["announced_net"] = announced["ped"]["net_id"]
+            if announced["handle"] != out["handle"] or announced["ped"]["model"] != out["model"]:
+                problems.append("walker handle or model changed on ID 0 -> announced transition")
+
+    # Handle and model stability across the entire active break.
+    handles = {r["handle"] for r in before_end if r["ped"]}
+    models = {r["ped"]["model"] for r in before_end if r["ped"]}
+    if len(handles) != 1 or len(models) != 1:
+        problems.append(f"owner actor identity unstable: handles={sorted(handles)} models={sorted(models)}")
+
+    played("owner", mine, problems, whole=True)
+    if mine and mine["moved_m"] > 0.3:
+        problems.append(f"owner: slid {mine['moved_m']} m during the clip")
+    if copy:
+        played("mirror", copy, problems, whole=not far)
+        if copy["moved_m"] > 0.5:
+            problems.append(f"mirror: slid {copy['moved_m']} m during the clip")
+        if out["lag_s"] is not None and out["lag_s"] > MIRROR_LAG:
+            problems.append(f"mirror: {out['lag_s']} s away from the owner's clip")
+    else:
+        problems.append("mirror: the clip never played")
+
+    # Mirror must never schedule a competing break on the owner's walker.
+    if any(r["ped"] and r.get("phase", 0) >= 2 and r.get("sip_handle") == r["handle"] for r in seen):
+        problems.append("observer scheduler targeted the mirrored walker")
+
+    # Can lifecycle on owner and observer.
+    clip_start = next((r["tick"] for r in before_end if r["phase"] == 3), ended["tick"])
+    can_window_own = [r for r in own if r["tick"] >= started["tick"]]
+    obs_start = next((x["tick"] + 150 for x in seen if x["event"] == "approaching"), started["tick"]) if far else started["tick"]
+    can_window_obs = [r for r in seen if r["tick"] >= obs_start]
+    out["owner_can"], bad_own = drinks("man", "owner", can_window_own, clip_start, ended["tick"], clip)
+    out["observer_can"], bad_obs = drinks("late-view" if far else "man", "observer", can_window_obs, clip_start, ended["tick"], clip)
+    problems += bad_own + bad_obs
+
+    # Recovery after break.
+    if not out["walk_m"]:
+        problems.append("no recovery: the walker did not walk 1.5 m over 0.8 s under its wander")
+
+    # Disable / reset cleanliness (no retained resources).
+    post_disable = [r for r in own if pre_reset and r["tick"] >= pre_reset[0]["tick"]]
+    if not post_disable or not any(r["event"] == "disable verified" for r in post_disable):
+        problems.append("disable/reset verification did not complete")
+    else:
+        if any(r["auto_on"] or r["phase"] or r["drink_out"] or r["cans"] or r["ped_cd"] or r["area_cd"]
+               for r in post_disable[1:]):
+            problems.append("retained state or can remained after disable/reset")
+        if any(r["cans"] for r in seen if r["tick"] >= post_disable[-1]["tick"] - 500):
+            problems.append("observer still showed a can after disable/reset")
+
+    if own_last.get("made", 0) != own_last.get("removed", 0) + own_last.get("gone", 0):
+        problems.append("cans made and removed do not add up")
+
+    report["roam"] = out | dict(problems=problems, untested=untested)
+    report["probes"] = {role: result["verdict"] for role, result in results.items()}
+    report["cans"] = {k: own_last.get(k, 0) for k in ("made", "removed", "gone")}
+    report["step"] = "roam"
+    incomplete = [role for role, verdict in report["probes"].items() if verdict != "PASS"]
+    if problems or incomplete:
+        report.update(verdict="FAIL", actual="; ".join(problems) or f"probe incomplete: {incomplete}")
+    else:
+        report.update(verdict="PASS", actual=f"{scenario} passed ({out['stats'].get('auto_started', 0)} auto break, "
+                      f"walk {out['walk_m']} m, skips {sum((out['stats'].get('skipped') or {}).values())})")
+
+
 def verify_pair(artifacts, report, results, rows):
+    if report["scenario"] in ROAM_SCENARIOS:
+        return verify_roam(artifacts, report, results, rows)
     local = report["clients"]["owner"]["local"]
     acts = report["acts"] = {}
     for name in SCENARIOS[report["scenario"]]:

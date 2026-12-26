@@ -1,10 +1,14 @@
-// The decisions of the sip against a fake game. The negative controls matter most: a frozen animation, an early cut and a
-// walker that is still standing must never count as a finished sip.
+// The decisions of the sip and automatic scheduler against a fake game. Negative controls matter most: a frozen
+// animation, an early cut, a walker still standing, an unsafe candidate, a mirror, or a stale identity must never slip through.
 #include <cassert>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <map>
 #include <vector>
 
 #include "NativeCases.h"
+#include "scheduler.h"
 #include "sip.h"
 
 using namespace lively;
@@ -16,6 +20,8 @@ struct Fake final : Game {
     ambient::Frame frame{};
     ambient::Ped ped{};
     Look look;
+    std::vector<ambient::Ped> extraPeds;
+    std::map<int32_t, Look> extraLooks;
     Kind kind = Nothing;
     bool resolves = true, loaded = true, room = true, appears = true, advances = true, takes = true;
     // the can: in the world, in the hold task, and that task in its slot are three things
@@ -25,17 +31,30 @@ struct Fake final : Game {
     float time = 0, total = 3.33f;
     uint32_t standUntil = 0;
     int stands = 0, drinks = 0, aborts = 0, reads = 0, nextStamp = 0;
+    int32_t activeHandle = 77;
+    float walkSpeedMps = 0.0f;
 
     Fake() {
         frame.world = 1;
         frame.gameTime = 10000;
         frame.ready = frame.online = 1;
+        frame.slots = 140;
         ped.id = {77, 5, 0, 0};
+        ped.pos = {15.0f, 0.0f, 13.5f};
         ped.type = 4;
         ped.alive = ped.eligible = ped.onFoot = 1;
+        ped.fireType = -1;
         look.primary[4] = kWander;
         look.move = 4;
+        look.model = 7;
         look.freeTasks = 400;
+    }
+    void WithLocalPlayer(ambient::Position pos = {0.0f, 0.0f, 13.5f}) {
+        auto& me = frame.players[frame.local];
+        me.present = me.known = me.alive = 1;
+        me.area = 0;
+        me.wanted = 0;
+        me.pos = pos;
     }
     void Put(Kind what, int type) {
         kind = what;
@@ -48,20 +67,44 @@ struct Fake final : Game {
         look.response = {};
     }
     void Frame(ambient::Frame* out) override { *out = frame; }
-    bool Resolve(int32_t handle, ambient::Ped* out) override {
-        *out = ped;
-        return resolves && handle == 77;
+    uint32_t Enumerate(ambient::Ped* out, uint32_t capacity) override {
+        uint32_t n = 0;
+        if (resolves && n < capacity) out[n++] = ped;
+        for (const auto& ep : extraPeds)
+            if (n < capacity) out[n++] = ep;
+        return n;
     }
-    bool Read(int32_t, Look* out) override {
+    bool Resolve(int32_t handle, ambient::Ped* out) override {
+        if (resolves && handle == ped.id.handle) {
+            *out = ped;
+            return true;
+        }
+        for (const auto& ep : extraPeds) {
+            if (ep.id.handle == handle) {
+                *out = ep;
+                return true;
+            }
+        }
+        return false;
+    }
+    bool Read(int32_t handle, Look* out) override {
         ++reads;
-        *out = look;
-        return true;
+        if (handle == ped.id.handle) {
+            *out = look;
+            return true;
+        }
+        if (auto it = extraLooks.find(handle); it != extraLooks.end()) {
+            *out = it->second;
+            return true;
+        }
+        return false;
     }
     bool Loaded(Clip) override { return loaded; }
     Playing Find(int32_t, Clip) override { return {kind == Drinking && appears, time, total, 1}; }
-    bool Stand(int32_t, uint32_t ms) override {
+    bool Stand(int32_t handle, uint32_t ms) override {
         if (!room) return false;
         ++stands;
+        activeHandle = handle;
         if (takes) Put(Standing, 203);
         standUntil = frame.gameTime + ms;
         return true;
@@ -119,6 +162,7 @@ struct Fake final : Game {
             if (time >= total) Empty();
         } else if (kind == Nothing) {
             look.move = 4;
+            if (walkSpeedMps > 0.0f) ped.pos.x += walkSpeedMps * (ms / 1000.0f);
         }
     }
 };
@@ -304,13 +348,20 @@ void Refusals() {
     alone.ped.id.netId = 0;
     assert(!Blocker(alone.frame, alone.ped, alone.look, true));
     blocked([](Fake& g) { g.ped.type = 6; }, "not a civilian");
-    blocked([](Fake& g) { g.ped.eligible = 0; }, "not a civilian");
+    blocked([](Fake& g) { g.ped.type = 18; }, "not a civilian");  // medic (service role)
+    blocked([](Fake& g) { g.ped.eligible = 0; }, "ineligible");
     blocked([](Fake& g) { g.ped.onFoot = 0; }, "vehicle");
+    blocked([](Fake& g) { g.ped.area = 3; }, "interior");
     blocked([](Fake& g) { g.ped.damageTime = 9000; }, "hurt");
+    blocked([](Fake& g) { g.look.health = 50.0f; }, "hurt");
     blocked([](Fake& g) { g.look.primary[3] = 1204; }, "not wandering");
+    blocked([](Fake& g) { g.look.move = 6; }, "running");
     blocked([](Fake& g) { g.look.secondary[4] = 307; }, "hands busy");
     blocked([](Fake& g) { g.look.armed = true; }, "hands busy");
     blocked([](Fake& g) { g.look.crossing = true; }, "crossing");
+    blocked([](Fake& g) { g.look.scripted = true; }, "script");
+    blocked([](Fake& g) { g.look.hazard = true; }, "hazard");
+    blocked([](Fake& g) { g.look.obstructed = true; }, "obstructed");
     blocked([](Fake& g) { g.look.freeTasks = 10; }, "task pool");
     Fake released;
     released.look.primary[3] = kWander;
@@ -441,6 +492,435 @@ void KeptDrink() {
     assert(kept.game.inWorld && kept.game.deleted == 0 && !kept.Counted());
 }
 
+// ---- T5 Scheduler, T11 boundary, cooldowns, pre-perform, interop & install tests ----
+
+void SchedulerSelectsCalm() {
+    Fake game;
+    game.WithLocalPlayer();
+    // Add a remote mirror civilian right beside the player: mirrors must never be scheduled.
+    ambient::Ped mirror = game.ped;
+    mirror.id = {88, 9, 1, 0};
+    mirror.pos = {14.0f, 5.0f, 13.5f};
+    game.extraPeds.push_back(mirror);
+    game.extraLooks[88] = game.look;
+
+    Config cfg{};
+    cfg.scanIntervalMs = 500;
+    cfg.calmMs = 800;
+    cfg.standMs = 200;
+    Scheduler sched(game, cfg);
+
+    // First scan sees the owned walker calm once -> Unsettled (must not start yet).
+    sched.Tick();
+    auto st = sched.Stats();
+    assert(st.scans == 1 && st.autoStarted == 0);
+    assert(st.skipped[static_cast<size_t>(Reason::NotOurs)] == 1);
+    assert(st.skipped[static_cast<size_t>(Reason::Unsettled)] == 1);
+
+    // Second scan at +500 ms: still < 800 ms calm -> still Unsettled.
+    game.Process(500);
+    sched.Tick();
+    assert(sched.Stats().autoStarted == 0 && sched.State().phase == Phase::Idle);
+
+    // Third scan at +500 ms (total 1000 ms >= 800 ms, 3 scans): starts on owned ped 77!
+    game.Process(500);
+    sched.Tick();
+    st = sched.Stats();
+    assert(st.autoStarted == 1 && st.eligible == 1 && sched.State().handle == 77);
+    assert(sched.State().phase == Phase::Prepare);
+
+    // Drive to completion.
+    for (int i = 0; i < 300 && sched.State().phase != Phase::Idle; ++i) {
+        game.Process(33);
+        sched.Tick();
+    }
+    assert(sched.State().end == End::Completed && !game.inWorld && game.made == 1 && game.deleted == 1);
+    assert(sched.Stats().completed == 1 && sched.Stats().activePedCooldowns == 1 && sched.Stats().activeAreaCooldowns == 1);
+}
+
+void SchedulerUnannouncedAndConverge() {
+    // Distant guest (local = 1, online = 1) owns a local civilian with netId == 0.
+    Fake game;
+    game.frame.local = 1;
+    game.frame.online = 1;
+    game.WithLocalPlayer({1944.0f, -1769.0f, 13.5f});
+    game.ped.id = {5635, 0, 1, 0};  // unannounced (netId == 0)
+    game.ped.pos = {1956.0f, -1769.0f, 13.5f};
+    game.look.model = 7;
+
+    Config cfg{};
+    cfg.scanIntervalMs = 500;
+    cfg.calmMs = 800;
+    cfg.standMs = 200;
+    Scheduler sched(game, cfg);
+
+    for (int i = 0; i < 3; ++i) {
+        if (i) game.Process(500);
+        sched.Tick();
+    }
+    assert(sched.Stats().autoStarted == 1 && sched.State().handle == 5635 && sched.State().netId == 0);
+
+    // Advance into Drink phase while still ID 0.
+    for (int i = 0; i < 60 && sched.State().phase != Phase::Drink; ++i) {
+        game.Process(33);
+        sched.Tick();
+    }
+    assert(sched.State().phase == Phase::Drink && sched.State().netId == 0);
+
+    // Host approaches: ID 0 -> 0x2032 on the same handle & model. Must NOT restart or drop!
+    game.ped.id.netId = 0x2032;
+    game.Process(33);
+    sched.Tick();
+    assert(sched.State().phase == Phase::Drink && sched.State().netId == 0x2032 && game.drinks == 1);
+
+    // Host leaves again (ID -> 0) and returns with a new ID (0x2099): still the same ped!
+    game.ped.id.netId = 0;
+    game.Process(33);
+    sched.Tick();
+    assert(sched.State().phase == Phase::Drink && sched.State().netId == 0);
+    game.ped.id.netId = 0x2099;
+    for (int i = 0; i < 200 && sched.State().phase != Phase::Idle; ++i) {
+        game.Process(33);
+        sched.Tick();
+    }
+    assert(sched.State().end == End::Completed && sched.State().netId == 0x2099);
+    assert(game.made == 1 && game.deleted == 1 && !game.inWorld);
+}
+
+void SchedulerExclusions() {
+    auto expectSkip = [](auto setup, Reason expected) {
+        Fake g;
+        g.WithLocalPlayer();
+        setup(g);
+        Config cfg{};
+        cfg.scanIntervalMs = 500;
+        cfg.calmMs = 500;
+        Scheduler s(g, cfg);
+        s.Tick();
+        g.Process(500);
+        s.Tick();
+        auto st = s.Stats();
+        assert(st.autoStarted == 0);
+        if (!st.skipped[static_cast<size_t>(expected)]) {
+            std::fprintf(stderr, "expected skip '%s' to be > 0\n", probe::ReasonName(expected));
+        }
+        assert(st.skipped[static_cast<size_t>(expected)] > 0);
+    };
+
+    expectSkip([](Fake& g) { g.frame.mission = 1; }, Reason::World);
+    expectSkip([](Fake& g) { g.frame.players[0].area = 1; }, Reason::World);
+    expectSkip([](Fake& g) { g.frame.players[0].wanted = 1; }, Reason::DangerNearby);
+    expectSkip([](Fake& g) { g.ped.id.owner = 1; }, Reason::NotOurs);
+    expectSkip([](Fake& g) { g.ped.alive = 0; }, Reason::Dead);
+    expectSkip([](Fake& g) { g.ped.type = 7; }, Reason::NotCivilian);    // gang
+    expectSkip([](Fake& g) { g.ped.type = 6; }, Reason::NotCivilian);    // cop
+    expectSkip([](Fake& g) { g.ped.eligible = 0; }, Reason::Ineligible); // m_giveAway / script brain / fade-out
+    expectSkip([](Fake& g) { g.ped.onFoot = 0; }, Reason::Vehicle);
+    expectSkip([](Fake& g) { g.ped.area = 2; }, Reason::Interior);
+    expectSkip([](Fake& g) { g.ped.damageTime = 9000; }, Reason::Hurt);
+    expectSkip([](Fake& g) { g.look.health = 60.0f; }, Reason::Hurt);
+    expectSkip([](Fake& g) { g.ped.pos = {2.0f, 0.0f, 13.5f}; }, Reason::TooClose);
+    expectSkip([](Fake& g) { g.ped.pos = {60.0f, 0.0f, 13.5f}; }, Reason::OutOfRange);
+    expectSkip([](Fake& g) {
+        g.frame.players[1] = {{15.5f, 0.0f, 13.5f}, 0, 1, 1, 1, 0, 0};
+    }, Reason::TooClose);
+    expectSkip([](Fake& g) {
+        ambient::Ped threat = g.ped;
+        threat.id = {99, 12, 0, 0};
+        threat.pos = {20.0f, 0.0f, 13.5f};
+        threat.fireType = 1;  // firearm nearby
+        g.extraPeds.push_back(threat);
+    }, Reason::DangerNearby);
+    expectSkip([](Fake& g) {
+        ambient::Ped neighbor = g.ped;
+        neighbor.id = {99, 12, 0, 0};
+        neighbor.pos = {16.0f, 0.0f, 13.5f};  // 1.0 m away -> crowded
+        g.extraPeds.push_back(neighbor);
+    }, Reason::Crowded);
+    expectSkip([](Fake& g) { g.look.primary[2] = 911; }, Reason::Reacting);
+    expectSkip([](Fake& g) { g.look.move = 6; }, Reason::Running);
+    expectSkip([](Fake& g) { g.look.crossing = true; }, Reason::Crossing);
+    expectSkip([](Fake& g) { g.look.armed = true; }, Reason::HandsBusy);
+    expectSkip([](Fake& g) { g.look.scripted = true; }, Reason::Scripted);
+    expectSkip([](Fake& g) { g.look.hazard = true; }, Reason::Hazard);
+    expectSkip([](Fake& g) { g.look.obstructed = true; }, Reason::Obstructed);
+    expectSkip([](Fake& g) { g.look.freeTasks = 10; }, Reason::TaskPool);
+}
+
+void SchedulerCooldowns() {
+    Fake game;
+    game.WithLocalPlayer();
+    Config cfg{};
+    cfg.scanIntervalMs = 500;
+    cfg.minIntervalMs = 2000;
+    cfg.calmMs = 500;
+    cfg.standMs = 0;
+    cfg.pedCooldownMs = 60000;
+    cfg.areaCooldownMs = 15000;
+    cfg.areaCellM = 20.0f;
+    Scheduler sched(game, cfg);
+
+    // Run 1 break to completion.
+    sched.Tick();
+    game.Process(500);
+    sched.Tick();
+    assert(sched.Stats().autoStarted == 1);
+    for (int i = 0; i < 200 && sched.State().phase != Phase::Idle; ++i) {
+        game.Process(33);
+        sched.Tick();
+    }
+    assert(sched.State().end == End::Completed);
+
+    // After global interval (2.5 s), same cell is on AreaCooldown.
+    game.Process(2500);
+    sched.Tick();
+    assert(sched.Stats().skipped[static_cast<size_t>(Reason::AreaCooldown)] > 0);
+    assert(sched.Stats().autoStarted == 1);
+
+    // Move walker to a different cell (30 m away) while keeping local player close: PedCooldown still blocks it!
+    game.frame.players[0].pos = {50.0f, 0.0f, 13.5f};
+    game.ped.pos = {65.0f, 0.0f, 13.5f};
+    game.Process(1000);
+    sched.Tick();
+    assert(sched.Stats().skipped[static_cast<size_t>(Reason::PedCooldown)] > 0);
+    assert(sched.Stats().autoStarted == 1);
+
+    // Recycled handle with a DIFFERENT model immediately expires stale PedCooldown!
+    game.look.model = 93;
+    game.Process(500);
+    sched.Tick();
+    game.Process(500);
+    sched.Tick();
+    assert(sched.Stats().autoStarted == 2);
+
+    // World change expires all cooldowns cleanly without carrying stale entries across worlds.
+    ++game.frame.world;
+    game.Process(33);
+    sched.Tick();
+    assert(sched.Stats().activePedCooldowns == 0 && sched.Stats().activeAreaCooldowns == 0);
+    assert(sched.Stats().worldResets == 1 && !game.inWorld);
+}
+
+void PrePerformRecheck() {
+    // Walker passes Prepare and enters Stand, then becomes obstructed / hurt / hands busy / scripted right before Drink.
+    auto checkRefused = [](auto mutate, const char* why) {
+        Fake game;
+        game.WithLocalPlayer();
+        Config cfg{};
+        cfg.standMs = 300;
+        Scheduler sched(game, cfg);
+        assert(sched.Start(77, Clip::VendDrink2, 300, true));
+        for (int i = 0; i < 30 && sched.State().phase != Phase::Stand; ++i) {
+            game.Process(33);
+            sched.Tick();
+        }
+        assert(sched.State().phase == Phase::Stand && game.made == 0);
+        mutate(game);
+        for (int i = 0; i < 30 && sched.State().phase != Phase::Idle; ++i) {
+            game.Process(33);
+            sched.Tick();
+        }
+        assert(sched.State().end == End::NotReady);
+        assert(!std::strcmp(sched.State().blocker, why));
+        assert(game.made == 0 && game.drinks == 0 && game.aborts == 1 && !game.inWorld);
+        assert(sched.Stats().prePerformRefused == 1);
+    };
+
+    checkRefused([](Fake& g) { g.look.obstructed = true; }, "obstructed");
+    checkRefused([](Fake& g) { g.look.armed = true; }, "hands busy");
+    checkRefused([](Fake& g) { g.look.scripted = true; }, "script");
+    checkRefused([](Fake& g) { g.look.crossing = true; }, "crossing");
+    checkRefused([](Fake& g) { g.look.hazard = true; }, "hazard");
+}
+
+void GiveAwayVsDestruction() {
+    // 1) m_giveAway sets eligible = 0 while ped is still alive and ours: abort our slot-1 task cleanly and delete can.
+    {
+        Run run;
+        run.Until(Phase::Drink);
+        run.game.ped.eligible = 0;  // queued in m_giveAway
+        run.Ends(End::Lost);
+        assert(run.game.aborts == 1 && run.game.deleted == 1 && !run.game.inWorld);
+    }
+    // 2) Actor destruction / model mutation: NEVER call Abort on a recycled/destroyed ped; delete only our can.
+    {
+        Run run;
+        run.Until(Phase::Drink);
+        run.game.look.model = 99;  // different model in slot
+        run.Ends(End::Lost);
+        assert(run.game.aborts == 0 && run.game.deleted == 1 && !run.game.inWorld);
+    }
+}
+
+void AsyncPrepareTimeout() {
+    Fake game;
+    game.WithLocalPlayer();
+    game.loaded = false;  // clip block never finishes streaming
+    Config cfg{};
+    cfg.scanIntervalMs = 500;
+    cfg.calmMs = 500;
+    Scheduler sched(game, cfg);
+
+    sched.Tick();
+    game.Process(500);
+    sched.Tick();
+    assert(sched.Stats().autoStarted == 1 && sched.State().phase == Phase::Prepare);
+
+    for (int i = 0; i < 300 && sched.State().phase != Phase::Idle; ++i) {
+        game.Process(33);
+        sched.Tick();
+    }
+    assert(sched.State().end == End::NotReady && !std::strcmp(sched.State().blocker, "clip loading"));
+    assert(game.stands == 0 && game.drinks == 0 && game.made == 0);  // walker untouched
+    // Timeout in Prepare applies short ped retry cooldown, NOT area cooldown.
+    assert(sched.Stats().activePedCooldowns == 1 && sched.Stats().activeAreaCooldowns == 0);
+    assert(sched.Stats().prePerformRefused == 1);
+}
+
+void PedRobberyInterop() {
+    // Owner-side robbery: PedRobbery runs CLEAR_CHAR_TASKS + TASK_HANDS_UP (replaces wander + puts scripted task).
+    for (Phase phase : {Phase::Prepare, Phase::Stand, Phase::Drink}) {
+        Run run(400);
+        if (phase != Phase::Prepare) run.Until(phase);
+        run.game.look.primary[4] = 1204;  // hands up / non-wander
+        run.game.look.scripted = true;
+        if (phase != Phase::Prepare) run.game.Put(Fake::Foreign, 1204);
+        run.Tick();
+        if (phase == Phase::Prepare) {
+            // In Prepare, Blocker refuses immediately and times out without ever touching the walker.
+            for (int i = 0; i < 300 && run.State().phase != Phase::Idle; ++i) run.Tick();
+            assert(run.State().end == End::NotReady && run.game.stands == 0);
+        } else {
+            assert(run.State().phase == Phase::Idle && run.State().end == End::Replaced);
+            assert(run.game.aborts == 0 && run.game.kind == Fake::Foreign);  // never overwrites PedRobbery's task
+            assert(!run.game.inWorld);
+        }
+    }
+    // Peer-side robbery: Peer calls CoopRequestPedOwnership -> owner queues m_giveAway (eligible=0) -> deletes ped.
+    for (Phase phase : {Phase::Stand, Phase::Drink}) {
+        Run run(400);
+        run.Until(phase);
+        run.game.ped.eligible = 0;  // m_giveAway queued before GiveAway deletes ped
+        run.Ends(End::Lost);
+        assert(!run.game.inWorld && run.game.deleted == (phase == Phase::Drink));
+    }
+}
+
+void DisableResetCycles() {
+    Fake game;
+    game.WithLocalPlayer();
+    Config cfg{};
+    cfg.scanIntervalMs = 500;
+    cfg.minIntervalMs = 2000;
+    cfg.calmMs = 500;
+    cfg.standMs = 200;
+    Scheduler sched(game, cfg);
+
+    for (int cycle = 0; cycle < 25; ++cycle) {
+        sched.SetAuto(true);
+        game.Process(500);
+        sched.Tick();
+        game.Process(500);
+        sched.Tick();
+        assert(sched.State().phase == Phase::Prepare);
+        Phase stopAt = (cycle % 3 == 0) ? Phase::Prepare : (cycle % 3 == 1) ? Phase::Stand : Phase::Drink;
+        for (int i = 0; i < 60 && sched.State().phase != stopAt; ++i) {
+            game.Process(33);
+            sched.Tick();
+        }
+        assert(sched.State().phase == stopAt);
+        assert(sched.Disable());
+        assert(sched.State().phase == Phase::Idle && !sched.State().drinkOut && !game.inWorld);
+        auto st = sched.Stats();
+        assert(st.activePedCooldowns == 0 && st.activeAreaCooldowns == 0 && st.autoEnabled == 0);
+        assert(sched.State().drinksMade == sched.State().drinksRemoved + sched.State().drinksGone);
+    }
+    assert(sched.Reset());
+    auto st = sched.Stats();
+    assert(st.scans == 0 && st.autoStarted == 0 && st.completed == 0 && st.activePedCooldowns == 0);
+}
+
+void RecoveryDiagnostics() {
+    // Walker that stays stationary does NOT increment recovered; walker walking >= 1.5 m over >= 0.8 s DOES.
+    {
+        Fake game;
+        game.WithLocalPlayer();
+        game.walkSpeedMps = 0.0f;  // stationary after sip
+        Scheduler sched(game);
+        sched.SetAuto(false);
+        assert(sched.Start(77, Clip::VendDrink2, 0, true));
+        for (int i = 0; i < 200 && sched.State().phase != Phase::Idle; ++i) {
+            game.Process(33);
+            sched.Tick();
+        }
+        assert(sched.State().end == End::Completed);
+        for (int i = 0; i < 60; ++i) {
+            game.Process(50);
+            sched.Tick();
+        }
+        assert(sched.Stats().recovered == 0);
+    }
+    {
+        Fake game;
+        game.WithLocalPlayer();
+        game.walkSpeedMps = 2.0f;  // 2 m/s walking under intact wander
+        Scheduler sched(game);
+        sched.SetAuto(false);
+        assert(sched.Start(77, Clip::VendDrink2, 0, true));
+        for (int i = 0; i < 200 && sched.State().phase != Phase::Idle; ++i) {
+            game.Process(33);
+            sched.Tick();
+        }
+        assert(sched.State().end == End::Completed);
+        for (int i = 0; i < 40; ++i) {
+            game.Process(50);
+            sched.Tick();
+        }
+        assert(sched.Stats().recovered == 1);
+    }
+}
+
+void InstallAndLoadOrder() {
+    // Version gate (T9 check #10).
+    assert(SupportedImage(0x400000, 0x424570, 0x1177000, 0x94BF));
+    assert(!SupportedImage(0x500000, 0x424570, 0x1177000, 0x94BF));
+    assert(!SupportedImage(0x400000, 0x424571, 0x1177000, 0x94BF));
+    assert(!SupportedImage(0x400000, 0x424570, 0x1177001, 0x94BF));
+    assert(!SupportedImage(0x400000, 0x424570, 0x1177000, 0x94BE));
+
+    // Non-E8 byte must be refused without touching a single byte (T9 check #10).
+    for (uint8_t op : {uint8_t(0xE9), uint8_t(0x90), uint8_t(0xCC)}) {
+        uint8_t site[5] = {op, 0x11, 0x22, 0x33, 0x44};
+        uint8_t copy[5];
+        std::memcpy(copy, site, 5);
+        uintptr_t prev = 0xDEAD;
+        assert(!PatchRelativeCall(site, 0x53E981, 0x12345678, &prev));
+        assert(std::memcmp(site, copy, 5) == 0 && prev == 0xDEAD);
+    }
+
+    // Two-mod load-order chaining at 0x53E981 (A-then-B and B-then-A, T9 checks #7-8).
+    constexpr uintptr_t kSite = 0x53E981;
+    constexpr uintptr_t kGameProcess = 0x53BEE0;
+    constexpr uintptr_t kModA = 0x10001000;
+    constexpr uintptr_t kModB = 0x20002000;
+    for (bool aFirst : {true, false}) {
+        uint8_t site[5] = {0xE8, 0, 0, 0, 0};
+        int32_t origRel = static_cast<int32_t>(static_cast<intptr_t>(kGameProcess) - static_cast<intptr_t>(kSite + 5));
+        std::memcpy(site + 1, &origRel, 4);
+        uintptr_t first = aFirst ? kModA : kModB;
+        uintptr_t second = aFirst ? kModB : kModA;
+        uintptr_t prev1 = 0, prev2 = 0;
+        assert(PatchRelativeCall(site, kSite, first, &prev1));
+        assert(prev1 == kGameProcess);
+        assert(PatchRelativeCall(site, kSite, second, &prev2));
+        assert(prev2 == first);
+        int32_t finalRel = 0;
+        std::memcpy(&finalRel, site + 1, 4);
+        uintptr_t target = static_cast<uintptr_t>(kSite + 5 + static_cast<intptr_t>(finalRel));
+        assert(target == second);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -459,5 +939,16 @@ int main(int argc, char** argv) {
     if (run("drink-lost")) DrinkLost();
     if (run("switched-off")) Switched();
     if (run("kept-drink")) KeptDrink();
+    if (run("scheduler-selects-calm")) SchedulerSelectsCalm();
+    if (run("scheduler-unannounced-and-converge")) SchedulerUnannouncedAndConverge();
+    if (run("scheduler-exclusions")) SchedulerExclusions();
+    if (run("scheduler-cooldowns")) SchedulerCooldowns();
+    if (run("pre-perform-recheck")) PrePerformRecheck();
+    if (run("giveaway-vs-destruction")) GiveAwayVsDestruction();
+    if (run("async-prepare-timeout")) AsyncPrepareTimeout();
+    if (run("ped-robbery-interop")) PedRobberyInterop();
+    if (run("disable-reset-cycles")) DisableResetCycles();
+    if (run("recovery-diagnostics")) RecoveryDiagnostics();
+    if (run("install-and-load-order")) InstallAndLoadOrder();
     return run.Result();
 }

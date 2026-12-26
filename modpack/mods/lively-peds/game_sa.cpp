@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <cmath>
 #include <cstring>
 #include <initializer_list>
 
@@ -34,7 +35,13 @@ namespace pedtasks = coop::pedtasks;
 
 constexpr int kResponseSlot = 1;
 constexpr int kCrossRoad = 227;  // the wander's child
+constexpr int kSkateWalkGroup = 138;  // animgrp.dat skate walk set
 constexpr float kBlend = 8.0f;
+constexpr float kVehicleNearM = 3.2f;
+constexpr float kVehicleFastCurbM = 4.5f;
+constexpr float kVehicleApproachM = 7.5f;
+constexpr float kVehicleLateralM = 3.5f;
+constexpr float kVehicleMovingSpeed = 0.03f;  // m/frame (~1.5 m/s at 50 Hz)
 
 // The can as the game's own scripts hand it out with these clips (home_brains.scm): left hand, in the bone's axes.
 constexpr const char* kDrinkModel = "CJ_JUICE_CAN";
@@ -64,6 +71,32 @@ TaskRef RefOf(void* task) {
 CPed* Usable(int32_t handle) {
     auto* ped = GetPed(handle);
     return ped && ped->Intelligence() ? ped : nullptr;
+}
+
+bool VehicleObstructs(CPed* ped) {
+    auto* pool = Ref<CPoolHeader*>(addr::VehiclePool);
+    if (!pool || !pool->objects || !pool->byteMap) return false;
+    CVector p = ped->GetPosition();
+    for (int i = 0; i < pool->size; ++i) {
+        if (pool->byteMap[i] < 0) continue;
+        auto* v = reinterpret_cast<CVehicle*>(pool->objects + static_cast<size_t>(i) * kVehiclePoolElemSize);
+        if (!v->IsVehicle()) continue;
+        CVector vp = v->GetPosition();
+        if (std::fabs(vp.z - p.z) > 2.5f) continue;
+        float dx = p.x - vp.x, dy = p.y - vp.y;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < kVehicleNearM * kVehicleNearM) return true;
+        if (d2 >= kVehicleApproachM * kVehicleApproachM) continue;
+        CVector vel = v->MoveSpeed();
+        float s2 = vel.x * vel.x + vel.y * vel.y;
+        if (s2 <= kVehicleMovingSpeed * kVehicleMovingSpeed) continue;
+        if (d2 < kVehicleFastCurbM * kVehicleFastCurbM) return true;
+        float speed = std::sqrt(s2);
+        float along = (dx * vel.x + dy * vel.y) / speed;
+        float across = std::fabs(dx * vel.y - dy * vel.x) / speed;
+        if (along > 0.0f && across < kVehicleLateralM) return true;
+    }
+    return false;
 }
 
 // The can itself: a destroyed one, or another object in its place, is not.
@@ -111,12 +144,23 @@ bool NativeGame::Bind() {
     if (!client) client = GetModuleHandleA("coop.dll");
     if (client) api = ambient::Bind(reinterpret_cast<ambient::GetApi>(
                     reinterpret_cast<void*>(GetProcAddress(client, "CoopGetAmbientPedApiV1"))));
+    if (!api && !missingApiLogged) {
+        missingApiLogged = true;
+        if (log) {
+            std::fprintf(log, "LivelyPeds: ambient ped API v1 unavailable; staying inactive\n");
+            std::fflush(log);
+        }
+    }
     return api != nullptr;
 }
 
 void NativeGame::Frame(ambient::Frame* out) {
     *out = {};
     if (Bind()) api->frame(out);
+}
+
+uint32_t NativeGame::Enumerate(ambient::Ped* out, uint32_t capacity) {
+    return Bind() && out && capacity ? api->enumerate(out, capacity) : 0;
 }
 
 bool NativeGame::Resolve(int32_t handle, ambient::Ped* out) { return Bind() && api->resolve(handle, out); }
@@ -130,6 +174,9 @@ bool NativeGame::Read(int32_t handle, Look* out) {
     for (int i = 0; i < 6; ++i) out->secondary[i] = TypeOf(TaskIn(ped, 5 + i));
     out->response = RefOf(TaskIn(ped, kResponseSlot));
     out->move = ped->MoveState();
+    out->model = ped->ModelIndex();
+    out->health = ped->Health();
+    out->maxHealth = ped->MaxHealth();
     out->armed = ped->ActiveWeapon().type != 0;
     void* walk = TaskIn(ped, 3) ? TaskIn(ped, 3) : TaskIn(ped, 4);
     for (void* t = walk; t; t = CallVirtual<2, void*>(t))  // CTask::GetSubTask
@@ -137,8 +184,11 @@ bool NativeGame::Read(int32_t handle, Look* out) {
     for (auto& r : pedtasks::records)
         if (r.ped == ped && (r.event || (r.task && r.task != walk))) out->scripted = true;
     for (int i = 0; i < pool->size; ++i) out->freeTasks += pool->byteMap[i] < 0;
-    out->hazard = !ped->RwObject() || ped->IsInTheAir() ||
+    bool skater = Field<int32_t>(ped, 0x4D4) == kSkateWalkGroup;
+    out->hazard = !ped->RwObject() || ped->IsInTheAir() || ped->IsDucking() || ped->InVehicle() ||
+                  ped->AttachedTo() != nullptr || ped->TargetedObject() != nullptr || skater ||
                   (ped->PhysicalFlags() & (CPhysical::PF_SUBMERGED_IN_WATER | CPhysical::PF_TOUCHING_WATER));
+    out->obstructed = VehicleObstructs(ped);
     return true;
 }
 

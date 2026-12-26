@@ -1,5 +1,6 @@
 #pragma once
-// Debug exports of LivelyPeds.asi for the gameplay probe. Both return 0 unless LivelyPeds.ini has Debug=1.
+// Debug exports of LivelyPeds.asi for the gameplay probe. All return 0 unless LivelyPeds.ini has Debug=1.
+#include <cstddef>
 #include <cstdint>
 
 namespace lively::probe {
@@ -13,7 +14,7 @@ enum class Phase : uint8_t { Idle, Prepare, Stand, Drink };
 enum class End : uint8_t {
     None,
     Completed,       // the clip itself reached its end
-    NotReady,        // never eligible, or the clip never loaded: the walker was not touched
+    NotReady,        // never eligible, or the clip/can never loaded, or pre-perform check refused
     NotAssigned,     // the game did not take our task
     StandEnded,      // the stand-still went before the clip began
     NoClip,          // our task ran, but its animation never appeared
@@ -22,11 +23,56 @@ enum class End : uint8_t {
     Danger,          // the game's own reaction (slot 0 or 2) or new damage
     Replaced,        // another task is in our slot
     Unavailable,     // a mission, a scene, a save or a disabled mod
-    Lost,            // the ped died, left or changed hands
+    Lost,            // the ped died, left, became ineligible (e.g. m_giveAway) or changed hands
     WorldChanged,
     NoDrink,         // the can could not be made or put into the hand
     DrinkLost,       // the can or its hold task went during the clip: no empty-handed sip
 };
+
+enum class Reason : uint8_t {
+    World = 0,
+    NotOurs,
+    NotAnnounced,
+    Dead,
+    NotCivilian,
+    Ineligible,
+    Vehicle,
+    Interior,
+    Hurt,
+    Reacting,
+    NotWandering,
+    Running,
+    Crossing,
+    HandsBusy,
+    Scripted,
+    Hazard,
+    Obstructed,
+    TaskPool,
+    OutOfRange,
+    TooClose,
+    DangerNearby,
+    Crowded,
+    PedCooldown,
+    AreaCooldown,
+    Unsettled,
+    ClipLoading,
+    DrinkLoading,
+    Count
+};
+inline constexpr size_t kReasonCount = static_cast<size_t>(Reason::Count);
+
+inline const char* ReasonName(Reason r) {
+    static constexpr const char* kNames[] = {
+        "world",       "not ours",     "not announced", "dead",         "not a civilian", "ineligible",
+        "vehicle",     "interior",     "hurt",          "reacting",     "not wandering",  "running",
+        "crossing",    "hands busy",   "script",        "hazard",       "obstructed",     "task pool",
+        "out of range","too close",    "danger nearby", "crowded",      "ped cooldown",   "area cooldown",
+        "unsettled",   "clip loading", "drink loading",
+    };
+    static_assert(sizeof(kNames) / sizeof(kNames[0]) == kReasonCount);
+    size_t i = static_cast<size_t>(r);
+    return i < kReasonCount ? kNames[i] : "unknown";
+}
 
 // Faults the tests ask for: the checks must notice them.
 enum class Fault : uint8_t { None, KeepDrink /* the end leaves the can behind */ };
@@ -58,8 +104,29 @@ struct State {
     uint32_t drinksMade, drinksRemoved, drinksGone;  // since the game began; gone: something else had removed it
 };
 
+struct Stats {
+    uint32_t size;
+    uint32_t scans;
+    uint32_t candidates;
+    uint32_t eligible;
+    uint32_t autoStarted;
+    uint32_t completed;
+    uint32_t interrupted;
+    uint32_t prePerformRefused;
+    uint32_t recovered;
+    uint32_t worldResets;
+    uint32_t activePedCooldowns;
+    uint32_t activeAreaCooldowns;
+    uint32_t skipped[kReasonCount];
+    uint8_t autoEnabled;
+    uint8_t pad[3];
+};
+
 using StartFn = int(__cdecl*)(const Start*);
 using StateFn = int(__cdecl*)(State*);
 using CancelFn = int(__cdecl*)();  // the same as switching the mod off
+using StatsFn = int(__cdecl*)(Stats*);
+using SetAutoFn = int(__cdecl*)(int);
+using ResetFn = int(__cdecl*)();
 
 }  // namespace lively::probe

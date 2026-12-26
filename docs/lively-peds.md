@@ -25,7 +25,7 @@ In Ganton a walker sometimes flees before its sip: civilians dislike gang member
 | `[Shopper] Enabled` | `1` | Moving bag/briefcase walker (`CJ_BS_BAG` 2663 / `briefcase` 1210 + `C_LIVELY_PEDS/lp_carry_bag`, curated LS/SF/LV commercial zones `08:00..21:00`). |
 | `[StreetCleaner] Enabled` | `1` | Morning storefront cleaner (`CJ_MOP` 2712 + `C_LIVELY_PEDS/lp_sweep_loop`, curated LS/SF/LV spots `05:00..10:00`, `G_MOD_DATA` spot leases). |
 | `[SnackBreak] Enabled` | `1` | Daytime burger break (`FOOD/EAT_Burger` + `CJ_BURG_2`, `07:00..22:00`) and evening bottle break (`GANGS/drnkbr_prtl` + `CJ_BEAR_BOTTLE`, `17:00..04:00`). |
-| `[RainWalker] Enabled` | `1` | Outdoor rain-shielding walkers (`C_LIVELY_PEDS/lp_rain_shield`) during rain with clear overhead sky; ends on shelter, clear weather, or vehicle entry. |
+| `[RainWalker] Enabled` | `1` | Outdoor rain-umbrella walkers (`lp_umbrella` model `19890` via `modloader/lively-peds/` + `C_LIVELY_PEDS/lp_rain_shield`) during rain with clear overhead sky; closes on shelter, clear weather, or vehicle entry. |
 | `[StreetPause] Enabled` | `1` | Daytime phone check (`C_LIVELY_PEDS/lp_phone_check` + `cellphone` 330) and watch-check pause (`PLAYIDLES/time`, `07:00..22:00`). |
 | `[VendingUse] Enabled` | `1` | Silent vending-machine use (`VENDING/VEND_Use`) at curated outdoor vending spots (all hours, `G_MOD_DATA` spot leases). |
 | `[Roadwork] Enabled` | `1` | Single-worker curb maintenance (`C_LIVELY_PEDS/lp_work_dig` + `CJ_SHOVEL` 2228) at curated spots (`07:00..17:00`, `G_MOD_DATA` spot leases). |

@@ -1313,16 +1313,27 @@ void RainWalkerAndShelter() {
     g.raining = true;
     g.clearOverhead = false;
     assert(!rw.Start(77, 5000));
-    // Rain with clear sky starts and stops immediately on entering shelter
+    // Rain with clear sky starts (with umbrella prop) and stops immediately on entering shelter
     g.clearOverhead = true;
-    assert(rw.Start(77, 5000) && rw.Active() && g.partialBlends == 1);
+    assert(rw.Start(77, 5000) && rw.Active() && g.partialBlends == 1 && g.inWorld);
     g.Advance(100);
     rw.Tick();
     assert(rw.Active());
     g.clearOverhead = false;
     g.Advance(100);
     rw.Tick();
-    assert(!rw.Active() && rw.LastEnd() == probe::RoutineEnd::Unavailable && g.partialStops == 1);
+    assert(!rw.Active() && rw.LastEnd() == probe::RoutineEnd::Unavailable && g.partialStops == 1 && !g.inWorld);
+
+    // Validate generated RenderWare 3.6 umbrella DFF (Clump 0x10) and TXD (TexDictionary 0x16) headers
+    auto checkRw = [](const char* path, uint32_t expectedType) {
+        std::ifstream f(path, std::ios::binary);
+        assert(f.good());
+        uint32_t hdr[3] = {};
+        f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+        assert(f.gcount() == sizeof(hdr) && hdr[0] == expectedType && hdr[2] == 0x1803FFFFu);
+    };
+    checkRw("modpack/mods/lively-peds/props/lp_umbrella.dff", 0x10u);
+    checkRw("modpack/mods/lively-peds/props/lp_umbrella.txd", 0x16u);
 }
 
 void GalleryStationaryActs() {

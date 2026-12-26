@@ -17,6 +17,7 @@ constexpr uint8_t kSpotMsgRelease = 2;
 
 constexpr const char* kShopperPropModel = "CJ_BS_BAG";
 constexpr const char* kBriefcasePropModel = "briefcase";
+constexpr const char* kUmbrellaPropModel = "lp_umbrella";
 constexpr const char* kShopperClipBlock = "C_LIVELY_PEDS";
 constexpr const char* kShopperClipName = "lp_carry_bag";
 constexpr const char* kRainClipName = "lp_rain_shield";
@@ -187,6 +188,7 @@ private:
     int32_t handle = -1;
     int model = -1;
     uint32_t world = 0, damageTime = 0, startedAt = 0, maxMs = 15000;
+    Drink prop{};
     probe::RoutineEnd lastEnd = probe::RoutineEnd::None;
 
     void Finish(probe::RoutineEnd why);

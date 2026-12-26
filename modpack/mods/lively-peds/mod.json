@@ -27,6 +27,18 @@
     {
       "from": "lively_peds.ifp",
       "to": "coop/anims/lively_peds.ifp"
+    },
+    {
+      "from": "props/lp_umbrella.dff",
+      "to": "modloader/lively-peds/lp_umbrella.dff"
+    },
+    {
+      "from": "props/lp_umbrella.txd",
+      "to": "modloader/lively-peds/lp_umbrella.txd"
+    },
+    {
+      "from": "props/lively_peds.ide",
+      "to": "modloader/lively-peds/lively_peds.ide"
     }
   ],
   "configs": [

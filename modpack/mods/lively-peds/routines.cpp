@@ -27,6 +27,7 @@ constexpr float kClipMovedS = 0.005f;
 // Ped-upright (boneFlags=0x00) + 90-deg yaw (1.5708 rad) so bag/briefcase hangs straight down along walking direction.
 constexpr PropSpec kShopperBagSpec{kShopperPropModel, 6 /* right hand */, 0.06f, 0.0f, -0.24f, 0x00, 1.5708f};
 constexpr PropSpec kBriefcaseSpec{kBriefcasePropModel, 6 /* right hand */, 0.07f, 0.0f, -0.20f, 0x00, 1.5708f};
+constexpr PropSpec kUmbrellaSpec{kUmbrellaPropModel, 6 /* right hand */, 0.02f, 0.06f, 0.0f, 0x00, 0.0f};
 constexpr PropSpec kCleanerMopSpec{kCleanerPropModel, 6 /* right hand */, 0.05f, 0.05f, -0.20f};
 constexpr PropSpec kPhoneSpec{kPhonePropModel, 6 /* right hand */, 0.04f, 0.03f, 0.02f};
 constexpr PropSpec kShovelSpec{kShovelPropModel, 6 /* right hand */, 0.05f, 0.05f, -0.22f};
@@ -426,6 +427,10 @@ bool RainWalker::Start(int32_t h, uint32_t maxDurationMs, bool allowUnannounced)
         lastEnd = RoutineEnd::NoClip;
         return false;
     }
+    prop = {};
+    if (game.PropLoaded(kUmbrellaPropModel)) {
+        game.GiveProp(h, kUmbrellaSpec, &prop);  // optional: gracefully falls back to arm-shield if ModLoader absent
+    }
     active = true;
     unannounced = allowUnannounced;
     handle = h;
@@ -440,6 +445,12 @@ bool RainWalker::Start(int32_t h, uint32_t maxDurationMs, bool allowUnannounced)
 
 void RainWalker::Finish(RoutineEnd why) {
     if (active) game.StopPartial(handle, kShopperClipBlock, kRainClipName);
+    if (prop.object) {
+        ambient::Frame frame{};
+        game.Frame(&frame);
+        if (!frame.restarting) game.TakeBack(handle, prop);
+        prop = {};
+    }
     active = false;
     handle = -1;
     lastEnd = why;
@@ -465,6 +476,7 @@ void RainWalker::Tick() {
         return Finish(RoutineEnd::Danger);
     if (look.move > 4) return Finish(RoutineEnd::Running);
     if (look.armed || look.hazard || look.scripted || !WalkingWander(look)) return Finish(RoutineEnd::Replaced);
+    if (prop.object && !game.Holds(handle, prop)) return Finish(RoutineEnd::PropLost);
     if (Expired(startedAt, frame.gameTime, maxMs)) Finish(RoutineEnd::Completed);
 }
 

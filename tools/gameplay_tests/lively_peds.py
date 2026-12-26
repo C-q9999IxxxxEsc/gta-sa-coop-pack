@@ -3,10 +3,10 @@ the copy's playback and the walk are recomputed from the samples of each client.
 import math
 
 ENDS = ("none", "completed", "not-ready", "not-assigned", "stand-ended", "no-clip", "frozen", "cut", "danger",
-        "replaced", "unavailable", "lost", "world-changed")
+        "replaced", "unavailable", "lost", "world-changed", "no-drink", "drink-lost")
 WANDER = 912
 # act -> (clip index, how the mod may report its end)
-ACTS = {
+SIP = {
     "drink2-cold": (0, {"completed"}),
     "drink-released": (1, {"completed"}),
     "owner-shot": (0, {"danger"}),
@@ -16,6 +16,25 @@ ACTS = {
     "early-cut": (0, {"cut"}),
     "late-view": (0, {"completed"}),
 }
+DRINK = {
+    "man": (0, {"completed"}),
+    "woman": (0, {"completed"}),
+    "short-clip": (1, {"completed"}),
+    "raise-shot": (0, {"danger"}),
+    "lower-shot": (0, {"danger"}),
+    "switched-off": (0, {"unavailable"}),
+    "dies": (0, {"lost", "danger"}),
+    "removed": (0, {"lost"}),
+    "handed-over": (0, {"lost"}),
+    "goes-away": (0, {"completed"}),
+    "kept-drink": (0, {"completed"}),
+}
+SCENARIOS = {"lively-peds/paired-sip": SIP, "lively-peds/paired-drink": DRINK}
+WITHOUT_MOD = {("lively-peds/paired-drink", "observer")}  # the client alone has to show the can
+ACTS = SIP | DRINK
+NEW_ID = {"late-view", "goes-away"}         # no onlooker for a while: the walker loses its ID and gets another
+WALKER_GONE = {"dies", "removed", "handed-over"}
+PEER_SHOOTS = {"peer-shot", "lower-shot"}
 COMPLETE = {name for name, (_, ends) in ACTS.items() if ends == {"completed"}}
 # CTimer::UpdateVariables (0x5618D0) limits ms_fTimeStep to 3.0, and 0x535F94 gives the animations that times 0.02 s
 MAX_STEP_MS = 60
@@ -23,6 +42,12 @@ RATE = .85, 1.15       # clip time per game time; 1.00 to 1.01 was measured
 END_SLACK = .15        # s, a tick and the fade at the end of a clip
 MIRROR_LAG = .5        # s between the owner's clip and the copy's at the same moment
 MIRROR_STOP_MS = 800   # for the copy to let a cut clip go
+HAND = .35             # m from the hand bone: the can hangs 0.14 m from it, and is placed a frame later
+MOUTH = .35            # m from the head bone at the sip
+OWNER_CLEAR_MS = 100   # the mod removes the can in the tick that ends the sip
+OBSERVER_CLEAR_MS = 600  # a scan every 100 ms, the way over, and a frame
+OBSERVER_SHOWS_MS = 600  # the same for its appearance
+STRAY_MS = 300         # a can that nobody holds
 
 
 def verify(artifacts, result, rows):
@@ -89,6 +114,53 @@ def lag(owner, observer, clip):
     return None if worst is None else round(worst, 3)
 
 
+def held(row):
+    return [c for c in row["cans"] if c["visible"] and 0 <= c["hand_m"] <= HAND]
+
+
+def drinks(name, role, rows, start, ended, clip):
+    """Where the can was on one client. start and ended are ticks of the owner's clip; both games share the PC's clock."""
+    problems = []
+    most = max((len(r["cans"]) for r in rows), default=0)
+    if most > 1:
+        problems.append(f"{role}: {most} cans at once")
+    if any(r["cans"] for r in rows if r["tick"] < start - 50):
+        problems.append(f"{role}: a can before the clip")
+    late = [r["tick"] - ended for r in rows if r["cans"] and r["tick"] > ended]
+    if late and max(late) > (OWNER_CLEAR_MS if role == "owner" else OBSERVER_CLEAR_MS):
+        problems.append(f"{role}: a can {max(late)} ms after the end")
+    stray, since = 0, None
+    for r in rows:
+        since = None if len(held(r)) == len(r["cans"]) else since or r["tick"]
+        stray = max(stray, r["tick"] - since if since else 0)
+    if stray > STRAY_MS:
+        problems.append(f"{role}: a can in nobody's hand for {stray} ms")
+
+    shown = [r for r in playing(rows, clip) if r["tick"] <= ended]
+    leaves = next((r["tick"] for r in rows if r["event"] == "going away"), None)
+    if leaves:
+        shown = [r for r in shown if r["tick"] < leaves]
+    out = dict(clear_ms=max(late, default=0), stray_ms=stray)
+    if shown:
+        first = next((r["tick"] for r in shown if held(r)), None)
+        out["appears_ms"] = first and first - shown[0]["tick"]
+        due = [r for r in shown if r["tick"] >= shown[0]["tick"] + (50 if role == "owner" else OBSERVER_SHOWS_MS)]
+        empty = [r for r in due if not held(r)]
+        if len(empty) > .05 * len(due):
+            problems.append(f"{role}: no can in the hand in {len(empty)} of {len(due)} samples of the clip")
+        curve = [(r["ped"]["clip_s"], held(r)[0]["head_m"]) for r in shown if held(r)]
+        if curve:
+            near = min(curve, key=lambda c: c[1])
+            out.update(hand_m=[round(f(held(r)[0]["hand_m"] for r in shown if held(r)), 3) for f in (min, max)],
+                       head_m=dict(first=round(curve[0][1], 3), nearest=round(near[1], 3), at_s=round(near[0], 2),
+                                   last=round(curve[-1][1], 3)))
+            if name in COMPLETE - NEW_ID and (near[1] > MOUTH or curve[-1][1] < near[1] + .1):
+                problems.append(f"{role}: the can did not go to the mouth and down again: {out['head_m']}")
+    if any(c["type"] != 6 for r in rows for c in r["cans"]):
+        problems.append(f"{role}: a can that a save would keep")
+    return out, problems
+
+
 def judge(name, owner, observer, local):
     clip, expected = ACTS[name]
     problems, untested = [], []
@@ -111,25 +183,33 @@ def judge(name, owner, observer, local):
 
     # one actor for the whole act, owned by the same player on both clients
     for role, rows in (("owner", owner), ("observer", observer)):
-        if name == "late-view":  # without an onlooker it has no ID, and then a new one: judge from the sip on
+        if name in NEW_ID:  # without an onlooker it has no ID, and then a new one: judge from the sip on
             rows = [r for r in rows if r["ped"] and r["tick"] >= next((x["tick"] for x in owner if x["phase"]), 0)]
         actors = {(r["ped"]["owner"], r["ped"]["net_id"]) for r in rows if r["ped"] and r["ped"]["net_id"]}
-        if actors - {(local, ended["sip_net"])}:
+        if name == "goes-away":  # a new ID, but the same player's
+            actors = {(o, ended["sip_net"]) for o, _ in actors}
+        if name == "handed-over" and role == "observer":
+            if not any(o != local for o, _ in actors):
+                problems.append("the walker never changed hands")
+        elif actors - {(local, ended["sip_net"])}:
             problems.append(f"{role}: the actor changed: {sorted(actors)}")
     if len({r["handle"] for r in owner if r["ped"] and r["ped"]["net_id"]}) > 1:
         problems.append("owner: the handle changed")
-    if any(r["ped"] and not r["ped"]["alive"] for r in owner):
+    if name != "dies" and any(r["ped"] and not r["ped"]["alive"] for r in owner):
         problems.append("the walker died")
     if any(WANDER not in r["ped"]["slots"][3:] for r in before if r["ped"] and r["phase"] >= 2):
         problems.append("the wander was displaced during the sip")
 
-    if name != "shot-standing":
+    if name == "raise-shot":  # over before the clip could be measured
+        if not mine:
+            problems.append("owner: the clip never played")
+    elif name != "shot-standing":
         played("owner", mine, problems, whole=name in COMPLETE)
-        if mine and mine["moved_m"] > .3:
+        if mine and mine["moved_m"] > .3 and name != "dies":
             problems.append(f"owner: slid {mine['moved_m']} m during the clip")
-        if name != "late-view":
+        if name not in NEW_ID:
             played("mirror", copy, problems, whole=name in COMPLETE)
-        if copy and copy["moved_m"] > .5:
+        if copy and copy["moved_m"] > .5 and name != "dies":
             problems.append(f"mirror: slid {copy['moved_m']} m during the clip")
         if copy and copy["blend"] < .9:
             problems.append(f"mirror: blended in to {copy['blend']:.2f} only")
@@ -146,7 +226,7 @@ def judge(name, owner, observer, local):
         if copy and copy["to_tick"] - ended["tick"] > MIRROR_STOP_MS:
             problems.append(f"mirror: the clip went on {copy['to_tick'] - ended['tick']} ms after the interruption")
     if name.endswith("-shot") or name == "shot-standing":
-        shooter = observer if name == "peer-shot" else owner
+        shooter = observer if name in PEER_SHOOTS else owner
         pull = next((r for r in shooter if r["event"] == "trigger pulled"), None)
         shot = pull and next((r for r in shooter if r["tick"] >= pull["tick"] and r["ammo"] < pull["ammo"]), None)
         if not shot:
@@ -157,7 +237,7 @@ def judge(name, owner, observer, local):
         out["fled_m"] = round(max((math.dist(spot[:2], r["ped"]["pos"][:2]) for r in after if spot and r["ped"]), default=0), 2)
         if out["fled_m"] < 1.5:
             problems.append(f"the walker moved {out['fled_m']} m after the shot")
-    else:
+    elif name not in WALKER_GONE:
         out["walk_m"] = walked(after)
         if name == "new-order":  # the order is another script's: what follows it is not ours to restore
             if not out["walk_m"]:
@@ -189,15 +269,34 @@ def judge(name, owner, observer, local):
                 untested.append(f"the observer was back at {copy['first_s']:.2f} s already, not in the middle of the clip")
     if copy and playing([r for r in observer if r["event"] == "mirror moved"], clip):
         problems.append("mirror: it walked off with the clip still playing")
-    if name not in ("new-order",) and not any(r["event"] == "mirror moved" for r in observer):
+    if name not in ("new-order", "dies", "removed", "goes-away") and not any(r["event"] == "mirror moved" for r in observer):
         problems.append("mirror: the copy did not move on")
+    if name != "shot-standing":
+        start = next((r["tick"] for r in owner if r["phase"] == 3), ended["tick"])
+        found = {}
+        for role, rows in (("owner", owner), ("observer", observer)):
+            out[role + "_can"], found[role] = drinks(name, role, rows, start, ended["tick"], clip)
+        if name == "kept-drink":  # the control: the mod left the can behind because it was told to
+            out["control"] = [p for bad in found.values() for p in bad]
+            for role, bad in found.items():
+                if not any("after the end" in p for p in bad):
+                    problems.append(f"{role}: the can left behind on purpose went unnoticed")
+        else:
+            problems += found["owner"] + found["observer"]
+            if ended["made"] and not any(r["cans"] for r in owner):
+                problems.append("owner: the can was never seen")
+        last = owner[-1]
+        if last["drink_out"]:
+            problems.append("the mod still had the can at the end")
+    elif any(r["cans"] for r in owner + observer):
+        problems.append("a can although the danger came first")
     return out | dict(problems=problems, untested=untested)
 
 
 def verify_pair(artifacts, report, results, rows):
     local = report["clients"]["owner"]["local"]
     acts = report["acts"] = {}
-    for name in ACTS:
+    for name in SCENARIOS[report["scenario"]]:
         # the setup row of an act may still show the previous one
         own, seen = ([r for r in rows[role] if r.get("act") == name and "ped" in r] for role in ("owner", "observer"))
         acts[name] = judge(name, own, seen, local)
@@ -207,8 +306,17 @@ def verify_pair(artifacts, report, results, rows):
     for role in rows:
         for shot in (artifacts / role).glob("*.shot"):
             shot.replace(shot.with_suffix(".bmp"))
+    last = [r for r in rows["owner"] if "made" in r][-1]
+    report["cans"] = {k: last[k] for k in ("made", "removed", "gone")}
+    without = (report["scenario"], "observer") in WITHOUT_MOD
+    report["observer_has_mod"] = any(r.get("mod") for r in rows["observer"])
     report["step"] = "acts"
     failed = [f"{name}: {act['problems'][0]}" for name, act in acts.items() if act["problems"]]
+    kept = "kept-drink" in acts
+    if last["made"] != last["removed"] + last["gone"] + kept:
+        failed.append(f"cans made and removed do not add up: {report['cans']}")
+    if report["observer_has_mod"] == without:
+        failed.append(f"the observer {'has' if without else 'lacks'} the mod")
     incomplete = [role for role, verdict in report["probes"].items() if verdict != "PASS"]
     if failed or incomplete:
         report.update(verdict="FAIL", actual="; ".join(failed) or f"probe incomplete: {incomplete}")

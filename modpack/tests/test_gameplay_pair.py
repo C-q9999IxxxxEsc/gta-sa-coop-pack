@@ -110,7 +110,7 @@ class PairedEvidenceTests(unittest.TestCase):
                 side = next(infos)
                 (game / "ready.json").write_text(json.dumps(dict(pid=7, local=side, host=int(not side))))
 
-            def launch():
+            def launch(without=()):
                 nonlocal infos
                 infos = iter((0, 1))
                 pool = iter(games)
@@ -121,10 +121,13 @@ class PairedEvidenceTests(unittest.TestCase):
                 with mock.patch.multiple(pair.host, sandbox=lambda *a, **k: nullcontext(next(pool)),
                                          evidence=lambda *a, **k: nullcontext(), process=lambda game: nullcontext(game),
                                          wait=ready, pids=lambda job: [7], connection=lambda: (1, "p")):
-                    pair.launch(None, None, SimpleNamespace(plugin="Mod", outputs=()), root / "mod", root / "out", report, 5)
+                    pair.launch(None, None, SimpleNamespace(plugin="Mod", outputs=(), without_mod=without), root / "mod", root / "out", report, 5)
 
             (root / "mod").write_bytes(b"mod")
+            launch({("x/y", "owner")})  # a client that plays without the mod: the host observes, so that is the guest
+            self.assertEqual([(game / "scripts/Mod.asi").exists() for game in games], [True, False])
             launch()
+            self.assertTrue((games[1] / "scripts/Mod.asi").exists())
             with (games[1] / "coop/coop.log").open("a") as log:
                 log.write("ERR Exception C0000005 at x (unhandled) - see crash.log\n")
             with self.assertRaisesRegex(ChildProcessError, "owner exited or crashed"):

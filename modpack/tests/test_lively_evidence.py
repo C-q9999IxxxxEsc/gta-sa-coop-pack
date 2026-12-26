@@ -9,6 +9,10 @@ TICK = 33
 END = {name: i for i, name in enumerate(lively_peds.ENDS)}
 
 
+def can(hand=.14, head=.4, **changes):
+    return dict(handle=1, type=6, visible=1, pos=[0, 0, 1], hand_m=hand, head_m=head) | changes
+
+
 def ped(owner=0, net=5, **changes):
     return dict(owner=owner, net_id=net, alive=1, pos=[0, 0, 0], move=4, slots=[-1, -1, -1, -1, 912], clip=-1, clip_s=0,
                 clip_total=0, blend=0, blend_delta=0) | changes
@@ -24,7 +28,7 @@ class SipEvidence(unittest.TestCase):
         def add(rows, tick, event="sample", who=None, **more):
             rows.append(dict(event=event, tick=tick, game_ms=tick, act=name, block=1, ammo=17, handle=9, phase=0, end=0,
                              sip_net=5, sip_s=0, sip_total=0, prepare_ms=66, stand_ms=300, slot_ms=0, blocker="",
-                             ped=who) | more)
+                             made=1, drink_out=0, cans=[], ped=who) | more)
 
         add(owner, 0, who=ped(), block=0)
         add(observer, 0, "out of sight" if entry else "mirrored", who=None if entry else ped(), block=0)
@@ -38,19 +42,23 @@ class SipEvidence(unittest.TestCase):
         for i in range(int(length * 1000 / TICK) + 1 if length else 0):
             tick, t = 1000 + i * TICK, i * TICK / 1000
             shape = dict(move=1, clip=clip, clip_total=total, blend=min(1, t * 8), blend_delta=8)
-            add(owner, tick, who=ped(clip_s=t, slots=[-1, 401, -1, -1, 912], **shape), phase=3)
+            lift = .2 if .3 < t < 1 else .45
+            add(owner, tick, who=ped(clip_s=t, slots=[-1, 401, -1, -1, 912], **shape), phase=3, cans=[can(head=lift)])
             if t >= entry + .1:
-                add(observer, tick, who=ped(clip_s=t - .05, **shape))
+                add(observer, tick, who=ped(clip_s=t - .05, **shape), cans=[can(head=lift)] if t >= entry + .3 else [])
         if name.endswith("-shot") or name == "shot-standing":
-            shooter = observer if name == "peer-shot" else owner
+            shooter = observer if name in lively_peds.PEER_SHOOTS else owner
             add(shooter, tick, "trigger pulled", who=ped())
             add(shooter, tick + 5, who=ped(), ammo=16)
         tick += TICK
         add(owner, tick, "sip ended", who=ped(), end=END[sorted(ends)[0]], sip_s=length, sip_total=total if length else 0)
+        left = [can()] if name == "kept-drink" else []
         for i in range(1, 60):
             pos = [i * .05, 0, 0]
-            add(owner, tick + i * TICK, who=ped(pos=pos))
-            add(observer, tick + i * TICK, who=ped(pos=pos))
+            gone = name in lively_peds.WALKER_GONE
+            add(owner, tick + i * TICK, who=None if gone else ped(pos=pos), cans=left)
+            theirs = ped(1 if name == "handed-over" else 0, pos=pos)
+            add(observer, tick + i * TICK, who=theirs, cans=left or ([can()] if i < 5 and length else []))
         add(observer, tick + 60 * TICK, "mirror moved", who=ped(pos=[3, 0, 0]))
         return owner, observer
 
@@ -68,6 +76,60 @@ class SipEvidence(unittest.TestCase):
                 result = self.judge(name, *self.act(name, stop=stop, entry=1.2 if name == "late-view" else 0))
                 self.assertEqual(result["problems"], [])
                 self.assertEqual(result["untested"], [])
+
+    def test_a_can_left_behind_is_noticed_on_either_client(self):
+        for name in ("man", "removed", "dies", "switched-off", "raise-shot", "handed-over"):
+            for side, role in enumerate(("owner", "observer")):
+                for where in (can(), can(hand=-1, head=-1)):  # still in the hand, or lying where the walker was
+                    with self.subTest(act=name, role=role, hand=where["hand_m"]):
+                        rows = self.act(name, stop=None if name == "man" else .7)
+                        end = next(r["tick"] for r in rows[0] if r["event"] == "sip ended")
+                        for r in rows[side]:
+                            if r["tick"] > end:
+                                r["cans"] = [where]
+                        self.rejects(f"{role}: a can ", name, *rows)
+                        self.rejects("after the end", name, *rows)
+
+    def test_the_control_fails_when_its_can_is_removed(self):
+        for side, role in enumerate(("owner", "observer")):
+            rows = self.act("kept-drink")
+            end = next(r["tick"] for r in rows[0] if r["event"] == "sip ended")
+            for r in rows[side]:
+                if r["tick"] > end + 50:
+                    r["cans"] = []
+            self.rejects(f"{role}: the can left behind on purpose went unnoticed", "kept-drink", *rows)
+
+    def test_can_must_be_one_in_the_hand_and_at_the_mouth(self):
+        def change(what):
+            return lambda r: r.update(cans=what(r["cans"])) if r["cans"] else None
+        for side, role in enumerate(("owner", "observer")):
+            for text, how in ((f"{role}: 2 cans", change(lambda c: c * 2)),
+                              (f"{role}: no can in the hand", change(lambda c: [])),
+                              (f"{role}: no can in the hand", change(lambda c: [c[0] | dict(visible=0)])),
+                              (f"{role}: a can in nobody's hand", change(lambda c: [c[0] | dict(hand_m=.9)])),
+                              (f"{role}: the can did not go to the mouth", change(lambda c: [c[0] | dict(head_m=.5)])),
+                              (f"{role}: a can that a save would keep", change(lambda c: [c[0] | dict(type=2)]))):
+                with self.subTest(role=role, text=text):
+                    rows = self.act("man")
+                    for r in rows[side]:
+                        how(r)
+                    self.rejects(text, "man", *rows)
+        owner, observer = self.act("man")
+        owner[0]["cans"] = [can()]
+        self.rejects("owner: a can before the clip", "man", owner, observer)
+
+    def test_loose_can_while_the_observer_is_away(self):
+        """What the client did before 2026-12-26: the ped loses its ID, and its can hangs in the air on the other side."""
+        for loose in (False, True):
+            owner, observer = self.act("goes-away")
+            start = next(i for i, r in enumerate(observer) if r["ped"] and r["ped"]["clip_s"] > .5)
+            for i, r in enumerate(observer[start:start + 30]):
+                r.update(ped=None, cans=[can(hand=-1, head=-1)] if loose or i < 4 else [])
+            observer[start]["event"] = "going away"
+            problems = self.judge("goes-away", owner, observer)["problems"]
+            self.assertEqual(any("in nobody's hand" in p for p in problems), loose, problems)
+            if not loose:
+                self.assertEqual(problems, [])
 
     def test_frozen_copy_fails_though_it_shows_the_clip(self):
         owner, observer = self.act("drink2-cold")
@@ -203,20 +265,34 @@ class SipEvidence(unittest.TestCase):
         self.assertEqual(self.judge("late-view", owner, observer)["untested"], ["the copy appeared after the clip was over"])
 
     def test_verdict_of_the_whole_pair(self):
-        rows = dict(owner=[], observer=[])
-        for name in lively_peds.ACTS:
-            stop = None if name in lively_peds.COMPLETE else .7
-            for role, part in zip(("owner", "observer"), self.act(name, stop=stop, entry=1.2 if name == "late-view" else 0)):
-                rows[role] += part
-        report = dict(clients=dict(owner=dict(local=0), observer=dict(local=1)))
-        results = {role: dict(verdict="PASS") for role in rows}
-        with tempfile.TemporaryDirectory() as folder:
-            lively_peds.verify_pair(Path(folder), report, results, rows)
-            self.assertEqual(report["verdict"], "PASS", report["actual"])
+        def verdict(scenario, break_it=lambda rows: None):
+            rows = dict(owner=[], observer=[])
+            for name in lively_peds.SCENARIOS[scenario]:
+                stop = None if name in lively_peds.COMPLETE else .7
+                for role, part in zip(rows, self.act(name, stop=stop, entry=1.2 if name == "late-view" else 0)):
+                    rows[role] += part
+            kept = scenario.endswith("drink")
+            for row in rows["observer"]:
+                row["mod"] = int(not kept)
+            rows["owner"][-1] |= dict(made=9, removed=8 - kept, gone=1)
+            break_it(rows)
+            report = dict(scenario=scenario, clients=dict(owner=dict(local=0), observer=dict(local=1)))
+            with tempfile.TemporaryDirectory() as folder:
+                lively_peds.verify_pair(Path(folder), report, {role: dict(verdict="PASS") for role in rows}, rows)
+            return report
+
+        def frozen(rows):
             next(r for r in rows["owner"] if r["event"] == "sip ended")["end"] = END["frozen"]
-            lively_peds.verify_pair(Path(folder), report, results, rows)
-            self.assertEqual(report["verdict"], "FAIL")
-        self.assertIsNotNone(registry.discover()["lively-peds/paired-sip"].verify_pair)
+
+        for scenario in lively_peds.SCENARIOS:
+            with self.subTest(scenario=scenario):
+                self.assertEqual(verdict(scenario)["verdict"], "PASS", verdict(scenario)["actual"])
+                self.assertEqual(verdict(scenario, frozen)["verdict"], "FAIL")
+                self.assertIn("add up", verdict(scenario, lambda rows: rows["owner"][-1].update(made=10))["actual"])
+                other = scenario.endswith("drink")
+                self.assertIn("the mod", verdict(scenario, lambda rows: rows["observer"][0].update(mod=1) if other else
+                                                 [r.update(mod=0) for r in rows["observer"]])["actual"])
+                self.assertIsNotNone(registry.discover()[scenario].verify_pair)
 
 
 if __name__ == "__main__":

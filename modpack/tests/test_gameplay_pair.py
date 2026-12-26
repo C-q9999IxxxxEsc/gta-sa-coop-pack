@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
 import random
 import shutil
@@ -138,6 +139,29 @@ class PairedEvidenceTests(unittest.TestCase):
             self.assertTrue(pair.host.crashed(games[1]))
             with self.assertRaisesRegex(ChildProcessError, "owner exited or crashed"):
                 launch()
+
+    def test_sandbox_verbose_log_opt_in(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inst, bins = root / "inst", root / "bin"
+            for name in pair.host.ASSETS:
+                (inst / name).mkdir(parents=True)
+            for name in ("gta_sa.exe", "Play-Modpack.cmd", "eax.dll", "ogg.dll", "vorbis.dll",
+                         "vorbisFile.dll", "vorbisHooked.dll", "stream.ini"):
+                (inst / name).write_bytes(b"x")
+            bins.mkdir()
+            (bins / "coop.dll").write_bytes(b"c")
+            (bins / "coop-server.exe").write_bytes(b"s")
+            with mock.patch.object(pair.host, "BIN", bins):
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("SA_COOP_TEST_VERBOSE_LOG", None)
+                    with pair.host.sandbox(inst, None, session=(1, "p")) as game:
+                        ini = (game / "coop/coop.ini").read_text(encoding="utf-8")
+                    self.assertNotIn("verbose_log=", ini)
+                with mock.patch.dict(os.environ, {"SA_COOP_TEST_VERBOSE_LOG": "1"}, clear=False):
+                    with pair.host.sandbox(inst, None, session=(1, "p")) as game:
+                        ini = (game / "coop/coop.ini").read_text(encoding="utf-8")
+                    self.assertIn("[debug]\nfirewall_prompt=0\nverbose_log=1\n", ini)
 
     def test_stale_requires_actual_rejection_and_no_late_assignment(self):
         self.receipt["received_ms"] += 1

@@ -42,7 +42,10 @@ RATE = .85, 1.15       # clip time per game time; 1.00 to 1.01 was measured
 END_SLACK = .15        # s, a tick and the fade at the end of a clip
 MIRROR_LAG = .5        # s between the owner's clip and the copy's at the same moment
 MIRROR_STOP_MS = 800   # for the copy to let a cut clip go
-HAND = .35             # m from the hand bone: the can hangs 0.14 m from it, and is placed a frame later
+GRIP = .2              # m from the hand bone of the frame before (see grips): the can hangs 0.14 m from it
+BONES = .05, 1.2       # m from the hand to the head. The bones of a ped that is not drawn are all in one place
+BODY = 1.5             # m from the ped: farther off, a can is in nobody's hand, whatever its bones say
+UNSEEN = .2            # of the samples of a clip may come without a hand to measure
 MOUTH = .35            # m from the head bone at the sip
 OWNER_CLEAR_MS = 100   # the mod removes the can in the tick that ends the sip
 OBSERVER_CLEAR_MS = 600  # a scan every 100 ms, the way over, and a frame
@@ -67,13 +70,14 @@ def progress(rows, clip):
     times = [r["ped"]["clip_s"] for r in seen]
     span = sum(min(b["game_ms"] - a["game_ms"], MAX_STEP_MS) for a, b in zip(seen, seen[1:])) / 1000
     raw = (seen[-1]["game_ms"] - seen[0]["game_ms"]) / 1000
-    origin = seen[0]["ped"]["pos"]
+    origins = {}  # each body by itself: an observer who left and came back sees another copy, at its owner's place
     return dict(first_s=times[0], last_s=max(times), total_s=seen[0]["ped"]["clip_total"],
                 samples=len(set(times)), blend=max(r["ped"]["blend"] for r in seen),
                 rate=round((max(times) - times[0]) / span, 3) if span else 0,
                 uncapped_rate=round((max(times) - times[0]) / raw, 3) if raw else 0,
                 starts=1 + sum(b < a - .25 for a, b in zip(times, times[1:])),
-                moved_m=round(max(math.dist(origin[:2], r["ped"]["pos"][:2]) for r in seen), 3),
+                moved_m=round(max(math.dist(origins.setdefault(r["handle"], r["ped"]["pos"])[:2], r["ped"]["pos"][:2])
+                                  for r in seen), 3), bodies=len(origins),
                 from_tick=seen[0]["tick"], to_tick=seen[-1]["tick"])
 
 
@@ -114,8 +118,26 @@ def lag(owner, observer, clip):
     return None if worst is None else round(worst, 3)
 
 
-def held(row):
-    return [c for c in row["cans"] if c["visible"] and 0 <= c["hand_m"] <= HAND]
+def grips(rows):
+    """Each row with [metres from the hand, metres from the head] of its cans; inf: in nobody's hand, None: not measured.
+
+    A sample is taken after the game has moved the ped and before it draws: the can is still where it was drawn last, in
+    the hand of the frame before. In the first run of 2026-12-26 its way to the head fitted the hand of that frame to
+    0.02 m (median), and that of its own frame to 0.12 m only, on both clients."""
+    peds = {r["frame"]: r["ped"] for r in rows if r["ped"]}
+    out = []
+    for r in rows:
+        then, cans = peds.get(r["frame"] - 1), []
+        body = then or r["ped"]
+        for c in r["cans"]:
+            if not c["visible"] or not body or math.dist(c["pos"], body["pos"]) > BODY:
+                cans.append((math.inf, math.inf))
+            elif then and BONES[0] <= math.dist(then["hand"], then["head"]) <= BONES[1]:
+                cans.append((math.dist(c["pos"], then["hand"]), math.dist(c["pos"], then["head"])))
+            else:
+                cans.append(None)
+        out.append((r, cans))
+    return out
 
 
 def drinks(name, role, rows, start, ended, clip):
@@ -129,32 +151,36 @@ def drinks(name, role, rows, start, ended, clip):
     late = [r["tick"] - ended for r in rows if r["cans"] and r["tick"] > ended]
     if late and max(late) > (OWNER_CLEAR_MS if role == "owner" else OBSERVER_CLEAR_MS):
         problems.append(f"{role}: a can {max(late)} ms after the end")
+    measured = grips(rows)
     stray, since = 0, None
-    for r in rows:
-        since = None if len(held(r)) == len(r["cans"]) else since or r["tick"]
+    for r, cans in measured:
+        since = (since or r["tick"]) if any(c and c[0] > GRIP for c in cans) else None
         stray = max(stray, r["tick"] - since if since else 0)
     if stray > STRAY_MS:
         problems.append(f"{role}: a can in nobody's hand for {stray} ms")
 
-    shown = [r for r in playing(rows, clip) if r["tick"] <= ended]
-    leaves = next((r["tick"] for r in rows if r["event"] == "going away"), None)
-    if leaves:
-        shown = [r for r in shown if r["tick"] < leaves]
+    leaves = next((r["tick"] for r in rows if r["event"] == "going away"), math.inf)
+    shown = [(r, cans) for r, cans in measured if r in playing(rows, clip) and r["tick"] <= ended and r["tick"] < leaves]
     out = dict(clear_ms=max(late, default=0), stray_ms=stray)
     if shown:
-        first = next((r["tick"] for r in shown if held(r)), None)
-        out["appears_ms"] = first and first - shown[0]["tick"]
-        due = [r for r in shown if r["tick"] >= shown[0]["tick"] + (50 if role == "owner" else OBSERVER_SHOWS_MS)]
-        empty = [r for r in due if not held(r)]
-        if len(empty) > .05 * len(due):
-            problems.append(f"{role}: no can in the hand in {len(empty)} of {len(due)} samples of the clip")
-        curve = [(r["ped"]["clip_s"], held(r)[0]["head_m"]) for r in shown if held(r)]
+        begin = shown[0][0]["tick"]
+        first = next((r["tick"] for r, cans in shown if cans), None)
+        out["appears_ms"] = None if first is None else first - begin
+        due = [cans for r, cans in shown if r["tick"] >= begin + (50 if role == "owner" else OBSERVER_SHOWS_MS)]
+        unseen = sum(None in cans for cans in due)
+        empty = sum(None not in cans and not any(c[0] <= GRIP for c in cans) for cans in due)
+        out["measured"] = [len(due) - unseen, len(due)]
+        if empty > .05 * len(due):
+            problems.append(f"{role}: no can in the hand in {empty} of {len(due)} samples of the clip")
+        if unseen > UNSEEN * len(due):
+            problems.append(f"{role}: the hand could not be measured in {unseen} of {len(due)} samples of the clip")
+        curve = [(r["ped"]["clip_s"], *c) for r, cans in shown for c in cans if c and c[0] <= GRIP]
         if curve:
-            near = min(curve, key=lambda c: c[1])
-            out.update(hand_m=[round(f(held(r)[0]["hand_m"] for r in shown if held(r)), 3) for f in (min, max)],
-                       head_m=dict(first=round(curve[0][1], 3), nearest=round(near[1], 3), at_s=round(near[0], 2),
-                                   last=round(curve[-1][1], 3)))
-            if name in COMPLETE - NEW_ID and (near[1] > MOUTH or curve[-1][1] < near[1] + .1):
+            near = min(curve, key=lambda c: c[2])
+            out.update(hand_m=[round(f(c[1] for c in curve), 3) for f in (min, max)],
+                       head_m=dict(first=round(curve[0][2], 3), nearest=round(near[2], 3), at_s=round(near[0], 2),
+                                   last=round(curve[-1][2], 3)))
+            if name in COMPLETE - NEW_ID and (near[2] > MOUTH or curve[-1][2] < near[2] + .1):
                 problems.append(f"{role}: the can did not go to the mouth and down again: {out['head_m']}")
     if any(c["type"] != 6 for r in rows for c in r["cans"]):
         problems.append(f"{role}: a can that a save would keep")

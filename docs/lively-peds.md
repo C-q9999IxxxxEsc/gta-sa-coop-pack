@@ -2,7 +2,7 @@
 
 An experiment: passers-by with something to do. So far it can play one interruptible sip, with a can in the hand, on a civilian this game owns. Nothing starts by itself. The mod is off by default and not part of a release.
 
-**State:** the can is new and has only passed the tests without the game. On 2026-12-26, before it, all eight acts of [`paired-sip`](#test-it) passed in the game, once with the guest and once with the host owning the walkers. The observer in `late-view` joined the clip at 1.4 to 1.5 s. Not tested: many sips in a row, a busy street, a hand-over or a disconnect during a sip, other gameplay mods beside it, and the [load order and shutdown cases](#not-tested-load-order-and-shutdown).
+**State:** the can has not passed in the game yet. In its first run (2026-12-26, the guest owning the walkers) it was seen on both clients and always went, but a walker handed over in mid-sip went on with the gesture. That is fixed and has passed the tests without the game only. Before the can, on the same day, all eight acts of [`paired-sip`](#test-it) passed in the game, once with the guest and once with the host owning the walkers. The observer in `late-view` joined the clip at 1.4 to 1.5 s. Not tested: many sips in a row, a busy street, a hand-over or a disconnect during a sip, other gameplay mods beside it, and the [load order and shutdown cases](#not-tested-load-order-and-shutdown).
 
 In Ganton a walker sometimes flees before its sip: civilians dislike gang members (event 37, source model 105, 8 m away). The mod then refuses with `reacting` and leaves the walker alone.
 
@@ -84,7 +84,12 @@ The first four need no game. The others start two clients each, with the guest a
 | `goes-away` | the other player leaves its range during the clip and returns: ID lost, then a new one |
 | `kept-drink` | the control: the mod is told to leave the can behind. The act passes only if the checker finds it on both clients |
 
-Each client records every can in its game, whoever made it: where it is and how far from the walker's left hand and head. Allowed after the sip: 100 ms on the owner, 600 ms on the observer. A can that nobody holds may show for 300 ms.
+Each client records every can in its game, whoever made it: where it is, and where the walker's left hand and head are. Allowed after the sip: 100 ms on the owner, 600 ms on the observer. A can that nobody holds may show for 300 ms.
+
+- **Can and hand are compared one frame apart.** A sample is taken after the game has moved the ped and before it draws, so the can is still in the hand of the frame before. Compared within one frame, a good can seemed up to 0.44 m off while the arm went up.
+- **At most 0.20 m from that hand.** A well held can is at 0.14 m.
+- **No bones, no evidence.** The game does not move the bones of a ped it does not draw: hand and head are in one place then. Such samples count as not measured, and an act with over 20% of them fails. So both cameras look at the walker in every act.
+- **Each copy's slide is measured by itself.** An observer who comes back sees a new copy, at its owner's place.
 
 The probe only records. [lively_peds.py](../tools/gameplay_tests/lively_peds.py) recomputes progress, lag, displacement and recovery from the samples of both clients, and lists what could not be tested. Before each act the walker must be calm for 0.7 s. One that reacts to something else is replaced and the row says `disturbed before the sip`; `events` names what it reacted to. Both games run on one PC, so its clock can compare the two clips directly. The game moves a clip on by 60 ms at most in one frame, so the checker counts a longer frame as 60 ms.
 

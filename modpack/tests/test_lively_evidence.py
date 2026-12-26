@@ -9,13 +9,20 @@ TICK = 33
 END = {name: i for i, name in enumerate(lively_peds.ENDS)}
 
 
-def can(hand=.14, head=.4, **changes):
-    return dict(handle=1, type=6, visible=1, pos=[0, 0, 1], hand_m=hand, head_m=head) | changes
+def can(pos=None, **changes):
+    """pos None: in the hand, see SipEvidence.act."""
+    return dict(handle=1, type=6, visible=1, pos=pos) | changes
 
 
-def ped(owner=0, net=5, **changes):
-    return dict(owner=owner, net_id=net, alive=1, pos=[0, 0, 0], move=4, slots=[-1, -1, -1, -1, 912], clip=-1, clip_s=0,
-                clip_total=0, blend=0, blend_delta=0) | changes
+def ped(owner=0, net=5, lift=.45, pos=(0, 0, 0), **changes):
+    """lift: how far the hand is below the head."""
+    x, y, z = pos
+    return dict(owner=owner, net_id=net, alive=1, pos=[x, y, z], move=4, slots=[-1, -1, -1, -1, 912], clip=-1, clip_s=0,
+                clip_total=0, blend=0, blend_delta=0, head=[x, y, z + .7], hand=[x, y, z + .7 - lift]) | changes
+
+
+def shift(pos, x=0, z=0):
+    return [pos[0] + x, pos[1], pos[2] + z]
 
 
 class SipEvidence(unittest.TestCase):
@@ -26,9 +33,13 @@ class SipEvidence(unittest.TestCase):
         owner, observer = [], []
 
         def add(rows, tick, event="sample", who=None, **more):
-            rows.append(dict(event=event, tick=tick, game_ms=tick, act=name, block=1, ammo=17, handle=9, phase=0, end=0,
+            cans = more.pop("cans", [])
+            for c in cans:  # where the hand was in the frame before, as the game draws it
+                hand = next((r["ped"]["hand"] for r in reversed(rows) if r["ped"] and r["tick"] < tick), [0, 0, .25])
+                c["pos"] = c["pos"] or [hand[0] + .1, hand[1] + .1, hand[2]]
+            rows.append(dict(event=event, tick=tick, frame=tick // TICK, game_ms=tick, act=name, block=1, ammo=17, handle=9, phase=0, end=0,
                              sip_net=5, sip_s=0, sip_total=0, prepare_ms=66, stand_ms=300, slot_ms=0, blocker="",
-                             made=1, drink_out=0, cans=[], ped=who) | more)
+                             made=1, drink_out=0, cans=cans, ped=who) | more)
 
         add(owner, 0, who=ped(), block=0)
         add(observer, 0, "out of sight" if entry else "mirrored", who=None if entry else ped(), block=0)
@@ -42,23 +53,23 @@ class SipEvidence(unittest.TestCase):
         for i in range(int(length * 1000 / TICK) + 1 if length else 0):
             tick, t = 1000 + i * TICK, i * TICK / 1000
             shape = dict(move=1, clip=clip, clip_total=total, blend=min(1, t * 8), blend_delta=8)
-            lift = .2 if .3 < t < 1 else .45
-            add(owner, tick, who=ped(clip_s=t, slots=[-1, 401, -1, -1, 912], **shape), phase=3, cans=[can(head=lift)])
+            shape["lift"] = .2 if .3 < t < 1 else .7  # half a metre in one frame: the can is a frame behind
+            add(owner, tick, who=ped(clip_s=t, slots=[-1, 401, -1, -1, 912], **shape), phase=3, cans=[can()])
             if t >= entry + .1:
-                add(observer, tick, who=ped(clip_s=t - .05, **shape), cans=[can(head=lift)] if t >= entry + .3 else [])
+                add(observer, tick, who=ped(clip_s=t - .05, **shape), cans=[can()] if t >= entry + .3 else [])
         if name.endswith("-shot") or name == "shot-standing":
             shooter = observer if name in lively_peds.PEER_SHOOTS else owner
             add(shooter, tick, "trigger pulled", who=ped())
             add(shooter, tick + 5, who=ped(), ammo=16)
         tick += TICK
         add(owner, tick, "sip ended", who=ped(), end=END[sorted(ends)[0]], sip_s=length, sip_total=total if length else 0)
-        left = [can()] if name == "kept-drink" else []
+        kept = name == "kept-drink"
         for i in range(1, 60):
             pos = [i * .05, 0, 0]
             gone = name in lively_peds.WALKER_GONE
-            add(owner, tick + i * TICK, who=None if gone else ped(pos=pos), cans=left)
+            add(owner, tick + i * TICK, who=None if gone else ped(pos=pos), cans=[can()] if kept else [])
             theirs = ped(1 if name == "handed-over" else 0, pos=pos)
-            add(observer, tick + i * TICK, who=theirs, cans=left or ([can()] if i < 5 and length else []))
+            add(observer, tick + i * TICK, who=theirs, cans=[can()] if kept or i < 5 and length else [])
         add(observer, tick + 60 * TICK, "mirror moved", who=ped(pos=[3, 0, 0]))
         return owner, observer
 
@@ -80,13 +91,13 @@ class SipEvidence(unittest.TestCase):
     def test_a_can_left_behind_is_noticed_on_either_client(self):
         for name in ("man", "removed", "dies", "switched-off", "raise-shot", "handed-over"):
             for side, role in enumerate(("owner", "observer")):
-                for where in (can(), can(hand=-1, head=-1)):  # still in the hand, or lying where the walker was
-                    with self.subTest(act=name, role=role, hand=where["hand_m"]):
+                for where in ("hand", "ground"):
+                    with self.subTest(act=name, role=role, where=where):
                         rows = self.act(name, stop=None if name == "man" else .7)
                         end = next(r["tick"] for r in rows[0] if r["event"] == "sip ended")
                         for r in rows[side]:
                             if r["tick"] > end:
-                                r["cans"] = [where]
+                                r["cans"] = [can(shift(r["ped"]["hand"], .1) if where == "hand" and r["ped"] else [0, 0, -1])]
                         self.rejects(f"{role}: a can ", name, *rows)
                         self.rejects("after the end", name, *rows)
 
@@ -100,23 +111,81 @@ class SipEvidence(unittest.TestCase):
             self.rejects(f"{role}: the can left behind on purpose went unnoticed", "kept-drink", *rows)
 
     def test_can_must_be_one_in_the_hand_and_at_the_mouth(self):
-        def change(what):
-            return lambda r: r.update(cans=what(r["cans"])) if r["cans"] else None
+        def moved(**by):
+            return lambda c: [c[0] | dict(pos=shift(c[0]["pos"], **by))]
         for side, role in enumerate(("owner", "observer")):
-            for text, how in ((f"{role}: 2 cans", change(lambda c: c * 2)),
-                              (f"{role}: no can in the hand", change(lambda c: [])),
-                              (f"{role}: no can in the hand", change(lambda c: [c[0] | dict(visible=0)])),
-                              (f"{role}: a can in nobody's hand", change(lambda c: [c[0] | dict(hand_m=.9)])),
-                              (f"{role}: the can did not go to the mouth", change(lambda c: [c[0] | dict(head_m=.5)])),
-                              (f"{role}: a can that a save would keep", change(lambda c: [c[0] | dict(type=2)]))):
+            for text, how in ((f"{role}: 2 cans", lambda c: c * 2),
+                              (f"{role}: no can in the hand", lambda c: []),
+                              (f"{role}: no can in the hand", lambda c: [c[0] | dict(visible=0)]),
+                              (f"{role}: no can in the hand", moved(x=.15)),  # beside the hand, for all to see
+                              (f"{role}: no can in the hand", moved(z=-.25)),
+                              (f"{role}: a can in nobody's hand", moved(x=.9)),
+                              (f"{role}: a can in nobody's hand", moved(x=9)),
+                              (f"{role}: a can that a save would keep", lambda c: [c[0] | dict(type=2)])):
                 with self.subTest(role=role, text=text):
                     rows = self.act("man")
                     for r in rows[side]:
-                        how(r)
+                        r["cans"] = how(r["cans"]) if r["cans"] else []
                     self.rejects(text, "man", *rows)
+            with self.subTest(role=role, text="no sip"):
+                rows = self.act("man")
+                for r in rows[side]:  # the hand stays down, the can in it
+                    if r["ped"]:
+                        r["ped"]["hand"] = shift(r["ped"]["pos"], z=0)
+                    for c in r["cans"]:
+                        c["pos"] = [.1, .1, 0]
+                self.rejects(f"{role}: the can did not go to the mouth", "man", *rows)
         owner, observer = self.act("man")
-        owner[0]["cans"] = [can()]
+        owner[0]["cans"] = [can([.1, .1, .25])]
         self.rejects("owner: a can before the clip", "man", owner, observer)
+
+    def test_the_can_is_measured_against_the_hand_it_was_drawn_in(self):
+        """The first run of 2026-12-26 failed three good acts for a can a frame behind the raised hand."""
+        owner, _ = self.act("man")
+        measured = lively_peds.grips(owner)
+        i = next(i for i, (r, _) in enumerate(measured) if r["ped"] and r["ped"]["clip_s"] > .3)
+        row, (gap,) = measured[i]
+        self.assertGreater(lively_peds.math.dist(row["cans"][0]["pos"], row["ped"]["hand"]), .4)
+        self.assertAlmostEqual(gap[0], .1414, 3)
+        # with frames missing there is no hand to go by: nothing is measured, and a clip without measurements fails
+        for r in owner:
+            r["frame"] *= 2
+        self.rejects("owner: the hand could not be measured", "man", owner, self.act("man")[1])
+
+    def test_bones_of_a_ped_that_is_not_drawn_are_no_evidence(self):
+        for side, role in enumerate(("owner", "observer")):
+            for bones in ("head", "far"):  # all in one place, as 233 of 419 samples in that run, or left behind
+                rows = self.act("man")
+                for r in rows[side]:
+                    if r["ped"]:
+                        r["ped"]["hand"] = r["ped"]["head"] if bones == "head" else [50, 0, 0]
+                self.rejects(f"{role}: the hand could not be measured", "man", *rows)
+
+    def test_each_copy_slides_by_itself(self):
+        """In that run goes-away failed for 0.63 m between two copies. The first moved 0.38 m, the second not at all."""
+        for second, slide, good in ((8, .4, True), (8, .6, False), (9, .4, False)):
+            owner, observer = self.act("goes-away")
+            clip = lively_peds.playing(observer, 0)
+            for i, r in enumerate(clip):
+                first = i < len(clip) // 2
+                x = slide * min(1, i / 10) if first else .8
+                r["handle"] = 9 if first else second
+                for key in ("pos", "hand", "head"):
+                    r["ped"][key] = shift(r["ped"][key], x)
+                for c in r["cans"]:
+                    c["pos"] = shift(c["pos"], x)
+            problems = self.judge("goes-away", owner, observer)["problems"]
+            self.assertEqual(not any("slid" in p for p in problems), good, problems)
+
+    def test_the_new_owner_does_not_go_on_with_the_clip(self):
+        """The fault of that run: 2.6 s and 3.3 m with the gesture of a sip, in the new owner's game."""
+        owner, observer = self.act("handed-over", stop=.7)
+        end = next(r["tick"] for r in owner if r["event"] == "sip ended")
+        for r in observer:
+            if r["ped"] and end < r["tick"] < end + 2600:
+                r["ped"].update(clip=0, clip_s=.7 + (r["tick"] - end) / 1000, blend=1, blend_delta=0, clip_total=3.33)
+        self.rejects("the clip went on", "handed-over", owner, observer)
+        self.rejects("mirror: slid", "handed-over", owner, observer)
 
     def test_loose_can_while_the_observer_is_away(self):
         """What the client did before 2026-12-26: the ped loses its ID, and its can hangs in the air on the other side."""
@@ -124,7 +193,7 @@ class SipEvidence(unittest.TestCase):
             owner, observer = self.act("goes-away")
             start = next(i for i, r in enumerate(observer) if r["ped"] and r["ped"]["clip_s"] > .5)
             for i, r in enumerate(observer[start:start + 30]):
-                r.update(ped=None, cans=[can(hand=-1, head=-1)] if loose or i < 4 else [])
+                r.update(ped=None, cans=[can([0, 0, 1])] if loose or i < 4 else [])
             observer[start]["event"] = "going away"
             problems = self.judge("goes-away", owner, observer)["problems"]
             self.assertEqual(any("in nobody's hand" in p for p in problems), loose, problems)

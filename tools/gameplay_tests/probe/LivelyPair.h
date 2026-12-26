@@ -87,6 +87,8 @@ struct LivelyPair : Scenario {
     uint32_t sampledAt = 0, stepAt = 0, shotAt = 0, calmAt = 0;
     int ammoBefore = 0;
     bool troubled = false, away = false, camera = false, renamed = false;
+    CVector lookedAt;
+    float lookedFrom = 0;
     int pictures = 0;
     Walk walk;
     CVector origin;
@@ -153,6 +155,7 @@ struct LivelyPair : Scenario {
 
     void Shoot() {
         if (!shotAt) {
+            LookBack();  // the player's own view, to aim by
             shotAt = frame.now;
             ammoBefore = FindPlayerPed(0)->ActiveWeapon().ammoInClip;
             Cmd(OP_SET_CHAR_HEADING).I(fixture.player).F(180.0f).Run();  // away from the walker and the other player
@@ -164,12 +167,14 @@ struct LivelyPair : Scenario {
         }
     }
 
+    // In every act: the game does not move the bones of a ped it does not draw, and the hand reads as the head then.
     void LookAt() {
         auto* ped = Ped();
-        if (!ped || camera) return;
-        camera = true;
+        if (!ped) return;
         float h = ped->CurrentRotation() + 0.7f;
         CVector p = ped->GetPosition();
+        if (camera && (p - lookedAt).Length2D() < 0.25f && std::fabs(std::remainder(h - lookedFrom, 6.2831853f)) < 0.3f) return;
+        camera = true, lookedAt = p, lookedFrom = h;
         Cmd(0x015F).F(p.x - std::sin(h) * 2.2f).F(p.y + std::cos(h) * 2.2f).F(p.z + 0.8f).F(0).F(0).F(0).Run();
         Cmd(0x0160).F(p.x).F(p.y).F(p.z + 0.45f).I(2).Run();
     }
@@ -275,7 +280,8 @@ struct LivelyPair : Scenario {
             }
             auto* ped = Ped();
             bool drinking = sip.phase == probe::Phase::Drink;
-            if (a.pictures && drinking) LookAt(), Picture(sip.clipTime);
+            if (!shotAt && sip.phase != probe::Phase::Idle && sip.phase != probe::Phase::Prepare) LookAt();
+            if (drinking) Picture(sip.clipTime);
             if (a.trouble == Trouble::ShotWhileStanding && (shotAt || (sip.phase == probe::Phase::Stand && sip.slotMs > 700))) Shoot();
             if (a.trouble == Trouble::OwnerShot && (shotAt || (drinking && sip.clipTime >= a.at))) Shoot();
             if (a.trouble == Trouble::LateView && !troubled && drinking && sip.clipTime >= kReturnAt) {
@@ -369,6 +375,7 @@ struct LivelyPair : Scenario {
                 return false;
             }
             Record(here ? "mirrored" : "out of sight");
+            LookAt();
             Signal(Name(i, "seen"));
             return true;
         });
@@ -384,6 +391,7 @@ struct LivelyPair : Scenario {
                     troubled = away = true;
                     shotAt = frame.now;
                     Record("going away");
+                    LookBack();
                     fixture.Teleport(kFarAt);
                 } else if (away && frame.now - shotAt > 900) {
                     away = false;
@@ -406,7 +414,8 @@ struct LivelyPair : Scenario {
                 }
             }
             Seen seen = Clip();
-            if (a.pictures && seen.clip >= 0 && !Signalled(Name(i, "over"))) LookAt(), Picture(seen.time);
+            if (!away && (a.trouble == Trouble::GoesAway || !shotAt)) LookAt();
+            if (seen.clip >= 0) Picture(seen.time);
             if (a.trouble == Trouble::PeerShot && (shotAt || (seen.time >= a.at && seen.blend > 0.5f))) Shoot();
             if (!Signalled(Name(i, "over"))) return false;
             LookBack();
@@ -498,7 +507,7 @@ struct LivelyPair : Scenario {
     }
 
     void Details(std::ostream& out) const override {
-        out << ",\"tick\":" << GetTickCount() << ",\"act\":" << std::quoted(act < (int)acts.size() ? acts[act].name : "emote") << ",\"net_id\":" << net
+        out << std::setprecision(8) << ",\"tick\":" << GetTickCount() << ",\"frame\":" << Ref<uint32_t>(addr::FrameCounter) << ",\"act\":" << std::quoted(act < (int)acts.size() ? acts[act].name : "emote") << ",\"net_id\":" << net
             << ",\"handle\":" << walker << ",\"block\":" << BlockReady()
             << ",\"ammo\":" << FindPlayerPed(0)->ActiveWeapon().ammoInClip << ",\"end\":" << int(sip.end)
             << ",\"phase\":" << int(sip.phase) << ",\"sip_net\":" << sip.netId << ",\"sip_s\":" << sip.clipTime
@@ -511,12 +520,9 @@ struct LivelyPair : Scenario {
         out << ",\"cans\":[";
         const char* comma = "";
         EachCan([&](CObject* o) {
-            CVector p = o->GetPosition(), hand, head;
-            bool body = ped && ped->RwObject();
-            if (body) CallMethod<0x5E4280>(ped, &hand, 34, true), CallMethod<0x5E4280>(ped, &head, 5, true);
+            CVector p = o->GetPosition();
             out << comma << "{\"handle\":" << GetObjectRef(o) << ",\"type\":" << int(Field<uint8_t>(o, 0x13C)) << ",\"visible\":"
-                << o->IsVisible() << ",\"pos\":[" << p.x << ',' << p.y << ',' << p.z << "],\"hand_m\":"
-                << (body ? (p - hand).Length() : -1) << ",\"head_m\":" << (body ? (p - head).Length() : -1) << '}';
+                << o->IsVisible() << ",\"pos\":[" << p.x << ',' << p.y << ',' << p.z << "]}";
             comma = ",";
         });
         out << ']';
@@ -530,8 +536,11 @@ struct LivelyPair : Scenario {
         Seen c = Clip();
         CVector at = ped->GetPosition();
         void* partial = Field<void*>(ped->Intelligence(), 4 + 4 * 9);
+        CVector hand, head;
+        CallMethod<0x5E4280>(ped, &hand, 34, true), CallMethod<0x5E4280>(ped, &head, 5, true);
         out << ",\"ped\":{\"owner\":" << (known ? int(p.id.owner) : -1) << ",\"net_id\":" << p.id.netId
             << ",\"alive\":" << int(p.alive) << ",\"model\":" << ped->ModelIndex() << ",\"on_screen\":" << CallMethod<0x534540, bool>(ped) << ",\"age_ms\":" << p.age << ",\"pos\":[" << at.x << ',' << at.y << ',' << at.z
+            << "],\"hand\":[" << hand.x << ',' << hand.y << ',' << hand.z << "],\"head\":[" << head.x << ',' << head.y << ',' << head.z
             << "],\"move\":" << tasks.move << ",\"slots\":[";
         for (int i = 0; i < 5; ++i) out << (i ? "," : "") << tasks.slots[i];
         out << "],\"events\":[" << EventOf(ped, 0x3C) << ',' << EventOf(ped, 0x40) << "],\"partial\":" << (partial ? CallVirtual<4, int>(partial) : -1) << ",\"damage_ms\":" << p.damageTime

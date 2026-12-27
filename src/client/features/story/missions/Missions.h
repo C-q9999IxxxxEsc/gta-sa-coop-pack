@@ -7,6 +7,8 @@ namespace coop {
 // a mission marker waits for everybody: "Ждём напарника" for the host, "<host> ждёт вас..." for the partner, the
 // partner's call from one for the host (its keys in hint); empty otherwise
 std::string MissionWaitText(std::string& hint);
+bool FlightSchoolSkipAvailable();
+bool FlightSchoolSkipPress();
 
 // someone wants to skip the cutscene: the line for the box ("Tester1 хочет пропустить катсцену") and the keys to
 // answer (empty when this player said yes already); empty when no vote is on

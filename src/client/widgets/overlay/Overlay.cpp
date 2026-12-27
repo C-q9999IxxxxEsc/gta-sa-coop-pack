@@ -114,6 +114,14 @@ void RenderOverlay() {
             g.Text(FONT_SMALL, g.Width() * 0.5f, y + 18 * s + g.LineHeight(FONT_MENU), hint, w::kSaMuted, TEXT_CENTER | TEXT_SHADOW);
     }
 
+    if (!frontend && !core::ConnectMenuVisible() && FlightSchoolSkipAvailable()) {
+        const char* text = TR("Y: пропустить лётную школу (10 золотых медалей)", "Press Y to skip Flying School (10 gold medals)");
+        float w = g.TextWidth(FONT_NORMAL, text) + 32 * s, h = g.LineHeight(FONT_NORMAL) + 16 * s;
+        float x = (g.Width() - w) * 0.5f, y = g.Height() - h - 16 * s;
+        g.Rect(x, y, w, h, 0xD0000000);
+        g.Text(FONT_NORMAL, g.Width() * 0.5f, y + 8 * s, text, 0xFFFFFFFF, TEXT_CENTER | TEXT_SHADOW);
+    }
+
     if (Cfg().debugOverlay) {
         auto& nc = net.Net();
         g.Text(FONT_SMALL, 16 * s, g.Height() * 0.5f,

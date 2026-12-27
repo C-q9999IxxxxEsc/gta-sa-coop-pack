@@ -664,6 +664,64 @@ bool g_movedOffVehicle = false;  // CJ rode a vehicle (ATTACH_CHAR_TO_CAR) befor
 CVector g_movedFrom;
 int8_t g_movedFromArea = 0;
 
+int32_t MissionLocal(int n);
+
+// Stock 1.0 US DESERT5, immediately after WAIT 0 in the lesson picker. Never jump out of a
+// lesson (vehicles, checkpoints, etc. still live), the direction submenu or the introduction.
+bool FlightPicker(void* script) {
+    if (!script || _strnicmp(Field<char[8]>(script, 8), "desert5", 8)) return false;
+    auto* base = Field<uint8_t*>(script, 0x10);
+    if (!base || Field<uint8_t*>(script, 0x14) != base + 2841 || MissionLocal(230) != 0 ||
+        Field<uint16_t>(script, 0x38) != 1 || Field<uint8_t*>(script, 0x18) != base + 18) return false;
+    // Check the picker, generator awards and mission pass destinations before touching the save.
+    return !memcmp(base + 2841, "\xd6\x00\x04\x00\x35\x07\x04\x53", 8) &&
+           !memcmp(base + 25640, "\x06\x00\x03\xf3\x00\x04\x01", 7) &&
+           !memcmp(base + 25887, "\x4c\x01\x02\x90\x1e\x04\x65", 7) &&
+           !memcmp(base + 25986, "\x51\x00", 2) && !memcmp(base + 29990, "\xd6\x00\x04\x00\x38\x80\x02\x5c\x01", 9) &&
+           !memcmp(base + 30137, "\x51\x00", 2);
+}
+
+// Capture the key in the window procedure, but only run opcodes on the school's next script tick.
+void* g_flightRequest = nullptr;
+bool CanSkipFlightSchool(void* script) {
+    return FlightPicker(script) && !MenuActive() && IsForeground() && !ui::In().KeyboardCaptured() &&
+           !ui::TheChat().IsOpen() && (Ref<int32_t>(addr::ScriptSpace + 348) != 1 || Ref<int32_t>(addr::ScriptSpace + 7844) != 1);
+}
+
+void FlightSchoolSkip(void* script) {
+    bool requested = g_flightRequest == script;
+    g_flightRequest = nullptr;
+    if (!requested || !CanSkipFlightSchool(script)) return;
+    auto global = [](int n) -> int32_t& { return Ref<int32_t>(addr::ScriptSpace + n * 4); };
+    bool passed = global(87) == 1;
+    LOGI("Flying School: skipping to ten gold medals (replay: %d)", passed);
+
+    for (int n = 1942; n < 1952; ++n) {
+        if (global(n) < 70) game::script::Cmd(0x0623).I(223).I(60).Run();  // flying skill, once per new pass
+        global(n) = 100;
+    }
+    global(1952) = global(1953) = 12;  // last unlocked and selected (two lessons have direction variants)
+
+    // DESERT5 +28836: the results screen also switches airport spawns on earning the pilot's licence.
+    int skill = 0;
+    game::script::Cmd(0x0652).I(223).Out(&skill).Run();
+    if (!global(1955) && skill >= 180) {
+        auto spawn = [&](int n, int count) { game::script::Cmd(0x014C).I(global(n)).I(count).Run(); };
+        for (int i = 0; i <= 24; ++i)
+            if (i != 8 && i != 9) spawn(5189 + i, 101);
+        spawn(5216, 101);
+        for (int i = 0; i < 12; ++i) spawn(5217 + i, 0);
+        global(1955) = 1;
+    }
+
+    // GOSUB the school's own medal reward checks, then its pass path (sets $87, progress,
+    // blips, respect) or just RETURN on a replay. Both unwind to the usual cleanup at +38.
+    auto* base = Field<uint8_t*>(script, 0x10);
+    Field<uint8_t*>(script, 0x1C) = base + (passed ? 30137 : 29990);
+    Field<uint16_t>(script, 0x38) = 2;
+    Field<uint8_t*>(script, 0x14) = base + 25640;
+}
+
 void __fastcall HookScriptProcess(void* script, void* edx) {
     // a world load from inside the game: the old scripts would run frames without a player (null peds)
     if (core::IsRestarting()) return;
@@ -688,6 +746,7 @@ void __fastcall HookScriptProcess(void* script, void* edx) {
     bool onVehicle = cj && cj->AttachedTo();
     CVehicle* ride = cj && cj->InVehicle() ? cj->Vehicle() : nullptr;
     CVector rideBefore = ride ? ride->GetPosition() : CVector{};
+    if (g_flightRequest && Field<uint8_t>(script, 0xDC)) FlightSchoolSkip(script);
     g_origScriptProcess(script, edx);
     g_tickWeapons = prevWeapons;
     if (!flag && core::IsOnMission()) memcpy(g_flagBy, Field<char[8]>(script, 0x08), 8);  // who raised it (SideFlag)
@@ -5991,6 +6050,7 @@ public:
         jobs::Update("", "");  // the loaded world shut its burglary houses: opened again if a joint burglary goes on
     }
     void OnGameShutdown() override {
+        g_flightRequest = nullptr;
         g_madeHere.clear();  // the world goes with its traces: a loaded game brings its own
         g_ownTraces.clear();
         // the host's world goes (a game loaded, a restart): its cutscene and mission end for the partners too, who
@@ -6307,6 +6367,18 @@ struct Reg {
     Reg() { core::RegisterModule(&g_missions); }
 } g_reg;
 }  // namespace
+
+bool FlightSchoolSkipAvailable() {
+    return core::IsOnMission() && CanSkipFlightSchool(FindMissionScript());
+}
+
+bool FlightSchoolSkipPress() {
+    if (!core::IsOnMission()) return false;
+    void* script = FindMissionScript();
+    if (!CanSkipFlightSchool(script)) return false;
+    g_flightRequest = script;
+    return true;
+}
 
 std::string CutsceneSkipText(std::string& hint) {
     hint.clear();

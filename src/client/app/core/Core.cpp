@@ -613,6 +613,7 @@ bool OnKeyDown(int vk, bool repeat) {
         return true;  // its list takes the keys while it is open
     }
     if (ui::TheChat().IsOpen()) return true;
+    if (vk == 'Y' && (repeat ? FlightSchoolSkipAvailable() : FlightSchoolSkipPress())) return true;
     if (repeat) return false;
     if (vk == VK_ESCAPE && CutsceneSkipDecline()) return true;  // "watch on", not the pause menu
     if ((vk == 'Y' || vk == 'N') && !game::MenuActive() && AnswerCall(vk == 'Y')) return true;  // a call, a request

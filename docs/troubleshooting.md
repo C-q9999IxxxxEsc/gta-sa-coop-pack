@@ -26,6 +26,12 @@ If `crash.log` reports a write to `00000024` with `00823FD0` and `00538966`, `00
 
 The pack's `vorbisFile.dll` uses the Windows short path for both the working directory and ASI loading when needed. Mixing long and short names can trigger a false duplicate `modloader` warning. If no short name fits, move the pack closer to the drive root. Verify with `instance\Play-Modpack.cmd` from the actual install path and check that the menu responds.
 
+## Flying School crashes on the first Takeoff instruction (1.0 US)
+
+A null read at `0x69DB54` with `0x530470` and `0x69E25E` on the stack means GTA tried to measure a missing control name while expanding a `~k~` prompt. In `DESERT5`, `DES5_1A` asks for `VEHICLE_ACCELERATE` (action 24). On affected builds, assign **Accelerate** under **Redefine Controls → Vehicle Controls** before retrying. No save reset is needed.
+
+`src/client/app/patches/Patches.cpp` substitutes `[UNBOUND]` only at the final device lookup (`0x530463`), after normal binding choices have failed. Check with Accelerate unassigned and again bound to W: the prompt should show `[UNBOUND]` and `W` respectively. The fallback does not bind a key.
+
 ## NPCs standing still after a scripted task (1.0 US)
 
 A scripted task can **replace** the task in its slot. GTA deletes the old task and does not restore it when the script finishes. Check all five primary slots on the owning client before assignment, during the response and after it ends. `ActivePrimaryTaskType` reports only the first occupied slot.

@@ -129,6 +129,16 @@ int __cdecl HookIdleEvent(int event, void* param) {
 using VoidFn = void(__cdecl*)();
 VoidFn g_origStartUserPause = nullptr;
 
+// CMessages expands ~k~ controls in mission text. When every binding is empty (e.g. action 24,
+// VEHICLE_ACCELERATE in DES5_1A), the final mouse lookup returns null. GTA then measures that
+// string at 0x69DB54. Only substitute at the last lookup: earlier nulls select another device.
+using MouseLabelFn = const char*(__fastcall*)(void*, void*, int);
+MouseLabelFn g_origFinalMouseLabel = nullptr;
+const char* __fastcall FinalMouseLabel(void* controls, void* edx, int action) {
+    const char* label = g_origFinalMouseLabel(controls, edx, action);
+    return label ? label : "[UNBOUND]";
+}
+
 // Two copies of the game on one PC (multi_instance): a pad plugin reading XInput (GInput) feeds every copy, focused or
 // not, and the player of the other window jumped and walked along. Only the focused window's player takes the pads.
 // Typing in the chat or a window of ours, no key plays the game, whatever brings it to the pad: the window procedure
@@ -1333,6 +1343,9 @@ void Apply() {
     }
 
     mem::RedirectCallFn(0x53BEE6, &HookUpdatePads, &g_origUpdatePads);  // CGame::Process -> CPad::UpdatePads
+    constexpr uint8_t finalMouseLookup[] = {0xE8, 0x28, 0xEF, 0xFF, 0xFF, 0x8B, 0xF0, 0x56};  // call 0x52F390; mov esi,eax; push esi
+    if (mem::Check(0x530463, finalMouseLookup, sizeof finalMouseLookup))
+        mem::RedirectCallFn(0x530463, &FinalMouseLabel, &g_origFinalMouseLabel);
 
     // CdStreamInit opens the IMG archives past Windows' file cache (FILE_FLAG_NO_BUFFERING when the disk's sector is 2 KB
     // or less). A player's clothes are built from pieces read one by one and let go at once (CClothesBuilder: up to 10

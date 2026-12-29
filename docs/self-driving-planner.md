@@ -29,7 +29,7 @@ Pop-Location
 
 Blood does not officially target i686 Windows. We take the **application** LLVM IR from its wasm32 target, remove target-specific attributes, keep bounds and argument checks as traps, and compile with i686 Clang. No WebAssembly code or Blood runtime runs in GTA. This is experimental: keep [the C ABI](../modpack/mods/self-driving/blood_driver.h) to scalars, borrowed slices and flat caller-owned records. Do not pass C++ containers, allocate in the exports or change compiler versions without rechecking the IR and native tests.
 
-[Blood](../modpack/mods/self-driving/blood/) decides tick reuse, FLOW/THREAD transitions, speed profiles, braking envelopes, nearest-path projection, tracking and lane costs, terminal feasibility, candidate selection and follower feedback. C++ owns GTA sampling, prediction, the lattice, axle simulation, contacts, recovery search and pedal application. A different vehicle or a clock rewind discards the previous ride state; rerouting on the same car preserves an active manoeuvre. Invalid or non-increasing samples cannot win selection. Empty prediction modes are ignored, and initial contact allowances are per mode, not per actor.
+[Blood](../modpack/mods/self-driving/blood/) decides tick reuse, FLOW/THREAD transitions, forecast uncertainty, speed profiles, braking envelopes, nearest-path projection, longitudinal demand, dynamic box clearances, tracking and lane costs, terminal feasibility, candidate selection and follower feedback. C++ owns GTA sampling, actor motion, the lattice, axle simulation, swept contacts, recovery search and pedal application. A different vehicle or a clock rewind discards the previous ride state; rerouting on the same car preserves an active manoeuvre. Invalid or non-increasing samples cannot win selection. Empty prediction modes are ignored, and initial contact allowances are per mode, not per actor.
 
 ### Offline timing
 
@@ -47,7 +47,7 @@ Median of five alternating runs on one Windows PC (optimized i686; same benchmar
 | 0 | 1,401 µs | 961 µs | 31% | 0 / 35 |
 | 36 | 3,626 µs | 2,847 µs | 21% | 0 / 45 |
 
-These are synthetic planning times, not FPS or guarantees about traffic in the game. The change includes native math and collision optimizations, not just the language change.
+The benchmark fixes the request at 18 m/s for comparisons. Pass `--default-speed` to measure the current normal pace. A second set of five alternating runs compared `1d7b960` to the parallel planner on an 8-logical-processor Windows PC. Totals fell from 960 to 488 µs (1.97×) with no traffic and 2,785 to 1,266 µs (2.20×) with 36 cars. Both kept the same counts and selected indices. These are synthetic planning times, not FPS or guarantees about traffic in the game. They include native and Blood changes.
 
 ## Planner architecture
 
@@ -57,6 +57,8 @@ These are synthetic planning times, not FPS or guarantees about traffic in the g
 tick between replans it can use the current car pose and the last snapshot's obstacle
 boxes to detect a mode change. Only a replan samples the whole scene. The default
 replan interval is 75 ms.
+
+[Batch execution](../modpack/mods/self-driving/planner_batch.h) uses the caller and up to three Windows pool workers for independent vehicle forecasts, leader passes, path rollouts and collision checks. Small batches run inline. Each pass joins before its results are consumed or the mod can unload. Workers read only owned snapshots, never GTA memory. They write distinct slots, keeping the candidate order stable. Only trials with identical timestamps share a frozen traffic forecast; contact allowances and hit costs are private to each trial.
 
 ```mermaid
 flowchart TD

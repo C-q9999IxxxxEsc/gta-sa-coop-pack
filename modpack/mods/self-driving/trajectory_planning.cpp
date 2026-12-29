@@ -1,5 +1,6 @@
 #include "trajectory_planning.h"
 #include "blood_driver.h"
+#include "planner_batch.h"
 #include "trajectory_geometry.h"
 
 #include <algorithm>
@@ -151,13 +152,13 @@ struct Forecast {
 };
 struct Placement {
     PredictedPose pose;
-    Box2D box;
-    Vec2 hard, soft;
-    float reach, scale, motion;
+    Vec2 forward;
+    float scale;
 };
 struct Slice {
     float time = -1.f, prior = -1.f, discount{};
-    std::vector<Placement> boxes;
+    std::vector<Placement> poses;
+    std::vector<blood::Obstacle> boxes;
 };
 
 // Each non-empty prediction mode owns a separate start allowance. A parked
@@ -169,17 +170,22 @@ struct Hit {
     float cost{}, probability{};
 };
 
+struct alignas(64) Scratch {
+    std::vector<Allowance> allowed;
+    std::vector<Hit> hits;
+    std::vector<blood::Gaps> gaps;
+    std::vector<Obstacle> nearby;
+};
+
 struct Traffic {
     Vec3 origin;
     SolidPart car;
     const TrajectoryConfig& cfg;
     std::vector<Forecast> modes;
     std::vector<Slice> slices;
-    std::vector<Allowance> allowed;
-    std::vector<Hit> hits;
 
     Traffic(const WorldPrediction& prediction, Vec3 origin, SolidPart car, const TrajectoryConfig& cfg)
-        : origin(origin), car(car), cfg(cfg), hits(prediction.actors.size()) {
+        : origin(origin), car(car), cfg(cfg) {
         for (size_t i = 0; i < prediction.actors.size(); ++i) {
             const auto& actor = prediction.actors[i];
             const bool ped = actor.kind == ActorKind::Pedestrian;
@@ -193,18 +199,24 @@ struct Traffic {
                                  parked});
             }
         }
-        allowed.resize(modes.size());
     }
 
-    // Pose and uncertainty are independent of candidate. Cache the exact time
-    // pair, not just the index: tails and crawl trials can have different dt.
-    const Slice& At(size_t k, const Step& s) {
-        if (k >= slices.size()) slices.resize(k + 1);
+    // Freeze the forecast before sharing it between trials on the same clock.
+    void Prepare(const std::vector<TrajectorySample>& samples) {
+        if (modes.empty()) return;
+        slices.resize(samples.size());
+        for (size_t k = 0; k < samples.size(); ++k)
+            Place(k, samples[k].tSec, samples[k ? k-1 : 0].tSec);
+    }
+
+    void Place(size_t k, float time, float prior) {
         auto& slice = slices[k];
-        if (slice.time == s.now.tSec && slice.prior == s.prior.tSec) return slice;
-        slice.time = s.now.tSec;
-        slice.prior = s.prior.tSec;
+        if (slice.time == time && slice.prior == prior) return;
+        slice.time = time;
+        slice.prior = prior;
         slice.discount = std::exp(-slice.time / std::max(.2f, cfg.riskTimeDecaySec));
+        slice.poses.clear();
+        slice.poses.reserve(modes.size());
         slice.boxes.clear();
         slice.boxes.reserve(modes.size());
         for (const auto& m : modes) {
@@ -221,57 +233,37 @@ struct Traffic {
             float motion = 0.f;
             if (k) {
                 const auto& prev = slices[k - 1].boxes[slice.boxes.size()];
-                motion =
-                    std::max(Length(box.center - prev.box.center), std::abs(p.speedMps) * (slice.time - slice.prior));
+                motion = std::max(Length(box.center - prev.body.center), std::abs(p.speedMps) * (time - prior));
             }
-            slice.boxes.push_back(
-                {p, box, hard, soft, reach, std::max(.5f, cfg.softDynamicBufferM + .5f * (lat + along)), motion});
+            slice.boxes.push_back({{box.center, box.right, box.half}, p.position.z, m.ped, hard, soft, reach, motion});
+            slice.poses.push_back({p, box.forward, std::max(.5f, cfg.softDynamicBufferM + .5f * (lat + along))});
         }
-        return slice;
     }
 
-    float Check(size_t k, const Step& s, float vehicleZ, FeasibilityReport& f);
+    float Check(size_t k, const Step& s, float vehicleZ, FeasibilityReport& f, Scratch& scratch) const;
 };
 
-// All three boxes share the four SAT axes. Compute the projections once.
-struct Gaps {
-    float nominal = -1e6f, hard = -1e6f, soft = -1e6f;
-};
-Gaps Clearance(const Box2D& ego, const Placement& p) {
-    Gaps result;
-    const auto& b = p.box;
-    const Vec2 delta = b.center - ego.center;
-    for (const auto axis : {ego.right, ego.forward, b.right, b.forward}) {
-        const float d = std::abs(Dot(delta, axis)) - ego.Radius(axis);
-        const float x = std::abs(Dot(b.right, axis)), y = std::abs(Dot(b.forward, axis));
-        result.nominal = std::max(result.nominal, d - (x * b.half.x + y * b.half.y));
-        result.hard = std::max(result.hard, d - (x * p.hard.x + y * p.hard.y));
-        result.soft = std::max(result.soft, d - (x * p.soft.x + y * p.soft.y));
-    }
-    return result;
-}
-
-float Traffic::Check(size_t k, const Step& s, float vehicleZ, FeasibilityReport& f) {
-    const auto& slice = At(k, s);
+float Traffic::Check(size_t k, const Step& s, float vehicleZ, FeasibilityReport& f, Scratch& scratch) const {
+    const auto& slice = slices[k];
+    const blood::Body ego{s.ego.center, s.ego.right, s.ego.half};
+    blood::sd_clearances(&ego, s.now.position.z, vehicleZ, s.travel, slice.boxes.data(), slice.boxes.size(),
+                         scratch.gaps.data(), scratch.gaps.size());
     float risk = 0.f;
     for (size_t i = 0; i < modes.size(); ++i) {
         const auto& m = modes[i];
-        const auto& a = slice.boxes[i];
-        auto& start = allowed[i];
+        auto& start = scratch.allowed[i];
         if (!k) start = {m.margin, 0.f};
-        const float dz = a.pose.position.z - (m.ped ? s.now.position.z : vehicleZ);
-        if (std::abs(dz) > 3.f) continue;
-        const Vec2 delta = a.box.center - s.ego.center;
-        const float travel = s.travel + a.motion;
-        if (std::max(std::abs(delta.x), std::abs(delta.y)) > a.reach + travel) {
-            start.gap = m.margin;
+        auto gap = scratch.gaps[i];
+        if (gap.skip) {
+            if (gap.skip == 1) start.gap = m.margin;
             continue;
         }
-        auto gap = Clearance(s.ego, a);
+        const auto& a = slice.poses[i];
+        const float travel = s.travel + slice.boxes[i].motion;
         if (k && gap.nominal > 0.f && gap.nominal < travel) {
             // Clip corners between forecasts. For coarse, fast crossings also
             // test closest approach; five uniform interior probes can miss it.
-            const auto& prev = slices[k - 1].boxes[i];
+            const auto& prev = slices[k - 1].poses[i];
             const Vec2 before = XY(prev.pose.position) - XY(origin) - s.from;
             const Vec2 change = XY(a.pose.position) - XY(origin) - s.pos - before;
             const float turn = WrapAngle(s.now.headingRad - s.prior.headingRad);
@@ -310,8 +302,8 @@ float Traffic::Check(size_t k, const Step& s, float vehicleZ, FeasibilityReport&
             risk = std::max(risk, m.mode->probability * penalty * penalty * m.risk);
         }
         if (k && gap.nominal < start.initial - (start.initial < 0.f ? .02f : 0.f)) {
-            const Vec2 closing = s.ego.forward * s.now.speedMps - a.box.forward * a.pose.speedMps;
-            auto& hit = hits[m.index];
+            const Vec2 closing = s.ego.forward * s.now.speedMps - a.forward * a.pose.speedMps;
+            auto& hit = scratch.hits[m.index];
             hit.cost = std::max(hit.cost, m.mode->probability * slice.discount * m.risk *
                                               (1.f + std::min(1.f, -gap.nominal)) * (.5f + Length(closing) / 15.f));
             hit.probability = std::max(hit.probability, m.mode->probability);
@@ -320,8 +312,8 @@ float Traffic::Check(size_t k, const Step& s, float vehicleZ, FeasibilityReport&
     return slice.discount * risk;
 }
 
-blood::Choice Evaluate(EvaluatedTrajectory& result, Traffic& traffic, const WorldPrediction& prediction,
-                       const RoadElevation& elevation, RoadElevation::Track height, std::vector<Obstacle>& nearby,
+blood::Choice Evaluate(EvaluatedTrajectory& result, const Traffic& traffic, const WorldPrediction& prediction,
+                       const RoadElevation& elevation, RoadElevation::Track height, Scratch& scratch,
                        const std::vector<blood::Leg>& legs, const blood::Weights& weights) {
     const auto& c = result.trajectory;
     const auto& samples = c.samples;
@@ -331,7 +323,10 @@ blood::Choice Evaluate(EvaluatedTrajectory& result, Traffic& traffic, const Worl
     const auto origin = traffic.origin;
     const auto& car = traffic.car;
     float risk = 0.f;
-    std::fill(traffic.hits.begin(), traffic.hits.end(), Hit{});
+    auto& nearby = scratch.nearby;
+    scratch.hits.assign(prediction.actors.size(), Hit{});
+    scratch.gaps.resize(traffic.modes.size());
+    scratch.allowed.resize(traffic.modes.size());
     if (!nearby.empty() || !traffic.modes.empty()) {
         for (size_t k = 0; k < samples.size(); ++k) {
             const auto& now = samples[k];
@@ -349,7 +344,7 @@ blood::Choice Evaluate(EvaluatedTrajectory& result, Traffic& traffic, const Worl
             if (k) CheckScenery(nearby, step, car, cfg, f);
             if (!traffic.modes.empty()) {
                 const float vehicleZ = height.trusted ? elevation.Advance(height, now.position) : now.position.z;
-                risk += traffic.Check(k, step, vehicleZ, f);
+                risk += traffic.Check(k, step, vehicleZ, f, scratch);
             }
         }
     }
@@ -359,8 +354,8 @@ blood::Choice Evaluate(EvaluatedTrajectory& result, Traffic& traffic, const Worl
         score.staticBufferCost = cfg.wStaticBuffer * (pen * pen);
     }
     float contact = 0.f;
-    for (size_t i = 0; i < traffic.hits.size(); ++i) {
-        const auto& hit = traffic.hits[i];
+    for (size_t i = 0; i < scratch.hits.size(); ++i) {
+        const auto& hit = scratch.hits[i];
         contact += hit.cost;
         if (hit.probability < .5f) continue;
         const auto& actor = prediction.actors[i];
@@ -433,19 +428,36 @@ DrivingPlan EvaluateTrajectories(const WorldSnapshot& world, const WorldPredicti
         if (!Valid(c)) c.samples.clear();
     const auto boxes = ExtractStaticBoxes(world, range, candidates, car,
                                           std::max(cfg.softStaticBufferM, cfg.hardStaticMarginM), cfg.stepM);
-    std::vector<Obstacle> nearby;
-    std::vector<blood::Choice> choices;
-    choices.reserve(candidates.size());
-    plan.candidates.reserve(candidates.size());
-    for (auto& c : candidates) {
-        auto& result = plan.candidates.emplace_back(std::move(c), FeasibilityReport{}, DesirabilityScore{});
-        if (result.trajectory.samples.empty()) {
-            result.feasibility.violations = kInfeasibleEmpty;
-            choices.push_back({3, kInfeasibleEmpty, 0, 0, 0, 0, 0});
+    std::array<Scratch, batch::kLanes> scratch;
+    std::vector<blood::Choice> choices(candidates.size());
+    plan.candidates.resize(candidates.size());
+    // Tails and crawl trials can have different clocks. Group only exact matches;
+    // committing slots in input order preserves stable selection even on ties.
+    for (size_t first = 0; first < candidates.size();) {
+        const auto& times = candidates[first].samples;
+        if (times.empty()) {
+            plan.candidates[first].trajectory = std::move(candidates[first]);
+            plan.candidates[first].feasibility.violations = kInfeasibleEmpty;
+            choices[first++] = {3, kInfeasibleEmpty, 0, 0, 0, 0, 0};
             continue;
         }
-        Nearby(nearby, boxes, car, origin, result.trajectory, cfg);
-        choices.push_back(Evaluate(result, traffic, prediction, elevation, height, nearby, legs, weights));
+        size_t end = first + 1;
+        while (end < candidates.size()) {
+            const auto& other = candidates[end].samples;
+            if (other.empty() || (!traffic.modes.empty() && !std::equal(times.begin(), times.end(),
+                other.begin(), other.end(), [](const auto& a, const auto& b) { return a.tSec == b.tSec; }))) break;
+            ++end;
+        }
+        traffic.Prepare(times);
+        const size_t grain = traffic.modes.empty() && boxes.empty() ? 32 : 6;
+        batch::Run(end - first, grain, [&](size_t offset, size_t lane) {
+            const size_t i = first + offset;
+            auto& result = plan.candidates[i];
+            result.trajectory = std::move(candidates[i]);
+            Nearby(scratch[lane].nearby, boxes, car, origin, result.trajectory, cfg);
+            choices[i] = Evaluate(result, traffic, prediction, elevation, height, scratch[lane], legs, weights);
+        });
+        first = end;
     }
     plan.selectedIndex = blood::sd_select(choices.data(), choices.size());
     if (const auto* selected = plan.Selected())

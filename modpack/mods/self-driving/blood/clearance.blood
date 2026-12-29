@@ -1,0 +1,79 @@
+// All modes at one forecast timestamp. Each nominal, hard and soft rectangle
+// shares its centre and orthogonal frame. Compute the four SAT projections
+// only once. The caller still checks intermediate crossing times.
+@repr(C)
+@derive(Copy)
+pub struct Body {
+    pub x: f32
+    pub y: f32
+    pub rx: f32
+    pub ry: f32
+    pub half_x: f32
+    pub half_y: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Obstacle {
+    pub body: Body
+    pub z: f32
+    pub pedestrian: u32
+    pub hard_x: f32
+    pub hard_y: f32
+    pub soft_x: f32
+    pub soft_y: f32
+    pub reach: f32
+    pub motion: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Gaps {
+    pub nominal: f32
+    pub hard: f32
+    pub soft: f32
+    pub skip: u32
+}
+
+priv fn separation(a: f32, b: f32, c: f32, d: f32, cosine: f32, sine: f32,
+                   norm: f32, x: f32, y: f32) -> f32 {
+    let across = a - (cosine * x + sine * y)
+    let along = b - (sine * x + cosine * y)
+    high(high(across, along), high(c - norm * x, d - norm * y))
+}
+
+@export("sd_clearances")
+pub fn clearances(ego: Body, z: f32, road_z: f32, travel: f32, boxes: [Obstacle], mut out: [Gaps]) {
+    if boxes.len() != out.len() { return }
+    let scale = ego.rx * ego.rx + ego.ry * ego.ry
+    let width = scale * ego.half_x
+    let depth = scale * ego.half_y
+    for i in 0..boxes.len() {
+        let p = boxes[i]
+        let level = if p.pedestrian != 0 { z } else { road_z }
+        if (p.z - level).abs() > 3.0 {
+            out[i].skip = 2
+            continue
+        }
+        let body = p.body
+        let dx = body.x - ego.x
+        let dy = body.y - ego.y
+        if high(dx.abs(), dy.abs()) > p.reach + (travel + p.motion) {
+            out[i].skip = 1
+            continue
+        }
+        let cosine = (ego.rx * body.rx + ego.ry * body.ry).abs()
+        let sine = (ego.rx * body.ry - ego.ry * body.rx).abs()
+        let norm = body.rx * body.rx + body.ry * body.ry
+        let a = (dx * ego.rx + dy * ego.ry).abs() - width
+        let b = (dy * ego.rx - dx * ego.ry).abs() - depth
+        let c = (dx * body.rx + dy * body.ry).abs() - (cosine * ego.half_x + sine * ego.half_y)
+        let d = (dy * body.rx - dx * body.ry).abs() - (sine * ego.half_x + cosine * ego.half_y)
+        out[i] = Gaps {
+            nominal: separation(a, b, c, d, cosine, sine, norm, body.half_x, body.half_y),
+            hard: separation(a, b, c, d, cosine, sine, norm, p.hard_x, p.hard_y),
+            soft: separation(a, b, c, d, cosine, sine, norm, p.soft_x, p.soft_y),
+            skip: 0
+        }
+    }
+}

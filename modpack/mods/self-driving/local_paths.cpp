@@ -137,6 +137,7 @@ struct Edge {
     int from, to;
     CandidatePath curve;
     int status;
+    std::vector<Clearance> gaps; // one per checked sample, shared by branches using this edge
 };
 constexpr int kMaxLayers=4;
 struct Branch {
@@ -190,7 +191,10 @@ Edge Connect(int from, int to, const std::vector<Node>& nodes, const std::vector
     if (!sample.Append(a,b,true) || sample.path.maxAbsCurvaturePerM > limit+kCurvatureTolerance)
         return {from,to,{},3};
     static thread_local std::vector<Box> nearby;
-    Nearby(sample.path,boxes,ego,nearby);
+    if (!boxes.empty()) Nearby(sample.path,boxes,ego,nearby);
+    if (boxes.empty() || nearby.empty()) return {from,to,std::move(sample.path),0};
+    std::vector<Clearance> gaps;
+    gaps.reserve(sample.path.points.size());
     Clearance gap;
     const bool escapeWindow = from == 0 && startFixed > hardMargin && startFixed < activeMargin;
     bool clearedMargin = !escapeWindow;
@@ -202,6 +206,7 @@ Edge Connect(int from, int to, const std::vector<Node>& nodes, const std::vector
         const Box footprint = Footprint(ego,XY(p.position),tangent,p.position.z,false);
         Clearance pointGap;
         pointGap.Check(footprint,nearby);
+        gaps.push_back(pointGap);
         gap.Add(pointGap);
         const float pointFixed = pointGap.fixed;
         const bool passedEscapeWindow = p.distanceM > kInitialEscapeWindowM ||
@@ -209,14 +214,14 @@ Edge Connect(int from, int to, const std::vector<Node>& nodes, const std::vector
         if (StaticBlocked(prevFixed,pointFixed,activeMargin,hardMargin) ||
             (clearedMargin && pointFixed < activeMargin) ||
             (escapeWindow && !clearedMargin && pointFixed < activeMargin && passedEscapeWindow)) {
-            return {from,to,std::move(sample.path),2};
+            return {from,to,std::move(sample.path),2,std::move(gaps)};
         }
         if (escapeWindow && pointFixed >= activeMargin) clearedMargin = true;
         if (clearedMargin) statusFixed = std::min(statusFixed,pointFixed);
         prevFixed = pointFixed;
     }
     const int status = statusFixed < activeMargin ? 2 : gap.traffic < activeMargin ? 1 : 0;
-    return {from,to,std::move(sample.path),status};
+    return {from,to,std::move(sample.path),status,std::move(gaps)};
 }
 
 void Materialize(Lattice& lattice, const Branch& branch, const std::vector<Edge>& edges,
@@ -230,15 +235,23 @@ void Materialize(Lattice& lattice, const Branch& branch, const std::vector<Edge>
     const bool escapeWindow = initialFixed > hardMargin && initialFixed < activeMargin;
     bool clearedMargin = !escapeWindow;
     float prevFixed = initialFixed;
+    size_t count = 0;
+    for (int index : branch.edges) count += edges[index].curve.points.size();
+    path.points.reserve(count);
     for (int index : branch.edges) {
         const auto& edge = edges[index];
         float base = path.LengthM();
-        for (auto point : edge.curve.points) {
+        for (size_t i = 0; i < edge.curve.points.size(); ++i) {
+            auto point = edge.curve.points[i];
             if (point.distanceM==0 && !path.points.empty()) continue;
-            Vec2 tangent{-std::sin(point.headingRad),std::cos(point.headingRad)};
-            const Box footprint = Footprint(ego,XY(point.position),tangent,point.position.z,false);
+            // Escape and stop rules depend on the branch prefix; the actual
+            // footprint gaps don't. A blocked direct edge can have an unchecked tail.
             Clearance pointGap;
-            pointGap.Check(footprint,boxes);
+            if (i < edge.gaps.size()) pointGap = edge.gaps[i];
+            else if (!edge.gaps.empty()) {
+                Vec2 tangent{-std::sin(point.headingRad),std::cos(point.headingRad)};
+                pointGap.Check(Footprint(ego,XY(point.position),tangent,point.position.z,false),boxes);
+            }
             Clearance next = gap;
             next.Add(pointGap);
             const float distanceM = base + point.distanceM;

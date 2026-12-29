@@ -1,4 +1,6 @@
 #include "world_prediction.h"
+#include "blood_driver.h"
+#include "planner_batch.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,7 +10,6 @@
 namespace selfdrive::planning {
 namespace {
 
-constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTau = 6.28318530717958647692f;
 constexpr float kLaneWidthM = 5.4f;
 constexpr float kHistoryWindowSec = 0.45f;
@@ -21,12 +22,13 @@ inline Vec2 operator*(Vec2 a, float s) { return {a.x * s, a.y * s}; }
 inline Vec2 XY(Vec3 v) { return {v.x, v.y}; }
 inline float Dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
 inline float Cross(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
-inline float Length(Vec2 a) { return std::hypot(a.x, a.y); }
+inline float Length(Vec2 a) { return float(std::sqrt(double(a.x) * a.x + double(a.y) * a.y)); }
 inline Vec2 RightOf(Vec2 fwd) { return {fwd.y, -fwd.x}; }
 inline Vec2 HeadingDir(float h) { return {-std::sin(h), std::cos(h)}; }
 inline float DirHeading(Vec2 d) { return std::atan2(-d.x, d.y); }
 
 inline float WrapAngle(float a) {
+    if (std::abs(a) <= .5f * kTau) return a;
     float r = std::remainder(a, kTau);
     return std::isfinite(r) ? r : 0.f;
 }
@@ -552,66 +554,13 @@ SpatialCurve BuildRoadCurve(const Vehicle& v, const VehicleEstimate& est, const 
 // --- Uncertainty model ---
 
 void ApplyVehicleUncertainty(PredictedMode& mode, const UncertaintyParams& u) {
-    const bool parked = (mode.flags & kPredParked) != 0;
-    const bool queued = (mode.flags & kPredQueued) != 0;
-    const bool aligned = (mode.flags & kPredHintCurrent) != 0 &&
-                         (mode.flags & (kPredTurning | kPredLaneChange)) == 0;
-    const bool turning = (mode.flags & (kPredTurning | kPredLaneChange)) != 0;
-
-    for (auto& s : mode.samples) {
-        float t = s.tSec;
-        if (t <= 1e-5f) {
-            s.sigmaLongM = 0.f;
-            s.sigmaLatM = 0.f;
-            s.sigmaHeadingRad = 0.f;
-            continue;
-        }
-        float ramp = std::min(1.f, t / 0.25f);
-        if (parked) {
-            s.sigmaLongM = u.vehParkedSigma * ramp;
-            s.sigmaLatM = u.vehParkedSigma * ramp;
-            s.sigmaHeadingRad = 0.02f * ramp;
-        } else if (queued) {
-            s.sigmaLongM = std::min(u.vehQueuedLongMax,
-                                    u.vehQueuedLong0 * ramp + u.vehQueuedLong1 * t + 0.5f * u.vehQueuedLong2 * t * t);
-            s.sigmaLatM = std::min(u.vehQueuedLatMax, 0.12f * ramp + 0.15f * std::sqrt(t));
-            s.sigmaHeadingRad = std::min(0.35f, 0.06f * t);
-        } else if (aligned) {
-            s.sigmaLongM = std::min(u.vehLaneLongMax,
-                                    u.vehLaneLong0 * ramp + u.vehLaneLong1 * t + 0.5f * u.vehLaneLong2 * t * t);
-            s.sigmaLatM = std::min(u.vehLaneLatMax, u.vehLaneLat0 * ramp + u.vehLaneLat1 * t);
-            s.sigmaHeadingRad = std::min(u.headingMaxRad, u.headingRateRadS * t);
-        } else {
-            float lScale = turning ? u.vehTurnLongScale : 1.10f;
-            s.sigmaLongM = std::min(u.vehLaneLongMax * lScale,
-                                    lScale * (u.vehLaneLong0 * ramp + u.vehLaneLong1 * t + 0.5f * u.vehLaneLong2 * t * t));
-            s.sigmaLatM = std::min(u.vehTurnLatMax, u.vehTurnLat0 * ramp + u.vehTurnLat1 * t);
-            s.sigmaHeadingRad = std::min(u.headingMaxRad, u.headingTurnRateRadS * t);
-        }
-    }
-}
-
-void ApplyPedUncertainty(PredictedMode& mode, bool stationary, const UncertaintyParams& u) {
-    for (auto& s : mode.samples) {
-        float t = s.tSec;
-        if (t <= 1e-5f) {
-            s.sigmaLongM = 0.f;
-            s.sigmaLatM = 0.f;
-            s.sigmaHeadingRad = 0.f;
-            continue;
-        }
-        float ramp = std::min(1.f, t / 0.25f);
-        if (stationary) {
-            float r = std::min(u.pedStatMax, u.pedStat0 * ramp + u.pedStat1 * t);
-            s.sigmaLongM = r;
-            s.sigmaLatM = r;
-            s.sigmaHeadingRad = std::min(kPi, 0.5f * t);
-        } else {
-            s.sigmaLongM = std::min(u.pedWalkLongMax, u.pedWalkLong0 * ramp + u.pedWalkLong1 * t);
-            s.sigmaLatM = std::min(u.pedWalkLatMax, u.pedWalkLat0 * ramp + u.pedWalkLat1 * t);
-            s.sigmaHeadingRad = std::min(1.2f, 0.25f * t);
-        }
-    }
+    using blood::ForecastKind;
+    auto kind = ForecastKind::Unaligned;
+    if (mode.flags & kPredParked) kind = ForecastKind::Parked;
+    else if (mode.flags & kPredQueued) kind = ForecastKind::Queued;
+    else if (mode.flags & (kPredTurning | kPredLaneChange)) kind = ForecastKind::Turn;
+    else if (mode.flags & kPredHintCurrent) kind = ForecastKind::Lane;
+    blood::sd_uncertainty(mode.samples.data(), mode.samples.size(), kind, &u);
 }
 
 // --- Rollout kernels ---
@@ -936,7 +885,6 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
             VehicleEstimate est;
             SpatialCurve curve;
             Bounds bounds;
-            size_t actorIndex{};
         };
         std::vector<WorkVehicle> work;
         work.reserve(current.vehicles.size());
@@ -948,13 +896,16 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
 
         for (const auto& v : current.vehicles) {
             Vec2 dp = XY(v.motion.pose.position) - egoPos;
-            if (Dot(dp, dp) > maxRange2) continue;
-
+            if (Dot(dp, dp) <= maxRange2) work.emplace_back().src = &v;
+        }
+        out.actors.resize(work.size());
+        batch::Run(work.size(), 8, [&](size_t i, size_t) {
+            const auto& v = *work[i].src;
             auto track = ExtractVehicleTrack(v, current, history);
             auto est = EstimateVehicle(v, track, config);
             Bounds bounds = v.profile.bounds.value_or(DefaultVehicleBounds());
 
-            PredictedActor actor;
+            auto& actor = out.actors[i];
             actor.kind = ActorKind::Vehicle;
             actor.player = v.playerDriven;
             actor.handle = v.handle;
@@ -979,13 +930,17 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
 
             SetVehicleHeights(mode, elevation, elevation.Traffic(v.motion.pose));
             actor.modes.push_back(std::move(mode));
-            size_t idx = out.actors.size();
-            out.actors.push_back(std::move(actor));
-            work.push_back({&v, est, std::move(curve), bounds, idx});
-        }
+            work[i] = {&v, est, std::move(curve), bounds};
+        });
 
-        // Pass 2: causal lead-vehicle headway cap along validated curves (2 passes for queues)
-        if (useLeadCap && !work.empty()) {
+        // Only moving vehicles on validated curves can receive a new headway cap.
+        // Every actor still participates as a potential leader in both queue passes.
+        std::vector<size_t> followers;
+        if (useLeadCap) {
+            for (size_t i = 0; i < work.size(); ++i)
+                if (work[i].curve.pts.size() >= 2) followers.push_back(i);
+        }
+        if (!followers.empty()) {
             // Optional ego trajectory proxy if includeEgoAsLeader is enabled
             VehicleEstimate egoEst;
             Bounds egoBounds = current.ego.profile.bounds.value_or(DefaultVehicleBounds());
@@ -1001,13 +956,11 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
             }
 
             for (int iter = 0; iter < 2; ++iter) {
-                std::vector<PredictedMode> nextModes(work.size());
-                for (size_t i = 0; i < work.size(); ++i) {
-                    auto& wi = work[i];
-                    if (wi.curve.pts.size() < 2 || wi.est.parked || wi.est.queued) {
-                        nextModes[i] = out.actors[wi.actorIndex].modes[0];
-                        continue;
-                    }
+                std::vector<PredictedMode> nextModes(followers.size());
+                batch::Run(followers.size(), 6, [&](size_t slot, size_t) {
+                    const size_t i = followers[slot];
+                    const auto& wi = work[i];
+                    const auto ahead = HeadingDir(wi.est.heading);
                     float hwI = HalfWidth(wi.bounds);
                     float frontI = FrontExtent(wi.bounds);
                     std::vector<float> sCeil(static_cast<size_t>(numSteps + 1),
@@ -1022,7 +975,7 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                         Vec2 rel0 = leadPos0 - wi.est.pos;
                         float maxReach = wi.est.speed * out.horizonSec + 25.0f;
                         if (Dot(rel0, rel0) > maxReach * maxReach) return;
-                        if (!wi.curve.isTurn && Dot(rel0, HeadingDir(wi.est.heading)) < -4.0f) return;
+                        if (!wi.curve.isTurn && Dot(rel0, ahead) < -4.0f) return;
 
                         // Check whether leader is initially ahead in the same lane on curve i
                         auto p0 = ProjectOntoCurve(wi.curve, leadPos0, HeadingDir(leadHdg0));
@@ -1059,7 +1012,7 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                     for (size_t j = 0; j < work.size(); ++j) {
                         if (i == j) continue;
                         const auto& wj = work[j];
-                        considerLeader(out.actors[wj.actorIndex].modes[0], wj.bounds,
+                        considerLeader(out.actors[j].modes[0], wj.bounds,
                                        wj.est.pos, wj.est.heading);
                     }
                     if (config.includeEgoAsLeader) {
@@ -1067,22 +1020,19 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                     }
 
                     if (hasLeader) {
-                        nextModes[i] = RolloutCurveVehicle(wi.est, wi.curve, numSteps, dt, config, &sCeil);
-                        SetVehicleHeights(nextModes[i], elevation, start);
-                    } else {
-                        nextModes[i] = out.actors[wi.actorIndex].modes[0];
+                        nextModes[slot] = RolloutCurveVehicle(wi.est, wi.curve, numSteps, dt, config, &sCeil);
+                        SetVehicleHeights(nextModes[slot], elevation, start);
                     }
-                }
-                for (size_t i = 0; i < work.size(); ++i) {
-                    out.actors[work[i].actorIndex].modes[0] = std::move(nextModes[i]);
-                }
+                });
+                // Commit only after every follower has read the previous pass.
+                for (size_t slot = 0; slot < followers.size(); ++slot)
+                    if (!nextModes[slot].samples.empty())
+                        out.actors[followers[slot]].modes[0] = std::move(nextModes[slot]);
             }
         }
 
         // Fill calibrated vehicle uncertainty envelopes
-        for (const auto& w : work) {
-            ApplyVehicleUncertainty(out.actors[w.actorIndex].modes[0], config.uncertainty);
-        }
+        for (auto& actor : out.actors) ApplyVehicleUncertainty(actor.modes[0], config.uncertainty);
     }
 
     // --- Pedestrians ---
@@ -1138,7 +1088,8 @@ WorldPrediction PredictWorld(const WorldSnapshot& current,
                 Vec2 pk = stationary ? pos : (pos + vel * t);
                 mode.samples.push_back({t, {pk.x, pk.y, z}, moveHdg, stationary ? 0.f : spd, 0.f, 0.f, 0.f});
             }
-            ApplyPedUncertainty(mode, stationary, config.uncertainty);
+            blood::sd_uncertainty(mode.samples.data(), mode.samples.size(),
+                stationary ? blood::ForecastKind::Standing : blood::ForecastKind::Walking, &config.uncertainty);
             actor.modes.push_back(std::move(mode));
             out.actors.push_back(std::move(actor));
         }

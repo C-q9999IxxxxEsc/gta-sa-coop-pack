@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <string_view>
 
 namespace p = selfdrive::planning;
 using Clock = std::chrono::steady_clock;
@@ -48,7 +49,11 @@ static p::WorldSnapshot Scene(int traffic) {
     return w;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    // Keep the historical benchmark workload stable across tuning changes.
+    p::TrajectoryConfig settings;
+    if (argc == 1) settings.desiredSpeedMps = 18.f;
+    else if (argc != 2 || std::string_view(argv[1]) != "--default-speed") return 2;
     for (int traffic : {0, 36}) {
         auto world = Scene(traffic);
         std::vector<double> times[5];
@@ -60,9 +65,9 @@ int main() {
             auto b = Clock::now();
             auto paths = p::GenerateLocalPaths(world, {});
             auto c = Clock::now();
-            auto trials = p::GenerateTrajectories(world, pred, paths);
+            auto trials = p::GenerateTrajectories(world, pred, paths, settings);
             auto d = Clock::now();
-            auto plan = p::EvaluateTrajectories(world, pred, std::move(trials));
+            auto plan = p::EvaluateTrajectories(world, pred, std::move(trials), settings);
             auto e = Clock::now();
             if (!plan.Output().valid || (i >= 0 && (plan.selectedIndex != selected || plan.candidates.size() != count)))
                 return 1;
@@ -73,8 +78,8 @@ int main() {
             for (auto elapsed : {b - a, c - b, d - c, e - d, e - a})
                 times[k++].push_back(std::chrono::duration<double, std::micro>(elapsed).count());
         }
-        std::printf("%d actors, index %d of %zu; median us predict/paths/rollout/evaluate/total:", traffic, selected,
-                    count);
+        std::printf("%.1f m/s, %d actors, index %d of %zu; median us predict/paths/rollout/evaluate/total:",
+                    settings.desiredSpeedMps, traffic, selected, count);
         for (auto& t : times) {
             std::sort(t.begin(), t.end());
             std::printf(" %.1f", t[t.size() / 2]);

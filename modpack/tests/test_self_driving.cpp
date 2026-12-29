@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "config.h"
+#include "blood_driver.h"
 #include "planner_driver.h"
 #include "game_sa.h"
 #include "ini_text.h"
@@ -2134,6 +2135,82 @@ void TestCollisionPriority() {
     }
 }
 
+void TestBloodClearances() {
+    namespace b = planning::blood;
+    namespace c = planning::collision;
+    const auto car = c::BoundsToPart(c::DefaultEgoBounds());
+    const auto ego = c::MakeFootprint(car, {1.f, -2.f}, .7f, 0.f);
+    const b::Body body{ego.center, ego.right, ego.half};
+    std::vector<b::Obstacle> boxes;
+    std::vector<c::Box2D> check;
+    for (int i = 0; i < 80; ++i) {
+        const auto box = c::MakeFootprint(car, {float(i % 8) - 3.f, float(i / 8) - 5.f}, .173f*i, 0.f);
+        boxes.push_back({{box.center, box.right, box.half}, 0.f, 0, {1.4f, 3.2f}, {1.9f, 4.f}, 20.f, 0.f});
+        check.push_back(box);
+    }
+    std::vector<b::Gaps> gaps(boxes.size());
+    b::sd_clearances(&body, 0, 0, 0, boxes.data(), boxes.size(), gaps.data(), gaps.size());
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        auto box = check[i];
+        assert(!gaps[i].skip && std::abs(gaps[i].nominal - ego.Gap(box)) < 1e-5f);
+        box.half = boxes[i].hard;
+        assert(std::abs(gaps[i].hard - ego.Gap(box)) < 1e-5f);
+        box.half = boxes[i].soft;
+        assert(std::abs(gaps[i].soft - ego.Gap(box)) < 1e-5f);
+    }
+    boxes[0].body.center.x = 40.f;
+    boxes[1].pedestrian = 1;
+    b::sd_clearances(&body, 5, 0, 0, boxes.data(), boxes.size(), gaps.data(), gaps.size());
+    assert(gaps[0].skip == 1 && gaps[1].skip == 2 && !gaps[2].skip);
+}
+
+void TestParallelTrials() {
+    namespace p = planning;
+    p::WorldSnapshot w;
+    w.road = StraightRoad();
+    w.ego.handle = 1;
+    w.ego.profile.bounds = p::collision::DefaultEgoBounds();
+    w.ego.profile.wheelbaseM = 3.48f;
+    w.ego.profile.steeringLockRad = .52f;
+    w.ego.motion.velocityMps.y = 12.f;
+    w.ego.hasDriver = true;
+    for (int i = 0; i < 36; ++i) {
+        auto& other = w.vehicles.emplace_back(w.ego);
+        other.handle = i + 2;
+        other.motion.pose.position = {(i % 2 ? -1.f : 1.f) * (4.f + 4.f * (i % 6 / 2)), 4.f + 10.f * (i / 6), 0};
+        other.motion.velocityMps.y = 5.f;
+    }
+    const auto pred = p::PredictWorld(w, {});
+    const auto paths = p::GenerateLocalPaths(w, {});
+    auto trials = p::GenerateTrajectories(w, pred, paths);
+    assert(pred.actors.size() == 36 && paths.size() >= 8 && trials.size() >= 24);
+    // Single-path calls take the serial path and may append one fallback stop.
+    size_t cursor = 0;
+    for (const auto& path : paths) {
+        const auto serial = p::GenerateTrajectories(w, pred, {path});
+        for (const auto& expected : serial) {
+            if (path.id.family == p::PathFamily::Bypass && expected.profile == p::SpeedProfileKind::EmergencyStop) continue;
+            assert(cursor < trials.size());
+            const auto& actual = trials[cursor++];
+            assert(actual.pathId == expected.pathId && actual.profile == expected.profile);
+            assert(actual.samples.size() == expected.samples.size());
+            assert(std::memcmp(actual.samples.data(), expected.samples.data(), actual.samples.size()*sizeof(p::TrajectorySample)) == 0);
+        }
+    }
+    assert(cursor == trials.size());
+    // One different clock in the middle must not contaminate the next group.
+    for (auto& sample : trials[12].samples) sample.tSec *= .7f;
+    const auto together = p::EvaluateTrajectories(w, pred, trials);
+    for (size_t i = 0; i < trials.size(); ++i) {
+        const auto single = p::EvaluateTrajectories(w, pred, {trials[i]});
+        const auto& a = together.candidates[i];
+        const auto& b = single.candidates.front();
+        assert(a.score.totalCost == b.score.totalCost && a.feasibility.violations == b.feasibility.violations);
+        assert(a.feasibility.minDynamicClearanceM == b.feasibility.minDynamicClearanceM);
+        assert(a.feasibility.firstDynamicCollisionS == b.feasibility.firstDynamicCollisionS);
+    }
+}
+
 void TestBloodPipeline() {
     namespace p = planning;
     auto cfg = MakePlannerConfig();
@@ -3260,6 +3337,8 @@ int main(int argc, char** argv) {
     if (cases("routes")) TestRoutes();
     if (cases("world-prediction")) TestWorldPrediction();
     if (cases("collision-priority")) TestCollisionPriority();
+    if (cases("blood-clearances")) TestBloodClearances();
+    if (cases("parallel-trials")) TestParallelTrials();
     if (cases("blood-pipeline")) TestBloodPipeline();
     if (cases("trajectory-planning")) TestTrajectoryPlanning();
     if (cases("corner-braking")) TestCornerBraking();

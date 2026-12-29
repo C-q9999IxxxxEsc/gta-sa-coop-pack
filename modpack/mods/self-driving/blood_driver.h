@@ -14,6 +14,12 @@ struct Profile {
 struct Ceiling {
     float speed, corner, minX, maxX, minY, maxY;
 };
+struct Limits {
+    uint32_t profile;
+    float stop, brake, cornerBrake, accel, drag;
+    double poweredGravity, gravity;
+};
+static_assert(sizeof(Limits) == 40 && offsetof(Limits, poweredGravity) == 24);
 struct Projection {
     float station, distance, alignment;
     uint32_t index;
@@ -51,6 +57,20 @@ static_assert(sizeof(Verdict) == 16 && sizeof(Choice) == 28 && sizeof(Desirabili
 static_assert(kInfeasibleEmpty == 1 && kInfeasibleStatic == 2 && kInfeasibleTracking == 8 &&
               kInfeasibleTerminalStop == 16);
 
+struct Body { Vec2 center, right, half; };
+struct Obstacle {
+    Body body;
+    float z;
+    uint32_t pedestrian;
+    Vec2 hard, soft;
+    float reach, motion;
+};
+struct Gaps {
+    float nominal, hard, soft;
+    uint32_t skip; // 0 checked, 1 outside swept reach, 2 different deck
+};
+static_assert(sizeof(Body) == 24 && sizeof(Obstacle) == 56 && sizeof(Gaps) == 16);
+
 struct Feedback {
     float direction, speed, cap, reference, acceleration, steering, crossTrack, heading, lock, slew;
     float previousSteer, dt, previousSpeed, previousAccel, disturbance, integral, limit;
@@ -62,8 +82,15 @@ struct Command {
 };
 static_assert(sizeof(Feedback) == 72 && sizeof(Command) == 20);
 
+static_assert(sizeof(PredictedPose) == 36 && offsetof(PredictedPose, sigmaLongM) == 24);
+static_assert(sizeof(UncertaintyParams) == 116 && offsetof(UncertaintyParams, headingRateRadS) == 104);
+enum class ForecastKind : uint32_t { Parked, Queued, Lane, Turn, Unaligned, Standing, Walking };
 enum class Tick : uint32_t { Invalid, Fresh, Reset, Reroute, Replan, Preview };
 extern "C" {
+void sd_uncertainty(PredictedPose*, size_t, ForecastKind, const UncertaintyParams*);
+uint32_t sd_demand(const PathPoint*, size_t, const Ceiling*, size_t, const Limits*, uint32_t cursor,
+                   float station, float velocity, float grade, float* net);
+void sd_clearances(const Body*, float z, float roadZ, float travel, const Obstacle*, size_t, Gaps*, size_t);
 void sd_follow(const Feedback*, Command*);
 void sd_score(const TrajectorySample*, size_t, const Leg*, size_t, const Weights*, const Trial*, DesirabilityScore*,
               Verdict*);

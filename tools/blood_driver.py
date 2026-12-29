@@ -51,7 +51,7 @@ def native_ir(text):
 
 def objects(sources, compiler):
     consumers = {'planner_runtime.cpp', 'driving_arbiter.cpp', 'trajectory_rollout.cpp',
-                 'trajectory_planning.cpp', 'plan_follower.cpp'}
+                 'trajectory_planning.cpp', 'plan_follower.cpp', 'world_prediction.cpp'}
     if not any((ROOT / s).parent == MOD and Path(s).name in consumers for s in sources):
         return []
     key = hashlib.sha256(Path(__file__).read_bytes())

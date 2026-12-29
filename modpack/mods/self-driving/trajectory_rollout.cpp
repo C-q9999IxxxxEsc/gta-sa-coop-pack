@@ -2,6 +2,7 @@
 
 #include "trajectory_geometry.h"
 #include "blood_driver.h"
+#include "planner_batch.h"
 
 #include <algorithm>
 #include <cmath>
@@ -164,34 +165,6 @@ std::vector<SpeedCeiling> ComputeSpeedCeiling(const CandidatePath& path, float t
     return env;
 }
 
-SpeedCeiling SampleEnvelopeSpeed(const CandidatePath& path, const std::vector<SpeedCeiling>& env, float s) {
-    const auto& pts = path.points;
-    if (pts.empty() || env.empty()) return {};
-    if (s <= pts.front().distanceM) return env.front();
-    if (s >= pts.back().distanceM) return env.back();
-    auto it = std::lower_bound(pts.begin(), pts.end(), s,
-                               [](const PathPoint& a, float val) { return a.distanceM < val; });
-    if (it == pts.begin()) return env.front();
-    size_t idx = static_cast<size_t>(it - pts.begin());
-    float ds = pts[idx].distanceM - pts[idx - 1].distanceM;
-    float f = ds > 1e-5f ? (s - pts[idx - 1].distanceM) / ds : 0.f;
-    const auto& a = env[idx - 1];
-    const auto& b = env[idx];
-    return {a.speed + f * (b.speed - a.speed), a.corner + f * (b.corner - a.corner), 0, 0, 0, 0};
-}
-
-constexpr float kSpeedResponseSec = .25f;
-
-float ProfileBrakeLimit(SpeedProfileKind kind, float normalBrake, float speed,
-                        float cornerSpeed, const TrajectoryConfig& cfg) {
-    if (kind != SpeedProfileKind::Cruise && kind != SpeedProfileKind::Moderate &&
-        kind != SpeedProfileKind::Slow) return normalBrake;
-    // Match the axle controller's 0.25 s speed response. A low requested cruise
-    // speed on a straight road is not a reason to brake harder.
-    const float correction = (speed - cornerSpeed) / kSpeedResponseSec;
-    return std::max(normalBrake, std::min(cfg.cornerBrakeMps2, correction));
-}
-
 } // namespace
 
 CandidateTrajectory collision::RolloutAxles(const CandidatePath& path, SpeedProfileKind kind,
@@ -226,7 +199,9 @@ CandidateTrajectory collision::RolloutAxles(const CandidatePath& path, SpeedProf
     a.front = Grip::Rolling;
     a.rear = Grip::Rolling;
 
-    auto env = ComputeSpeedCeiling(path, targetSpeedMps, brakeLimitMps2, stopDistanceM, cfg, physics);
+    const auto env = ComputeSpeedCeiling(path, targetSpeedMps, brakeLimitMps2, stopDistanceM, cfg, physics);
+    const blood::Limits limits{uint32_t(kind), stopDistanceM, brakeLimitMps2, cfg.cornerBrakeMps2,
+        cfg.maxAccelMps2, float(physics.vehicle.dragPerM), physics.poweredGradeMps2, physics.vehicle.gravityMps2};
 
     float wb = static_cast<float>(physics.vehicle.wheelbaseM);
     float rearY = static_cast<float>(physics.vehicle.rearAxleYM);
@@ -285,19 +260,10 @@ CandidateTrajectory collision::RolloutAxles(const CandidatePath& path, SpeedProf
             steer = std::clamp(steer, -lock, lock);
 
             // Longitudinal tracking against the drivable speed envelope
-            bool pastStop = (stopDistanceM >= 0.f && sCur >= stopDistanceM - 0.5f);
-            const auto ref = SampleEnvelopeSpeed(path, env, std::min(pathLen, sCur + 0.20f * spd));
-            float vRef = pastStop ? 0.f : ref.speed;
-            bool holdStop = pastStop || (stopDistanceM >= 0.f && sCur >= stopDistanceM - 1.0f && vRef < 0.3f);
-            const float limit = ProfileBrakeLimit(kind, brakeLimitMps2, spd, ref.corner, cfg);
-            float aDes = std::clamp((vRef - static_cast<float>(a.speedMps)) / kSpeedResponseSec,
-                                    -limit, cfg.maxAccelMps2);
-            float grade = ptCur.grade;
-            float grav = float(GradeResistance(grade, physics.poweredGradeMps2));
-            float drag = static_cast<float>(physics.vehicle.dragPerM) * spd * spd;
-            float aNet = aDes + grav + drag;
-            const float brakingGrade = float(GradeResistance(grade, physics.vehicle.gravityMps2));
-            if (aNet < 0.f) aNet = std::min(0.f, aDes + brakingGrade + drag);
+            const float grade = ptCur.grade;
+            float aNet = 0.f;
+            const bool holdStop = blood::sd_demand(path.points.data(), path.points.size(), env.data(), env.size(),
+                &limits, tmpCur, sCur, float(a.speedMps), grade, &aNet) != 0;
 
             float gas = 0.f, brake = 0.f;
             bool handbrake = false;
@@ -357,10 +323,31 @@ struct LeaderInfo {
     float matchSpeedMps{};
 };
 
+struct LeadActor {
+    SolidPart part;
+    bool vehicle;
+    PredictedPose poses[2];
+};
+
+// The leader probes are at the same two timestamps for every path.
+std::vector<LeadActor> LeaderProbes(const WorldPrediction& prediction) {
+    std::vector<LeadActor> probes;
+    probes.reserve(prediction.actors.size());
+    for (const auto& actor : prediction.actors) {
+        const auto mode = std::find_if(actor.modes.begin(), actor.modes.end(),
+                                       [](const auto& m) { return !m.samples.empty(); });
+        if (mode == actor.modes.end()) continue;
+        probes.push_back({BoundsToPart(actor.bounds), actor.kind == ActorKind::Vehicle,
+                          {InterpolateMode(*mode, 0.f), InterpolateMode(*mode, 1.5f)}});
+    }
+    return probes;
+}
+
 LeaderInfo FindPathLeader(const CandidatePath& path, const WorldSnapshot& world,
-                          const WorldPrediction& prediction, const TrajectoryConfig& cfg,
+                          const std::vector<LeadActor>& probes, const TrajectoryConfig& cfg,
                           const RoadElevation& elevation, const RoadElevation::Track& start) {
     LeaderInfo best;
+    if (probes.empty()) return best;
     PathElevation heights(elevation, start);
     float bestS = 1e9f;
     SolidPart egoPart = BoundsToPart(world.ego.profile.bounds.value_or(DefaultEgoBounds()));
@@ -375,15 +362,13 @@ LeaderInfo FindPathLeader(const CandidatePath& path, const WorldSnapshot& world,
         maxY = std::max(maxY, pt.position.y);
     }
 
-    for (const auto& actor : prediction.actors) {
-        const auto mode = std::find_if(actor.modes.begin(), actor.modes.end(),
-                                       [](const auto& m) { return !m.samples.empty(); });
-        if (mode == actor.modes.end()) continue;
-        SolidPart actPart = BoundsToPart(actor.bounds);
+    for (const auto& actor : probes) {
+        const auto& actPart = actor.part;
         float latLimit = egoPart.half.x + actPart.half.x + 0.35f;
 
-        for (float tCheck : {0.f, 1.5f}) {
-            auto p = InterpolateMode(*mode, tCheck);
+        for (int i = 0; i < 2; ++i) {
+            const auto& p = actor.poses[i];
+            const float tCheck = i * 1.5f;
             float pad = latLimit + 2.0f;
             if (p.position.x < minX - pad || p.position.x > maxX + pad ||
                 p.position.y < minY - pad || p.position.y > maxY + pad) continue;
@@ -391,7 +376,7 @@ LeaderInfo FindPathLeader(const CandidatePath& path, const WorldSnapshot& world,
             if (!proj.valid || proj.s < 1.5f || proj.absLat > latLimit) continue;
             // Compare against the road at the leader, including on steep approaches.
             const auto local = SamplePathAt(path, proj.s, &proj.segIdx).pos;
-            const float z = actor.kind == ActorKind::Vehicle && start.trusted
+            const float z = actor.vehicle && start.trusted
                 ? heights.At(proj.segIdx, local, [&](size_t i) { return path.points[i].position; })
                 : local.z;
             if (std::abs(p.position.z - z) > 3.f) continue;
@@ -571,13 +556,16 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
 
     const RoadElevation elevation(world.road);
     const auto startHeight = elevation.Ego(world.ego.motion.pose.position);
-    bool addedStop = false;
-    for (const auto& path : paths) {
-        if (path.points.size() < 2) continue;
+    const auto probes = LeaderProbes(prediction);
+    // Results stay in path/profile order for deterministic tie breaks and replay.
+    std::vector<std::vector<CandidateTrajectory>> byPath(paths.size());
+    batch::Run(paths.size(), 2, [&](size_t index, size_t) {
+        const auto& path = paths[index];
+        if (path.points.size() < 2) return;
 
         const bool stop = path.id.family == PathFamily::Stop;
         const bool follow = path.id.family == PathFamily::Follow;
-        const auto leader = stop ? LeaderInfo{} : FindPathLeader(path, world, prediction, config, elevation, startHeight);
+        const auto leader = stop ? LeaderInfo{} : FindPathLeader(path, world, probes, config, elevation, startHeight);
         // Every moving profile, including Follow, must respect the real GPS endpoint.
         float routeStopDist = (!world.road.truncated && world.road.availableM &&
                                *world.road.availableM < path.LengthM() + 4.f)
@@ -587,11 +575,22 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
         const auto count = blood::sd_profiles(follow, stop, path.LengthM(), routeStopDist, vCruise, vCur,
             config.comfortBrakeMps2, config.emergencyBrakeMps2, leader.stopDistM,
             leader.found ? leader.matchSpeedMps : -1.f, profiles, std::size(profiles));
+        auto& trials = byPath[index];
+        trials.reserve(count);
         for (size_t i = 0; i < count; ++i) {
             const auto& p = profiles[i];
-            out.push_back(rollout(path, static_cast<SpeedProfileKind>(p.kind), p.target, p.brake, p.stop));
+            trials.push_back(rollout(path, static_cast<SpeedProfileKind>(p.kind), p.target, p.brake, p.stop));
         }
-        addedStop |= follow || stop;
+    });
+    size_t total = 0;
+    for (const auto& trials : byPath) total += trials.size();
+    out.reserve(total + 2);
+    bool addedStop = false;
+    for (auto& trials : byPath) {
+        for (auto& trial : trials) {
+            addedStop |= trial.profile == SpeedProfileKind::EmergencyStop;
+            out.push_back(std::move(trial));
+        }
     }
 
     // If no Follow or Stop path existed (e.g. steering-fan fallback or empty path), guarantee a brake/hold candidate

@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mod_registry
+import blood_driver
 
 
 def resolve_toolchain_bin():
@@ -196,7 +197,7 @@ def compile_target(t, debug, pool, compdb):
     flags_changed = not flags_file.exists() or flags_file.read_text() != signature
     if flags_changed and flags_file.exists():
         flags_file.unlink()  # a failed rebuild must not leave the old signature valid
-    jobs, objs = [], []
+    jobs, objs = [], blood_driver.objects(t["sources"], CC)
     for src in t["sources"]:
         is_c = src.endswith(".c")
         obj = objdir / (re.sub(r"[\\/:\s]+", "_", src).rsplit(".", 1)[0] + ".o")

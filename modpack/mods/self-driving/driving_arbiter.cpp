@@ -1,18 +1,13 @@
 #include "driving_arbiter.h"
+#include "blood_driver.h"
 
 namespace selfdrive::planning {
 using namespace collision;
 
 DrivingMode DrivingArbiter::Update(const ArbiterSensors& s, const FlowDiagnostics& flow) {
-    const float deficit = std::max(0.f, s.expectedSpeedMps-s.egoSpeedMps)*s.dt;
-    if (s.egoSpeedMps > 1.5f) missedDistM_ = 0.f;
-    else if (s.commandedThrottle > .25f) missedDistM_ += deficit;
-    if (mode_ == DrivingMode::Flow) {
-        if (s.egoSpeedMps < 5.f && (!flow.hasViableForwardPath || s.clearAheadM < 12.f))
-            mode_ = DrivingMode::Thread;
-    } else if (s.clearAheadM > 18.f && flow.hasViableForwardPath && std::abs(flow.headingErrorDeg) < 25.f) {
-        mode_ = DrivingMode::Flow;
-    }
+    mode_ = blood::sd_mode(mode_ == DrivingMode::Thread, s.egoSpeedMps, s.expectedSpeedMps, s.dt,
+                           s.commandedThrottle, s.clearAheadM, flow.hasViableForwardPath,
+                           flow.headingErrorDeg, &missedDistM_) ? DrivingMode::Thread : DrivingMode::Flow;
     return mode_;
 }
 

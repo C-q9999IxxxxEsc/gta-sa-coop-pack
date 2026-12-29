@@ -1,6 +1,7 @@
 #include "trajectory_planning.h"
 
 #include "trajectory_geometry.h"
+#include "blood_driver.h"
 
 #include <algorithm>
 #include <cmath>
@@ -123,7 +124,6 @@ PathSampleResult SamplePathAt(const CandidatePath& path, float s, size_t* cursor
 
 struct PathProjection {
     float s{};
-    float signedLat{};
     float absLat{1e9f};
     float cosAlign{-1.f};
     size_t segIdx{};
@@ -131,45 +131,19 @@ struct PathProjection {
 };
 
 PathProjection ProjectOntoPath(const CandidatePath& path, Vec2 p, Vec2 pDir,
-                               size_t startSeg = 0, size_t endSeg = std::numeric_limits<size_t>::max()) {
-    PathProjection best;
+                               size_t startSeg = 0, size_t endSeg = std::numeric_limits<size_t>::max(),
+                               const blood::Ceiling* bounds = nullptr) {
     const auto& pts = path.points;
-    if (pts.size() < 2) return best;
-    size_t lo = std::min(startSeg, pts.size() - 2);
-    size_t hi = std::min(endSeg, pts.size() - 2);
-    for (size_t i = lo; i <= hi; ++i) {
-        Vec2 a = XY(pts[i].position);
-        Vec2 b = XY(pts[i + 1].position);
-        Vec2 ab = b - a;
-        float len2 = Dot(ab, ab);
-        if (len2 < 1e-6f) continue;
-        float frac = std::clamp(Dot(p - a, ab) / len2, 0.f, 1.f);
-        Vec2 q = a + ab * frac;
-        if (Dot(p - q, p - q) > best.absLat * best.absLat * 1.0001f) continue; // skip the square root
-        float dist = Length(p - q);
-        if (dist < best.absLat) {
-            float len = std::sqrt(len2);
-            Vec2 tang = ab * (1.f / len);
-            best.absLat = dist;
-            best.signedLat = Dot(p - q, RightOf(tang));
-            best.s = pts[i].distanceM + frac * (pts[i + 1].distanceM - pts[i].distanceM);
-            best.cosAlign = Dot(pDir, tang);
-            best.segIdx = i;
-            best.valid = true;
-        }
-    }
-    return best;
+    if (pts.size() < 2) return {};
+    const size_t lo = std::min(startSeg, pts.size() - 2);
+    const size_t count = std::min(endSeg, pts.size() - 2) - lo + 2;
+    blood::Projection hit{};
+    if (!blood::sd_project(pts.data() + lo, count, bounds ? bounds + lo : nullptr, bounds ? count : 0,
+                           p.x, p.y, pDir.x, pDir.y, &hit)) return {};
+    return {hit.station, hit.distance, hit.alignment, lo + hit.index, true};
 }
 
-struct SpeedCeiling {
-    float speed{};        // includes cruise, follow and stop targets
-    float corner = 1e6f;  // independent of target speed, so a Slow profile sees the same bend
-};
-
-float LongitudinalFraction(float lateral, float limit) {
-    const float ratio = lateral / std::max(.01f, limit);
-    return std::sqrt(std::max(0.f, 1.f - ratio * ratio));
-}
+using SpeedCeiling = blood::Ceiling;
 
 float TyreBrakeLimit(const AxlePhysics& physics) {
     return float(std::min({physics.vehicle.brakeGainMps2, physics.vehicle.brakeLimitMps2, physics.gripMps2}));
@@ -185,32 +159,8 @@ std::vector<SpeedCeiling> ComputeSpeedCeiling(const CandidatePath& path, float t
     const float latLimit = std::min(cfg.maxLatAccelMps2, float(physics.gripMps2));
     const float latTarget = std::max(0.f, std::min(cfg.comfortLatAccelMps2, latLimit));
     const float brake = std::min(brakeLimitMps2, TyreBrakeLimit(physics));
-    for (size_t i = pts.size(); i-- > 0;) {
-        const auto& p = pts[i];
-        if (stopDistanceM >= 0.f && p.distanceM >= stopDistanceM) continue;
-        const float k = std::abs(p.curvaturePerM);
-        auto& cap = env[i];
-        if (k > 1e-4f) cap.corner = std::sqrt(latTarget / k);
-        cap.speed = std::clamp(targetSpeedMps, 0.f, cap.corner);
-        if (i + 1 == pts.size()) continue;
-
-        const auto& next = pts[i + 1];
-        const float ds = std::max(.01f, next.distanceM - p.distanceM);
-        const float dxy = std::max(.1f, Length(XY(next.position) - XY(p.position)));
-        const float grade = std::clamp((next.position.z - p.position.z) / dxy, -.35f, .35f);
-        const float gravity = float(GradeResistance(grade, physics.vehicle.gravityMps2));
-        auto approach = [&](float limit, float exitSpeed) {
-            const float exit2 = exitSpeed * exitSpeed;
-            // Bound lateral demand at both ends using the full-braking entry speed
-            // as an upper bound. Only the tyre force shares the friction ellipse.
-            const float entry2 = std::min(limit * limit, exit2 + 2.f * ds * (brake + gravity));
-            const float lateral = std::max(k * entry2, std::abs(next.curvaturePerM) * exit2);
-            const float available = brake * LongitudinalFraction(lateral, latLimit) + gravity;
-            return std::min(limit, std::sqrt(std::max(0.f, exit2 + 2.f * ds * available)));
-        };
-        cap.speed = approach(cap.speed, env[i+1].speed);
-        cap.corner = approach(cap.corner, env[i+1].corner);
-    }
+    blood::sd_envelope(pts.data(), pts.size(), env.data(), env.size(), targetSpeedMps, brake,
+                       stopDistanceM, latLimit, latTarget, physics.vehicle.gravityMps2);
     return env;
 }
 
@@ -227,7 +177,7 @@ SpeedCeiling SampleEnvelopeSpeed(const CandidatePath& path, const std::vector<Sp
     float f = ds > 1e-5f ? (s - pts[idx - 1].distanceM) / ds : 0.f;
     const auto& a = env[idx - 1];
     const auto& b = env[idx];
-    return {a.speed + f * (b.speed - a.speed), a.corner + f * (b.corner - a.corner)};
+    return {a.speed + f * (b.speed - a.speed), a.corner + f * (b.corner - a.corner), 0, 0, 0, 0};
 }
 
 constexpr float kSpeedResponseSec = .25f;
@@ -306,7 +256,7 @@ CandidateTrajectory collision::RolloutAxles(const CandidatePath& path, SpeedProf
 
             size_t lo = (segCursor >= 2) ? (segCursor - 2) : 0;
             size_t hi = segCursor + 24;
-            auto proj = ProjectOntoPath(path, pos, fwd, lo, hi);
+            auto proj = ProjectOntoPath(path, pos, fwd, lo, hi, env.data());
             if (!proj.valid) proj = ProjectOntoPath(path, pos, fwd);
             if (proj.valid) {
                 segCursor = proj.segIdx;
@@ -389,7 +339,7 @@ CandidateTrajectory collision::RolloutAxles(const CandidatePath& path, SpeedProf
     // Remaining clear path length from final projected station
     Vec2 endPos{static_cast<float>(a.x), static_cast<float>(a.y)};
     auto endProj = ProjectOntoPath(path, endPos, HeadingDir(static_cast<float>(a.headingRad)),
-                                   segCursor >= 2 ? segCursor - 2 : 0, segCursor + 24);
+                                   segCursor >= 2 ? segCursor - 2 : 0, segCursor + 24, env.data());
     float endS = endProj.valid ? endProj.s : distTraveled;
     bool hasHardEnd = (kind == SpeedProfileKind::ComfortStop || kind == SpeedProfileKind::EmergencyStop ||
                        path.id.family == PathFamily::Stop ||
@@ -621,62 +571,23 @@ std::vector<CandidateTrajectory> GenerateTrajectories(const WorldSnapshot& world
     for (const auto& path : paths) {
         if (path.points.size() < 2) continue;
 
-        if (path.id.family == PathFamily::Stop) {
-            float stopD = path.LengthM();
-            out.push_back(rollout(path, SpeedProfileKind::ComfortStop, std::min(vCur, vCruise),
-                                  config.comfortBrakeMps2, stopD));
-            // A stop point on the lattice can be metres ahead of a stationary
-            // car. Emergency braking must never accelerate to reach it.
-            float brakeD = vCur*vCur / (2.f * config.emergencyBrakeMps2);
-            out.push_back(rollout(path, SpeedProfileKind::EmergencyStop, vCur, config.emergencyBrakeMps2,
-                                  std::min(stopD, brakeD)));
-            addedStop = true;
-            continue;
-        }
-
-        // Core speed family: Cruise, Moderate (yield), Slow (cautious slip-behind).
-        // When approaching the untruncated end of the GPS route (true destination), brake smoothly to stop at path end.
+        const bool stop = path.id.family == PathFamily::Stop;
+        const bool follow = path.id.family == PathFamily::Follow;
+        const auto leader = stop ? LeaderInfo{} : FindPathLeader(path, world, prediction, config, elevation, startHeight);
+        // Every moving profile, including Follow, must respect the real GPS endpoint.
         float routeStopDist = (!world.road.truncated && world.road.availableM &&
                                *world.road.availableM < path.LengthM() + 4.f)
                                   ? std::max(0.f, path.LengthM() - 1.0f)
                                   : -1.f;
-        out.push_back(rollout(path, SpeedProfileKind::Cruise, vCruise, config.comfortBrakeMps2, routeStopDist));
-        out.push_back(rollout(path, SpeedProfileKind::Moderate, 0.65f * vCruise, config.comfortBrakeMps2, routeStopDist));
-        const float vSlow = 0.35f * vCruise;
-        out.push_back(rollout(path, SpeedProfileKind::Slow, vSlow, config.comfortBrakeMps2, routeStopDist));
-        // Roll-through candidate: at high desired speeds 0.35 * vCruise is still too fast for
-        // tight weaves, leaving a dead zone between Slow and stopping.
-        if (vSlow > 10.0f) {
-            const float vRollThrough = std::min(0.18f * vCruise, 8.0f);
-            out.push_back(rollout(path, SpeedProfileKind::Slow, vRollThrough, config.comfortBrakeMps2, routeStopDist));
+        blood::Profile profiles[7]{};
+        const auto count = blood::sd_profiles(follow, stop, path.LengthM(), routeStopDist, vCruise, vCur,
+            config.comfortBrakeMps2, config.emergencyBrakeMps2, leader.stopDistM,
+            leader.found ? leader.matchSpeedMps : -1.f, profiles, std::size(profiles));
+        for (size_t i = 0; i < count; ++i) {
+            const auto& p = profiles[i];
+            out.push_back(rollout(path, static_cast<SpeedProfileKind>(p.kind), p.target, p.brake, p.stop));
         }
-
-        // Prediction-coupled Follow profile when a slower/stopped leader shares this path
-        auto leader = FindPathLeader(path, world, prediction, config, elevation, startHeight);
-        if (leader.found) {
-            if (leader.stopDistM >= 0.f) {
-                out.push_back(rollout(path, SpeedProfileKind::Follow, vCruise, config.comfortBrakeMps2,
-                                      leader.stopDistM));
-            } else if (leader.matchSpeedMps < 0.90f * vCruise) {
-                out.push_back(rollout(path, SpeedProfileKind::Follow, leader.matchSpeedMps,
-                                      config.comfortBrakeMps2, -1.f));
-            }
-        }
-
-        // Always provide brake-to-stop (or true HoldStopped when vCur < 0.8 m/s) along primary Follow lane.
-        // Cap targetSpeed to vCur so braking begins immediately on tick 0 without accelerating into a buffer.
-        if (path.id.family == PathFamily::Follow) {
-            if (vCur < 0.8f) {
-                out.push_back(rollout(path, SpeedProfileKind::ComfortStop, 0.f, config.comfortBrakeMps2, 0.f));
-                out.push_back(rollout(path, SpeedProfileKind::EmergencyStop, 0.f, config.emergencyBrakeMps2, 0.f));
-            } else {
-                float comfStop = std::min(path.LengthM(), (vCur * vCur) / (2.f * config.comfortBrakeMps2));
-                float emergStop = std::min(path.LengthM(), (vCur * vCur) / (2.f * config.emergencyBrakeMps2));
-                out.push_back(rollout(path, SpeedProfileKind::ComfortStop, vCur, config.comfortBrakeMps2, comfStop));
-                out.push_back(rollout(path, SpeedProfileKind::EmergencyStop, vCur, config.emergencyBrakeMps2, emergStop));
-            }
-            addedStop = true;
-        }
+        addedStop |= follow || stop;
     }
 
     // If no Follow or Stop path existed (e.g. steering-fan fallback or empty path), guarantee a brake/hold candidate

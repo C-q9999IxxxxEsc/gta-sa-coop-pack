@@ -40,7 +40,9 @@ jobs:
           key: llvm-mingw-20261006-ucrt-x86_64
       - name: Get compiler
         shell: pwsh
-        run: ./tools/get-toolchain.ps1
+        run: |
+          ./tools/get-toolchain.ps1
+          python tools/blood_driver.py
       - name: Check architecture
         run: python tools/fsd_check.py
       - name: Check translations

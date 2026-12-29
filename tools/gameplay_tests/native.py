@@ -34,7 +34,8 @@ def compile_cached(name, sources, includes, *, dll=False, optimized=False):
     # llvm-mingw's named compiler is a tiny wrapper around the versioned clang and DLL.
     tools = [compiler, *compiler.parent.glob("clang-*.exe"), compiler.with_name("libclang-cpp.dll")]
     stamps = [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in sorted(tools) if p.exists()]
-    signature = [stamps, flags, link, *map(str, sources)]
+    driver = build.blood_driver.objects(sources, build.CC)
+    signature = [stamps, flags, link, *map(str, sources), *map(str, driver)]
     manifest = directory / "inputs.json"
     previous = json.loads(manifest.read_text()) if manifest.exists() else {}
     if binary.exists() and previous.get("command") == signature and all(
@@ -51,7 +52,7 @@ def compile_cached(name, sources, includes, *, dll=False, optimized=False):
             if rc:
                 raise RuntimeError(f"Failed to compile {src}\n{output}")
             inputs.update(ROOT / p for p in build.parse_depfile(obj.with_suffix(".d").read_text()))
-    subprocess.run([compiler, *objects, *link, "-o", binary], cwd=ROOT, check=True)
+    subprocess.run([compiler, *objects, *driver, *link, "-o", binary], cwd=ROOT, check=True)
     manifest.write_text(json.dumps(dict(command=signature, files={str(p): digest(p) for p in sorted(inputs)})))
     return binary
 

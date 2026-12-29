@@ -1,4 +1,5 @@
 #include "planner_runtime.h"
+#include "blood_driver.h"
 
 #include <algorithm>
 #include <chrono>
@@ -56,26 +57,18 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
     out.control.steerRad = ego.steerRad;
     out.control.brake = 1.0;
     out.control.handbrake = ego.motion.SpeedMps() < .25f;
-    if (ego.handle < 0) {
-        ApplyMetrics(out, state);
-        return out;
-    }
-
-    const bool routeChanged = routeVersion != state.routeVersion;
-    // A committed route starts the supervisor again, except for a manoeuvre under way.
-    // Live CommitRoute also resets before the first sample; replay enters here directly.
-    if (routeChanged && state.hasPlan) ResetLivePlanner(state);
-    const bool modeChanged = state.haveMode && state.lastModeHurry != hurry;
-    const bool intervalElapsed = nowMs < state.lastPlanMs ||
-        (nowMs - state.lastPlanMs) >= config.replanIntervalMs;
+    using p::blood::Tick;
+    const auto tick = p::blood::sd_schedule(ego.handle, state.plannedCar, nowMs, state.lastTickMs, state.lastPlanMs,
+        config.replanIntervalMs, state.hasPlan, routeVersion != state.routeVersion,
+        forceReplan || (state.haveMode && state.lastModeHurry != hurry));
+    if (tick == Tick::Reset || tick == Tick::Invalid) state = {};
+    if (tick == Tick::Invalid) return out;
+    if (tick == Tick::Reroute) ResetLivePlanner(state);
+    state.lastTickMs = nowMs;
     const auto physics = p::WithVehicleProfile(p::AdmiralAxlePhysics(), ego.profile);
-    const bool replan = forceReplan || routeChanged || modeChanged || !state.hasPlan || intervalElapsed ||
-                        state.supervisor.NeedsReplan(ego, nowMs, config.trajectory, physics);
-    if (replan) {
-        const bool changedContext = routeChanged || modeChanged || forceReplan || nowMs < state.lastPlanMs;
-        const bool keepPreviousPlan = state.hasPlan && !changedContext;
-        if (nowMs < state.lastPlanMs) state.history.clear();
-        if (changedContext) state.follow = {};
+    if (tick != Tick::Preview || state.supervisor.NeedsReplan(ego, nowMs, config.trajectory, physics)) {
+        const bool keepPreviousPlan = tick == Tick::Replan || tick == Tick::Preview;
+        if (!keepPreviousPlan) state.follow = {};
         auto world = sampleWorld();
         state.frame = world.frame;
         state.supervisor.Observe(world);
@@ -103,6 +96,7 @@ PlannerRuntimeOutput StepPlanner(const p::Vehicle& ego, const std::function<p::W
             if (candidate.feasibility.firstDynamicCollisionS >= 0.f ||
                 candidate.feasibility.firstStaticCollisionS >= 0.f) ++state.contactRiskCount;
         }
+        state.plannedCar = ego.handle;
         state.lastPlanMs = nowMs;
         state.routeVersion = routeVersion;
         state.lastModeHurry = hurry;

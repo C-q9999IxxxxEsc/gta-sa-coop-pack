@@ -25,6 +25,8 @@ struct PlannerRuntimeState {
     planning::FollowState follow;
     std::vector<planning::WorldSnapshot> history;
     planning::SceneryMemory scenery; // survives a new route
+    int plannedCar{-1};
+    uint32_t lastTickMs{};
     uint32_t lastPlanMs{};
     uint32_t routeVersion{};
     uint32_t frame{};

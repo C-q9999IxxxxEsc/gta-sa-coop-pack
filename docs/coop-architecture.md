@@ -22,11 +22,11 @@ flowchart TD
         A["GTA + coop.asi<br/>Guest A"]
         B["GTA + coop.asi<br/>Other guests"]
     end
-    S <-->|ENet over UDP| A
-    S <-->|ENet over UDP| B
+    S <-->|ENet over UDP, TCP or ZeroTier| A
+    S <-->|ENet over UDP, TCP or ZeroTier| B
 ```
 
-The [server](../src/server/app/server/Server.cpp) assigns player IDs, handles joins, chat and world transfers, and relays game messages. GTA physics, AI and mission scripts run on clients. An invite code, direct LAN address or optional TURN relay changes [how a guest reaches the server](../src/server/features/internet/Internet.h), not which game owns an NPC.
+The [server](../src/server/app/server/Server.cpp) assigns player IDs, handles joins, chat and world transfers, and relays game messages. GTA physics, AI and mission scripts run on clients. ENet datagrams normally go over UDP. For a guest that UDP does not reach, the server also opens a TCP gate on the game port and a built-in ZeroTier node, and both carry the same datagrams. An invite code, direct LAN address, those gates or an optional TURN relay change [how a guest reaches the server](../src/server/features/internet/Internet.h), not which game owns an NPC.
 
 ## 2. Launch
 

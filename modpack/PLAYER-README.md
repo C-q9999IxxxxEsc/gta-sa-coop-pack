@@ -149,7 +149,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Instance.ps1 -Reset
 ## Diagnostics
 
 - Build identity: `instance\coop\modpack-build.json` and client/server startup logs.
-- Co-op: `instance\coop\coop.log`, `coop.old.log`, `crash.log`.
+- Co-op: `instance\coop\coop.log`, the three previous runs `coop.old.log`, `coop.old2.log` and `coop.old3.log`, and `crash.log`.
 - Directory limits adjuster: `%TEMP%\DirectoryLimits.log`.
 - Shopping loader: `%TEMP%\ShoppingDatCompatibility.log`.
 - Ped robbery mod: `%TEMP%\PedRobbery.log`.

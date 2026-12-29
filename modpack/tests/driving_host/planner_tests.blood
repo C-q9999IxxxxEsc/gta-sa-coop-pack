@@ -44,3 +44,7 @@ test "crossing-traffic" (seed: u64) { provide { std.sys.SystemProcess } { world(
 test "boxed-in" (seed: u64) { provide { std.sys.SystemProcess } { world("boxed-in", seed)? } }
 @tag("drive")
 test "beside-the-route" (seed: u64) { provide { std.sys.SystemProcess } { world("beside-the-route", seed)? } }
+
+// Meant to find failures, so ordinary runs leave it out: tools/test.py --survey gauntlet
+@tag("hard")
+test "gauntlet" (seed: u64) { provide { std.sys.SystemProcess } { world("gauntlet", seed)? } }

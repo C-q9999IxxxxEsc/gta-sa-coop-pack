@@ -124,3 +124,32 @@ pub fn test_beside(seed: u32) {
         check(b"arrives", drive(beside(mut r), Motion.default(), 0, 70, true).arrived)
     }
 }
+
+// The planner is expected to fail some of these. A failure counts only if a slow
+// driver that knows the course gets through the same world.
+@export("lab_case_gauntlet")
+pub fn test_gauntlet(seed: u32) {
+    provide { Native, Driver } {
+        let r = stream(seed)
+        let m = Motion.default()
+        let c = Course { gates: [Gate.default(); 6], n: 0 }
+        let hurry = input(b"hurry", pick(mut r, 0, 1))
+        let w = gauntlet(mut r, mut m, mut c)
+        let t = drive(w, m, hurry, 60, true)
+        if t.worst > -0.05 && t.arrived { return }
+        // Cars here never brake for us. One that runs into our standing car proves nothing.
+        if t.worst <= -0.05 && t.car != 0 && t.speed.abs() < 0.5 {
+            let _ = input(b"bumped", 1)
+            return
+        }
+        if !possible(w, m, c, 5.0) && !possible(w, m, c, 3.0) && !possible(w, m, c, 7.5) {
+            let _ = input(b"unfair", 1)
+            return
+        }
+        // 0 scenery, 1 the car ahead, 2 cross traffic
+        let _ = input(b"hit", if t.car == 0 { 0 } else if m.leader && t.car == 10 { 1 } else { 2 })
+        let _ = input(b"speed-cm", (100.0 * t.speed).to_i32())
+        check(b"no-contact", t.worst > -0.05)
+        check(b"arrives", t.arrived)
+    }
+}

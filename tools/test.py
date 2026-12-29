@@ -46,6 +46,7 @@ def main():
                         help="run generated native checks, optionally selecting a suite or property")
     action.add_argument("--mutations", nargs="?", const="", metavar="SUITE[/NAME]",
                         help="verify that generated checks detect isolated changes")
+    action.add_argument("--survey", metavar="TEST", help="run a self-driving property on every seed and count its failures, e.g. gauntlet")
     parser.add_argument("--seed", type=int, help="first property seed or network seed (default 0)")
     parser.add_argument("--trials", type=int, help="number of consecutive property seeds (default 128)")
     action.add_argument("--replay", type=Path, help="replay a capture file or run directory without GTA")
@@ -100,9 +101,9 @@ def main():
     if (args.shrink or args.dispatch_source or args.replay_source) and not args.replay:
         parser.error("--shrink and source overrides require --replay")
     generated = args.properties is not None or args.mutations is not None
-    if not generated and args.blood is None and (args.trials is not None or (args.seed is not None and not args.network)):
+    if not generated and args.blood is None and args.survey is None and (args.trials is not None or (args.seed is not None and not args.network)):
         parser.error("--trials requires generated checks; --seed requires generated checks or --network")
-    if args.replay or args.native is not None or args.list_native or args.changed or args.blood is not None or generated or args.diagnose:
+    if args.replay or args.native is not None or args.list_native or args.changed or args.blood is not None or args.survey or generated or args.diagnose:
         if (args.scenario or args.keep_open or args.repeat != 1 or args.instance or args.save or args.asi or
                 args.fair_police_asi or args.planner or args.record_ride):
             parser.error("offline actions don't take a live case or game options")
@@ -114,7 +115,13 @@ def main():
             return 0
         start = time.monotonic()
         with warm.exclusive():
-            if args.blood is not None and (args.blood or args.seed is not None or args.trials is not None):
+            if args.survey:
+                try:
+                    native.survey(args.survey, args.seed or 0, args.trials or 500)
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    parser.error(f"SETUP_ERROR: {exc}")
+                status = 0
+            elif args.blood is not None and (args.blood or args.seed is not None or args.trials is not None):
                 try:
                     native.blood_selection(args.blood, args.seed, args.trials)
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:

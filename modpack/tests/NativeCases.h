@@ -14,9 +14,12 @@ class NativeCases {
     unsigned seed = 0, trials = 128;
 
 public:
+    const bool survey; // report every trial instead of stopping at the first failure
+
     NativeCases(int argc, char** argv)
         : filter(argc > 1 ? argv[1] : ""), list(!std::strcmp(filter, "--list")),
-          exact(argc == 5 && !std::strcmp(filter, "--property")) {
+          exact(argc == 5 && (!std::strcmp(filter, "--property") || !std::strcmp(filter, "--survey"))),
+          survey(argc == 5 && !std::strcmp(filter, "--survey")) {
         if (exact) {
             filter = argv[2];
             seed = std::strtoul(argv[3], nullptr, 10);
@@ -35,7 +38,7 @@ public:
     // Slow checks can take fewer trials in an ordinary run; --property always runs what it was asked.
     template<class Run>
     void Batch(const char* name, unsigned ordinaryTrials, Run run) {
-        if (failed) return;
+        if (failed || (!exact && !list && !ordinaryTrials)) return; // only on request
         if (exact) {
             if (std::strcmp(filter, name) || !trials || trials > 10000) return;
             ++count;

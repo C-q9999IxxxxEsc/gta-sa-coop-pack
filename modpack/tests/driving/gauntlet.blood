@@ -1,0 +1,131 @@
+// Harder worlds: sharper bends, narrower gaps, clutter, a car that brakes hard
+// and cross traffic, all in one drive. Higher levels are harder.
+@derive(Copy, Default)
+pub struct Gate { pub at: f32, pub offset: f32 }
+
+@derive(Copy)
+pub struct Course { pub gates: [Gate; 6], pub n: u64 }
+
+// Middle of the free way, metres right of the lane centre. Straight for 4 m on
+// both sides of a gate, so that the whole car is through before it moves over.
+pub fn way(c: Course, station: f32) -> f32 {
+    let hold: f32 = 4.0
+    let from = Gate { at: 14.0, offset: 0.0 }
+    for i in 0..c.n {
+        let to = c.gates[i]
+        if station < to.at - hold {
+            let a = from.at + hold
+            let span = to.at - hold - a
+            if span <= 0.0 || station <= a { return from.offset }
+            return from.offset + (to.offset - from.offset) * (station - a) / span
+        }
+        if station <= to.at + hold { return to.offset }
+        from = to
+    }
+    from.offset
+}
+
+pub fn gauntlet(mut r: Stream, mut m: Motion, mut c: Course) -> World needs { Report, Math } {
+    let hard = input(b"level", pick(mut r, 1, 5)).to_f32()
+    let w = road(mut r, 0.15 + 0.2 * hard, 0.03 * hard, 6, 30, 50)
+    let leads = input(b"leader", pick(mut r, 0, 1)) != 0
+    let crosses = input(b"crossing", pick(mut r, 0, 1)) != 0
+    if leads {
+        m.leader = true
+        m.along = real(mut r, 40.0, 48.0)
+        m.speed = pick(mut r, 6, 14).to_f32()
+        m.start = real(mut r, 0.5, 5.0)
+        m.brake = 4.0 + 0.8 * hard
+        car(mut w, m.along, 0.0, 0.0, m.speed, true)
+    }
+    let shift: f32 = if leads { 0.0 } else { 0.5 + 0.7 * hard } // the leader drives in the middle
+    let width: f32 = 4.9 - 0.42 * hard + real(mut r, 0.0, 0.4)
+    let _ = input(b"width-cm", (100.0 * width).to_i32())
+    let gates: i32 = 0
+    for i in 0..6 {
+        let station = 50.0 + 22.0 * i.to_f32() + real(mut r, 0.0, 4.0)
+        let kind = pick(mut r, 0, 2)
+        let offset = real(mut r, -shift, shift)
+        if kind == 0 { continue }
+        c.gates[c.n] = Gate { at: station, offset: offset }
+        c.n += 1
+        if kind == 1 {
+            // a wall with one opening
+            solid(mut w, station, offset - (width / 2.0 + 5.0), 0.0, 5.0, 0.2, 1.0)
+            solid(mut w, station, offset + (width / 2.0 + 5.0), 0.0, 5.0, 0.2, 1.0)
+            gates += 1
+        } else {
+            // something turned any way on one side of the free way
+            let x = real(mut r, 0.2, 1.2)
+            let y = real(mut r, 0.2, 1.2)
+            let side: f32 = if pick(mut r, 0, 1) != 0 { 1.0 } else { -1.0 }
+            solid(mut w, station, offset + side * (width / 2.0 + Math.length(x, y)), real(mut r, -1.5, 1.5), x, y, 0.8)
+        }
+    }
+    let _ = input(b"gates", gates)
+    let _ = input(b"clutter", c.n.to_i32() - gates)
+    if crosses {
+        m.crossing = true
+        let speed = input(b"other", pick(mut r, 5, 7 + 2 * hard.to_i32())).to_f32()
+        let q = at(w, 63.0 + 22.0 * pick(mut r, 0, 3).to_f32(), 0.0) // between two gates
+        let side: f32 = if pick(mut r, 0, 1) != 0 { 1.0 } else { -1.0 }
+        let first = real(mut r, 10.0, 70.0)
+        for i in 0..6 {
+            let d = -side * (first + (4.2 - 0.4 * hard) * i.to_f32() * speed)
+            let p = q
+            p.x += Math.cos(q.heading) * d
+            p.y += Math.sin(q.heading) * d
+            w.cars[w.nc] = vehicle(p, 10 + w.nc.to_i32(), -side * 1.57079632679, speed)
+            w.nc += 1
+        }
+    }
+    w
+}
+
+// Can anybody do it? Stop, let the traffic go, then follow the free way at
+// walking pace. It knows the course, so it proves a way exists, no more.
+pub fn possible(world: World, motion: Motion, c: Course, reach: f32) -> bool needs { Driver, Math } {
+    let w = world
+    let m = motion
+    load(w, 0)
+    let goal = w.nodes[w.n - 1]
+    let trip = Trip { worst: 99.0, arrived: false, frontal: false, car: 0, speed: 0.0 }
+    let tick = Tick.default()
+    let station: f32 = 12.0
+    for i in 0..3500 {
+        // Nearest station, never backwards.
+        let best: f32 = 1000000.0
+        let from = station
+        for k in 0..41 {
+            let s = from + 0.25 * k.to_f32() // the lane jumps sideways where two links meet
+            let q = at(w, s, way(c, s))
+            let d = Math.length(q.x - w.ego.x, q.y - w.ego.y)
+            if d < best {
+                best = d
+                station = s
+            }
+        }
+        let ahead = station + reach
+        let q = at(w, ahead, way(c, ahead))
+        let dx = q.x - w.ego.x
+        let dy = q.y - w.ego.y
+        let sn = Math.sin(w.ego.heading)
+        let cs = Math.cos(w.ego.heading)
+        let left = -(dx * cs + dy * sn)
+        let bend = 2.0 * left / (dx * dx + dy * dy)
+        let wheel = Math.angle(bend * 3.48, 1.0)
+        if wheel > 0.52 { wheel = 0.52 }
+        if wheel < -0.52 { wheel = -0.52 }
+        let target: f64 = if i < 750 { 0.0 } else { 2.5 }
+        let error = target - tick.speed
+        if i == 0 { error = -1.0 }
+        let gas: f64 = if error > 0.0 { if error > 1.0 { 0.5 } else { 0.5 * error } } else { 0.0 }
+        let brake: f64 = if i < 750 { 1.0 } else if error < -0.5 { 0.3 } else { 0.0 }
+        Driver.steer(0.04, wheel.to_f64(), gas, brake, mut w.ego, mut tick)
+        advance(mut w, mut m, 0.04)
+        audit(w, tick.speed, mut trip)
+        if trip.worst < -0.05 { return false }
+        if Math.length(w.ego.x - goal.x, w.ego.y - goal.y) < 18.0 { return true }
+    }
+    false
+}

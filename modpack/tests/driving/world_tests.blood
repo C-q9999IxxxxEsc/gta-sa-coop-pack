@@ -68,3 +68,23 @@ test "straight motion agrees with path and rollout checks" (seed: u64, mut t: st
         trajectory(ego, 0, 1, [s, end])
     }
 }
+
+@tag("generator")
+test "the free way passes through the middle of every gate" (seed: u64) {
+    provide { VmChecks } {
+        let r = stream(seed.to_u32())
+        let m = Motion.default()
+        let c = Course { gates: [Gate.default(); 6], n: 0 }
+        let w = gauntlet(mut r, mut m, mut c)
+        for i in 0..c.n {
+            assert way(c, c.gates[i].at) == c.gates[i].offset
+            // Nothing solid at the gate touches a car driving straight along the lane there.
+            let q = vehicle(at(w, c.gates[i].at, c.gates[i].offset), 1, 0.0, 0.0)
+            for j in 0..w.ns {
+                if Math.length(w.solids[j].x - q.x, w.solids[j].y - q.y) < 12.0 && w.solids[j].hx == 5.0 {
+                    assert gap(footprint(q), obstacle(w.solids[j])) > 0.1
+                }
+            }
+        }
+    }
+}

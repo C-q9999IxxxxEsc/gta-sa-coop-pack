@@ -74,6 +74,8 @@ extern "C" void lab_open(const p::Vec3* nodes, size_t count, int lanes, int oppo
     s.hurry = hurry;
     s.world.coverage = {100, 60, 60, false};
     s.initial = *ego;
+    s.state = {}; // a second drive of the same world starts afresh
+    s.car = {};
     s.world.ego = Car(*ego);
     s.config = selfdrive::MakePlannerConfig({}, hurry);
     s.physics = p::WithVehicleProfile(p::AdmiralAxlePhysics(), s.world.ego.profile);
@@ -105,10 +107,9 @@ extern "C" void lab_scene(const Body* cars, size_t nc, const Body* people, size_
     }
 }
 
-extern "C" void lab_step(unsigned ms, float dt, Body* q, Tick* out) {
+static void Move(const p::ControlInput& c, float dt, Body* q, Tick* out) {
     auto& s = *active;
     auto& ego = s.world.ego;
-    const auto c = s.Plan(ms).control;
     auto& car = s.car;
     car = p::SimulateAxles(car, c, s.physics, dt);
     *out = {c.steerRad, c.gas, c.brake, car.speedMps};
@@ -126,6 +127,16 @@ extern "C" void lab_step(unsigned ms, float dt, Body* q, Tick* out) {
     ego.gas = float(c.gas);
     ego.brake = float(c.brake);
     ego.gear = car.gear;
+}
+
+extern "C" void lab_step(unsigned ms, float dt, Body* q, Tick* out) { Move(active->Plan(ms).control, dt, q, out); }
+
+extern "C" void lab_steer(float dt, double wheel, double gas, double brake, Body* q, Tick* out) {
+    p::ControlInput c;
+    c.steerRad = wheel;
+    c.gas = gas;
+    c.brake = brake;
+    Move(c, dt, q, out);
 }
 
 struct Decision { int mode, chosen; float cost; };

@@ -28,11 +28,12 @@ pub fn mixed(mut r: Stream) -> World needs { Report, Math } {
     w
 }
 
-@derive(Default)
+@derive(Copy, Default)
 pub struct Motion {
     pub leader: bool, pub crossing: bool, pub loose: bool, pub slides: bool
     pub clock: f32, pub along: f32, pub speed: f32, pub start: f32
     pub home: Body, pub side: f32, pub out: f32, pub friction: f32
+    pub brake: f32 // how hard the leader stops
 }
 
 pub fn journey(mut r: Stream, mut motion: Motion) -> World needs { Report, Math } {
@@ -59,6 +60,7 @@ pub fn journey(mut r: Stream, mut motion: Motion) -> World needs { Report, Math 
         }
     } else if kind == 6 {
         motion.leader = true
+        motion.brake = 4.0
         motion.along = d
         motion.speed = pick(mut r, 5, 12).to_f32()
         motion.start = real(mut r, 0.5, 2.0)

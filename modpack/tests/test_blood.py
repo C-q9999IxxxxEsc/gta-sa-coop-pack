@@ -23,7 +23,14 @@ class DrivingLabTests(unittest.TestCase):
         # The default native batch covers seeds 0..127 at most. Exercise a
         # separate seed via Blood's own test runner, including its process ABI.
         native.binary('self_driving', native.suites()['self_driving'])
-        blood_tests.planner_tests('--seed', '128')
+        blood_tests.planner_tests('--seed', '128', '--skip-tag', 'hard')
+
+    def test_survey_reports_every_seed(self):
+        rows = native.survey('gauntlet', 0, 8)
+        self.assertEqual([r['seed'] for r in rows], list(range(8)))
+        self.assertTrue(all(1 <= r['inputs']['level'] <= 5 for r in rows))
+        with self.assertRaises(ValueError):
+            native.survey('typo', 0, 1)
 
     def test_registered_properties_and_last_seed(self):
         suite = native.suites()['self_driving']

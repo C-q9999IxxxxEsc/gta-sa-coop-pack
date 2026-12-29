@@ -34,7 +34,7 @@ pub fn native_clear(xs: [Sample], parts: [Body]) {
 pub fn clear(xs: [Sample], parts: [Body]) needs { Report, Math } {
     check(b"chosen-has-samples", xs.len() != 0)
     if parts.len() == 0 { return }
-    let boxes = [obstacle(parts[0]); 9]
+    let boxes = [obstacle(parts[0]); 16]
     for i in 1..parts.len() { boxes[i] = obstacle(parts[i]) }
     let worst: f64 = 99.0
     for i in 1..xs.len() {

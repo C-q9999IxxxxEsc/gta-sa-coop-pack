@@ -10,6 +10,8 @@ pub extern service Driver {
     fn open(nodes: [Node], lanes: i32, opposite: i32, ego: Body, hurry: i32) = "lab_open"
     fn scene(cars: [Body], people: [Body], solids: [Body]) = "lab_scene"
     fn step(ms: u32, dt: f32, mut ego: Body, mut tick: Tick) = "lab_step"
+    // The same car and physics without the planner.
+    fn steer(dt: f32, wheel: f64, gas: f64, brake: f64, mut ego: Body, mut tick: Tick) = "lab_steer"
 }
 
 pub fn load(w: World, hurry: i32) needs { Driver } {
@@ -21,22 +23,23 @@ pub fn scene(w: World) needs { Driver } {
     Driver.scene(w.cars[0..w.nc], w.people[0..w.np], w.solids[0..w.ns])
 }
 
-priv fn clamp(x: f32, hi: f32) -> f32 {
+pub fn clamp(x: f32, hi: f32) -> f32 {
     if x < 0.0 { 0.0 } else if x > hi { hi } else { x }
 }
 
-priv fn advance(mut w: World, mut m: Motion, dt: f32) needs { Math } {
+pub fn advance(mut w: World, mut m: Motion, dt: f32) needs { Math } {
     m.clock += dt
     if m.crossing {
         for i in 0..w.nc {
             w.cars[i].x += w.cars[i].vx * dt
             w.cars[i].y += w.cars[i].vy * dt
         }
-    } else if m.leader {
+    }
+    if m.leader {
         // Stop for five seconds, then accelerate. Average the lane centre on
         // both sides of the link boundary to avoid a lateral jump.
         let t = m.clock - m.start
-        let v = clamp(if t < 5.0 { m.speed - 4.0 * t } else { 3.0 * (t - 5.0) }, m.speed)
+        let v = clamp(if t < 5.0 { m.speed - m.brake * t } else { 3.0 * (t - 5.0) }, m.speed)
         m.along += v * dt
         let a = at(w, m.along - 4.0, 0.0)
         let b = at(w, m.along, 0.0)
@@ -68,12 +71,38 @@ priv fn advance(mut w: World, mut m: Motion, dt: f32) needs { Math } {
 }
 
 @derive(Default)
-pub struct Trip { pub worst: f64, pub arrived: bool, pub frontal: bool }
+pub struct Trip { pub worst: f64, pub arrived: bool, pub frontal: bool, pub car: i32, pub speed: f64 } // closest car, 0 for scenery; our speed then
+
+pub fn audit(w: World, speed: f64, mut trip: Trip) needs { Math } {
+    let me = footprint(w.ego)
+    for i in 0..w.ns {
+        let q = w.solids[i]
+        let part = obstacle(q)
+        if !level(me, part) { continue }
+        let d = gap(me, part)
+        if d < trip.worst {
+            trip.worst = d
+            trip.car = 0
+            trip.speed = speed
+        }
+        if d < -0.05 && (part.y - me.y) * me.c - (part.x - me.x) * me.s > me.hy * 0.5 && speed > Math.length(q.vx, q.vy).to_f64() {
+            trip.frontal = true
+        }
+    }
+    for i in 0..w.nc {
+        let d = gap(me, footprint(w.cars[i]))
+        if d < trip.worst {
+            trip.worst = d
+            trip.car = w.cars[i].handle
+            trip.speed = speed
+        }
+    }
+}
 
 pub fn drive(move w: World, move m: Motion, hurry: i32, seconds: u32, stop: bool) -> Trip needs { Driver, Report, Math } {
     load(w, hurry)
     let goal = w.nodes[w.n - 1]
-    let trip = Trip { worst: 99.0, arrived: false, frontal: false }
+    let trip = Trip { worst: 99.0, arrived: false, frontal: false, car: 0, speed: 0.0 }
     let tick = Tick.default()
     let ms: u32 = 0
     while ms < seconds * 1000 {
@@ -83,21 +112,7 @@ pub fn drive(move w: World, move m: Motion, hurry: i32, seconds: u32, stop: bool
             advance(mut w, mut m, 0.04)
             scene(w)
         }
-        let me = footprint(w.ego)
-        for i in 0..w.ns {
-            let q = w.solids[i]
-            let part = obstacle(q)
-            if !level(me, part) { continue }
-            let d = gap(me, part)
-            if d < trip.worst { trip.worst = d }
-            if d < -0.05 && (part.y - me.y) * me.c - (part.x - me.x) * me.s > me.hy * 0.5 && tick.speed > Math.length(q.vx, q.vy).to_f64() {
-                trip.frontal = true
-            }
-        }
-        for i in 0..w.nc {
-            let d = gap(me, footprint(w.cars[i]))
-            if d < trip.worst { trip.worst = d }
-        }
+        audit(w, tick.speed, mut trip)
         if stop && trip.worst < -0.05 { break }
         if Math.length(w.ego.x - goal.x, w.ego.y - goal.y) < 18.0 {
             trip.arrived = true

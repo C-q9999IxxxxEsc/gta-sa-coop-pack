@@ -18,9 +18,9 @@ pub struct World {
     pub nodes: [Node; 7], pub n: u64
     pub lanes: i32, pub opposite: i32, pub lane: i32
     pub ego: Body
-    pub cars: [Body; 5], pub nc: u64
+    pub cars: [Body; 8], pub nc: u64
     pub people: [Body; 2], pub np: u64
-    pub solids: [Body; 9], pub ns: u64
+    pub solids: [Body; 16], pub ns: u64
 }
 
 // Use the very same libm as the native driver: even a one-ulp change in a
@@ -116,8 +116,8 @@ pub fn solid(mut w: World, along: f32, right: f32, turn: f32, x: f32, y: f32, z:
 
 pub fn road(mut r: Stream, turn: f32, grade: f32, n: u64, lo: i32, hi: i32) -> World needs { Report, Math } {
     let w = World { nodes: [Node.default(); 7], n: n, lanes: 0, opposite: 0, lane: 0,
-                    ego: Body.default(), cars: [Body.default(); 5], nc: 0,
-                    people: [Body.default(); 2], np: 0, solids: [Body.default(); 9], ns: 0 }
+                    ego: Body.default(), cars: [Body.default(); 8], nc: 0,
+                    people: [Body.default(); 2], np: 0, solids: [Body.default(); 16], ns: 0 }
     let q = Node { x: real(mut r, -2500.0, 2500.0), y: real(mut r, -2500.0, 2500.0), z: real(mut r, 0.0, 60.0) }
     w.lanes = input(b"lanes", pick(mut r, 1, 3))
     w.opposite = input(b"opposite", pick(mut r, 0, 2))

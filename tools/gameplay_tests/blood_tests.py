@@ -45,12 +45,13 @@ def catalog():
 
     decisions = names('--tag', 'decision')
     drives = names('--tag', 'drive')
-    if decisions & drives or decisions | drives != names():
-        raise ValueError('Every driving_host test must have exactly one of @tag("decision") or @tag("drive")')
+    hard = names('--tag', 'hard')  # only on request
+    if len(decisions) + len(drives) + len(hard) != len(names()) or decisions | drives | hard != names():
+        raise ValueError('Every driving_host test must have exactly one of @tag("decision"), "drive" or "hard"')
     declarations, rows = [], []
-    for name in sorted(decisions) + sorted(drives):
+    for name in sorted(decisions) + sorted(drives) + sorted(hard):
         symbol = 'lab_case_' + name.replace('-', '_')
-        count = 128 if name in decisions else 24 if name == 'journey' else 8
+        count = 128 if name in decisions else 0 if name in hard else 24 if name == 'journey' else 8
         declarations.append(f'extern "C" void {symbol}(unsigned);')
         rows.append(f'    {{"property-{name}", {symbol}, {count}}},')
     header.parent.mkdir(exist_ok=True)
@@ -81,3 +82,32 @@ def planner_tests(*args):
     blood = build.blood_driver.executable()
     check(blood, HOST)
     subprocess.run([blood, 'test', '--engine', 'native', '--offline', *args], cwd=HOST, env=host_env(), check=True)
+
+
+def survey(exe, case, seed, trials):
+    """Run every world, also after a failure, and count what goes wrong where."""
+    raw = subprocess.run([exe, '--survey', 'property-' + case, str(seed), str(trials)], capture_output=True, text=True)
+    rows = [json.loads(line) for line in raw.stdout.splitlines()]
+    if raw.returncode or not rows or rows.pop() != dict(case='property-' + case, seed=seed, trials=trials) \
+            or [r['seed'] for r in rows] != list(range(seed, seed + trials)):
+        raise ValueError(f'No complete survey of {case!r}: {raw.stderr[-300:]}')
+    failed = [r for r in rows if r['assertion']]
+    unfair, bumped = (sum(k in r['inputs'] for r in rows) for k in ('unfair', 'bumped'))
+    print(f'{case}: {len(failed)} of {trials} worlds failed ({100 * len(failed) / trials:.1f}%)'
+          + (f', {unfair} left out because the reference driver failed too' if unfair else '')
+          + (f', {bumped} left out because a car ran into ours while it stood still' if bumped else ''))
+    keys = sorted({k for r in rows for k, v in r['inputs'].items()} - {'ms', 'gap-mm', 'unfair', 'bumped', 'hit', 'speed-cm'})
+    for key in keys:
+        values = sorted({r['inputs'][key] for r in rows if key in r['inputs']})
+        if 1 < len(values) <= 7:
+            rates = []
+            for value in values:
+                part = [r for r in rows if r['inputs'].get(key) == value]
+                rates.append(f"{value}: {sum(bool(r['assertion']) for r in part)}/{len(part)}")
+            print(f'  {key:9}', '  '.join(rates))
+    for r in failed:
+        i = r['inputs']
+        what = ('scenery', 'car ahead', 'cross traffic')[i['hit']] if r['assertion'] == 'no-contact' and 'hit' in i else ''
+        print(f"  seed {r['seed']}: {r['assertion']} {what} at {i.get('ms', 0) / 1000:.1f} s, "
+              + ', '.join(f'{k} {i[k]}' for k in ('gap-mm', 'speed-cm', 'level') if k in i))
+    return rows

@@ -199,6 +199,11 @@ def select(catalog, query):
     raise ValueError(f"No native suite or case matches {query!r}; use --list-native")
 
 
+def survey(case, seed, trials):
+    from . import blood_tests
+    return blood_tests.survey(binary('self_driving', suites()['self_driving']), case, seed, trials)
+
+
 def blood_selection(pattern, seed, trials):
     """Leave filtering, execution and reproduction to Blood's test runner."""
     from . import blood_tests

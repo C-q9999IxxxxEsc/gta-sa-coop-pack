@@ -35,7 +35,7 @@ void DrivingProperties(NativeCases& cases) {
         std::atomic<size_t> first{count};
         std::vector<Result> results(count);
         selfdrive::planning::batch::Run(count, 1, [&](size_t i, size_t) {
-            if (i >= first.load()) return;
+            if (!cases.survey && i >= first.load()) return;
             current = &results[i];
             RunTrial(c.test, seed + i);
             current = nullptr;
@@ -44,6 +44,15 @@ void DrivingProperties(NativeCases& cases) {
                 while (i < old && !first.compare_exchange_weak(old, i)) {}
             }
         });
+        if (cases.survey) {
+            for (size_t i = 0; i < count; ++i) {
+                const auto& f = results[i];
+                Property trial(seed + i);
+                for (auto& [key, value] : f.inputs) trial.Input(key.c_str(), value);
+                trial.Report(c.name, seed + i, {f.assertion.c_str(), f.expected, f.actual});
+            }
+            return true;
+        }
         if (first == count) return true;
         const auto i = first.load();
         Property trial(seed + i);

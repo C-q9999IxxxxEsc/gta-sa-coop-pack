@@ -1,0 +1,16 @@
+{
+  "name": "entrances",
+  "native": {
+    "sources": ["WayOut.cpp"],
+    "named": true,
+    "mutations": {
+      "require-linked-way-out": {
+        "source": "WayOut.cpp",
+        "case": "property-open-entrance-is-a-way-out",
+        "assertion": "no-repair-with-open-entrance",
+        "before": "if (d.flags & kEnableAccess) return out;",
+        "after": "if ((d.flags & kEnableAccess) && d.link >= 0) return out;"
+      }
+    }
+  }
+}

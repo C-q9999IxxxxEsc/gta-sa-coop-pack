@@ -14,6 +14,7 @@
 #include "entities/mission/Mission.h"
 #include "entities/session/Flow.h"
 #include "entities/session/Overlay.h"
+#include "features/entrances/WayOut.h"
 #include "common/lib/util/Util.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/game/Game.h"
@@ -61,8 +62,9 @@ void KeepWayOut(CPoolHeader* pool) {
 // keeps every entrance's flags and link. Till 18.11 a partner's game put the host's flags of that house's door (shut until
 // the house is bought) on its way out, the two having one name (the G_ENEX handler), and the co-op save made so kept it
 // shut for good: a guess by the code, no such save was seen. The game's scripts shut no house their player stands in but in
-// a mission (every SWITCH_ENTRY_EXIT of main.scm read), so with no way out open and linked by him the shut one is opened,
-// and one that lost its link gets the door of its name back (CEntryExitManager::Update shows and takes only a linked one).
+// a mission (every SWITCH_ENTRY_EXIT of main.scm read), so with no way out open by him the shut one is opened, and a shut
+// one without a link gets the door of its name back (WayOut.cpp). An open one counts as a way out with no link: both of
+// the Verdant Meadows house's are so in a normal save, and linking them took the exit away (29.12).
 void OpenLockedHouse(CPoolHeader* pool) {
     static uint64_t since = 0;
     CPlayerPed* me = FindPlayerPed(0);
@@ -77,32 +79,25 @@ void OpenLockedHouse(CPoolHeader* pool) {
     since = NowMs();
     CVector p = me->GetPosition();
     auto link = [&](int i) -> uintptr_t& { return Ref<uintptr_t>(Entry(pool, i) + 0x38); };  // m_pLink
-    std::vector<int> closed;
+    std::vector<entrances::Door> doors(pool->size);
     for (int i = 0; i < pool->size; ++i) {
-        if (pool->byteMap[i] < 0 || Ref<int8_t>(Entry(pool, i) + 0x32) != area) continue;  // m_nArea
-        float x, y;
-        Center(Entry(pool, i), x, y);
-        if (std::fabs(x - p.x) > 60.0f || std::fabs(y - p.y) > 60.0f) continue;  // another house of this interior's number
-        // An open one is a way out, linked or not: the Verdant Meadows house (DESHOUS) has both of its entrances unlinked
-        // in a normal save, and CJ walks out of it. Linking its way out to the door took the marker and the exit away
-        // (29.12, pack merge of 0.3.6.1).
-        if (*Flags(pool, i) & 0x4000) return;
-        closed.push_back(i);
+        if (pool->byteMap[i] < 0) continue;
+        entrances::Door& d = doors[i];
+        d.used = true;
+        std::memcpy(d.name, (const void*)Entry(pool, i), 8);
+        d.area = Ref<int8_t>(Entry(pool, i) + 0x32);  // m_nArea
+        Center(Entry(pool, i), d.x, d.y);
+        d.flags = *Flags(pool, i);
+        d.link = link(i) ? (int)((link(i) - (uintptr_t)pool->objects) / 0x3C) : -1;
     }
-    for (int i : closed) {
-        int door = -1, doors = 0;
-        for (int k = 0; k < pool->size; ++k)
-            if (pool->byteMap[k] >= 0 && k != i && Ref<int8_t>(Entry(pool, k) + 0x32) == 0 &&
-                !_strnicmp((const char*)Entry(pool, i), (const char*)Entry(pool, k), 8))
-                door = k, ++doors;
-        bool relink = !link(i) && doors == 1 && *(const char*)Entry(pool, i);
-        if (!link(i) && !relink) continue;
-        LOGW("Interior %d has no way out: entrance %d (%.8s) %s%s, opened again", area, i, (const char*)Entry(pool, i),
-             (*Flags(pool, i) & 0x4000) ? "open" : "shut", relink ? " and without its door" : "");
-        *Flags(pool, i) |= 0x4000;  // ENABLE_ACCESS
-        if (!relink) continue;
-        link(i) = Entry(pool, door);
-        if (!link(door)) link(door) = Entry(pool, i);
+    for (const entrances::Repair& r : entrances::PlanWayOut(doors, area, p.x, p.y)) {
+        LOGW("Interior %d has no way out: entrance %d (%.8s) %s%s, opened again", area, r.index,
+             (const char*)Entry(pool, r.index), (*Flags(pool, r.index) & 0x4000) ? "open" : "shut",
+             r.linkTo >= 0 ? " and without its door" : "");
+        *Flags(pool, r.index) |= 0x4000;  // ENABLE_ACCESS
+        if (r.linkTo < 0) continue;
+        link(r.index) = Entry(pool, r.linkTo);
+        if (r.backLink) link(r.linkTo) = Entry(pool, r.index);
     }
 }
 

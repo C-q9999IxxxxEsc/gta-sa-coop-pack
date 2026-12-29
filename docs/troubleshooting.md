@@ -30,6 +30,8 @@ The pack's `vorbisFile.dll` uses the Windows short path for both the working dir
 
 Search `coop.log` for `In interior` and `has no way out`. In a normal save both entrances of the Verdant Meadows house (`DESHOUS`, interior 10, near 420,2536) are open (`flags 4004`) with `link -1`, and CJ walks out of it. `OpenLockedHouse` in `src/client/features/entrances/Entrances.cpp` must treat any open entrance of the player's interior as a way out. Upstream 0.3.6.1 only accepted linked ones. It then linked the way out to the door (`... open and without its door, opened again`), which removed the marker and the exit. Repair links only for an entrance that is really shut.
 
+The decision is in `WayOut.cpp`. Check it offline with `python tools/test.py --native entrances` and `python tools/test.py --mutations entrances`, where `require-linked-way-out` restores the upstream condition. `python tools/test.py entrances/verdant-meadows-house --game` sets both entrances open and unlinked with CJ inside, checks that they stay that way for 7 s, then walks CJ out through the unlinked way out. With the upstream condition it fails at `left-alone`.
+
 ## NPCs standing still after a scripted task (1.0 US)
 
 A scripted task can **replace** the task in its slot. GTA deletes the old task and does not restore it when the script finishes. Check all five primary slots on the owning client before assignment, during the response and after it ends. `ActivePrimaryTaskType` reports only the first occupied slot.

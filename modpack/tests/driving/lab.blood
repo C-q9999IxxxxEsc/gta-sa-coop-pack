@@ -1,0 +1,31 @@
+// The host supplies storage and output, not verdicts. Never unwind through the C ABI.
+// A trial has no shared mutable state. Inputs are small integer diagnostics; the
+// seed, not this partial list, is the complete reproducer.
+pub extern service Report {
+    fn register(catalog: u32, name: std.ffi.CStr, id: u32, count: u32) = "lab_register"
+    fn input(key: std.ffi.CStr, value: i32) = "lab_input"
+    fn mismatch(label: std.ffi.CStr, expected: i32, actual: i32) = "lab_mismatch"
+}
+
+pub fn input(key: std.ffi.CStr, value: i32) -> i32 needs { Report } {
+    Report.input(key, value)
+    value
+}
+
+pub fn check(label: std.ffi.CStr, ok: bool) needs { Report } {
+    if !ok { Report.mismatch(label, 1, 0) }
+}
+
+// A non-wrapping seed interval, independent of how workers claim its indices.
+@export("lab_valid")
+pub fn valid(seed: u32, trials: u32) -> u32 {
+    if trials == 0 || trials > 10000 || seed > 0xffffffff - (trials - 1) { return 0 }
+    1
+}
+
+test "one last seed is legal, wrapping and empty selections are not" {
+    assert valid(4294967295, 1) == 1
+    assert valid(4294967295, 2) == 0
+    assert valid(0, 0) == 0
+    assert valid(0, 10001) == 0
+}

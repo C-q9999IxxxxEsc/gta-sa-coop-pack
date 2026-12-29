@@ -1,0 +1,4 @@
+Package {
+    name: "lab",
+    ffi: Ffi { symbols: ["lab_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

@@ -1,0 +1,45 @@
+// One MT19937 stream per trial, including the old inclusive modulo mapping.
+// Twist on demand: most worlds only consume the first ~60 words.
+pub struct Stream {
+    pub words: [u32; 624]
+    pub index: u64
+}
+
+pub fn stream(seed: u32) -> Stream {
+    let r = Stream { words: [0; 624], index: 0 }
+    r.words[0] = seed
+    for i in 1..624 {
+        let x = r.words[i - 1]
+        r.words[i] = (x ^ (x >> 30)).wrapping_mul(1812433253).wrapping_add(i.to_u32())
+    }
+    r
+}
+
+pub fn draw(mut r: Stream) -> u32 {
+    let i = r.index
+    r.index = (i + 1) % 624
+    let pair = (r.words[i] & 0x80000000) | (r.words[r.index] & 0x7fffffff)
+    let y = r.words[(i + 397) % 624] ^ (pair >> 1)
+    if (pair & 1) != 0 { y = y ^ 0x9908b0df }
+    r.words[i] = y
+    y = y ^ (y >> 11)
+    y = y ^ ((y << 7) & 0x9d2c5680)
+    y = y ^ ((y << 15) & 0xefc60000)
+    y ^ (y >> 18)
+}
+
+pub fn pick(mut r: Stream, lo: i32, hi: i32) -> i32 {
+    lo + (draw(mut r) % (hi - lo + 1).to_u32()).to_i32()
+}
+
+pub fn real(mut r: Stream, lo: f32, hi: f32) -> f32 {
+    lo + (hi - lo) * pick(mut r, 0, 10000).to_f32() * 0.0001
+}
+
+test "standard MT sequence including the second twist" {
+    let r = stream(5489)
+    assert draw(mut r) == 3499211612
+    assert draw(mut r) == 581869302
+    for _ in 2..1000 { let _ = draw(mut r) }
+    assert draw(mut r) == 2500741117
+}

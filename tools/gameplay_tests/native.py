@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 from . import manifests
 
@@ -23,7 +24,36 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def compile_cached(name, sources, includes, *, dll=False, optimized=False):
+def cached_object(source, flags, stamps, hashes):
+    """Share translation units across tools, never across different compiler inputs."""
+    key = hashlib.sha256(json.dumps([str(source), flags, stamps]).encode()).hexdigest()
+    directory = OUT / 'objects' / key
+    directory.mkdir(parents=True, exist_ok=True)
+    record = directory / 'inputs.json'
+    if record.exists():
+        previous = json.loads(record.read_text())
+        obj = directory / previous['object']
+        if obj.exists() and all(hashes.get(path) == value if path in hashes else
+                                Path(path).is_file() and digest(Path(path)) == value
+                                for path, value in previous['files'].items()):
+            return obj, previous['files']
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        obj = Path(tmp) / 'unit.o'
+        src, rc, output, _ = build.compile_one(str(source), obj, flags, False)
+        if rc:
+            raise RuntimeError(f'Failed to compile {src}\n{output}')
+        paths = {source, *(ROOT / p for p in build.parse_depfile(obj.with_suffix('.d').read_text()))}
+        files = {str(p): digest(p) for p in sorted(paths)}
+        target = directory / (digest(obj) + '.o')
+        if not target.exists():
+            obj.replace(target)
+        index = Path(tmp) / 'inputs.json'
+        index.write_text(json.dumps(dict(object=target.name, files=files)))
+        index.replace(record)
+        return target, files
+
+
+def compile_cached(name, sources, includes, *, dll=False, optimized=False, extra_objects=()):
     """Track content, including transitive project headers, even across git checkouts."""
     compiler = build.CXX
     directory = OUT / name
@@ -34,26 +64,23 @@ def compile_cached(name, sources, includes, *, dll=False, optimized=False):
     # llvm-mingw's named compiler is a tiny wrapper around the versioned clang and DLL.
     tools = [compiler, *compiler.parent.glob("clang-*.exe"), compiler.with_name("libclang-cpp.dll")]
     stamps = [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in sorted(tools) if p.exists()]
-    driver = build.blood_driver.objects(sources, build.CC)
+    driver = [*build.blood_driver.objects(sources, build.CC), *extra_objects]
     signature = [stamps, flags, link, *map(str, sources), *map(str, driver)]
     manifest = directory / "inputs.json"
     previous = json.loads(manifest.read_text()) if manifest.exists() else {}
-    if binary.exists() and previous.get("command") == signature and all(
-        Path(p).is_file() and digest(Path(p)) == value for p, value in previous["files"].items()
-    ):
+    hashes = {p: digest(Path(p)) for p in previous.get('files', {}) if Path(p).is_file()}
+    if binary.exists() and previous.get('command') == signature and hashes == previous['files']:
         return binary
     manifest.unlink(missing_ok=True)
-    objects = [directory / f"{i}.o" for i in range(len(sources))]
-    inputs = set(sources)
+    objects, inputs = [], {}
     with ThreadPoolExecutor() as pool:
-        jobs = [pool.submit(build.compile_one, str(src), obj, flags, False) for src, obj in zip(sources, objects)]
-        for job, obj in zip(jobs, objects):
-            src, rc, output, _ = job.result()
-            if rc:
-                raise RuntimeError(f"Failed to compile {src}\n{output}")
-            inputs.update(ROOT / p for p in build.parse_depfile(obj.with_suffix(".d").read_text()))
+        jobs = [pool.submit(cached_object, src, flags, stamps, hashes) for src in sources]
+        for job in jobs:
+            obj, files = job.result()
+            objects.append(obj)
+            inputs.update(files)
     subprocess.run([compiler, *objects, *driver, *link, "-o", binary], cwd=ROOT, check=True)
-    manifest.write_text(json.dumps(dict(command=signature, files={str(p): digest(p) for p in sorted(inputs)})))
+    manifest.write_text(json.dumps(dict(command=signature, files=inputs)))
     return binary
 
 
@@ -169,6 +196,8 @@ def affected(catalog, files):
         prefixes = (*shared, suite.directory.relative_to(ROOT).as_posix() + "/", suite.entry.relative_to(ROOT).as_posix())
         prefixes += tuple(p.parent.relative_to(ROOT).as_posix() + "/" for p in suite.sources
                           if not p.is_relative_to(suite.directory))
+        if name == 'self_driving':
+            prefixes += ('modpack/tests/driving/', 'tools/blood_driver.py')
         if suite.fixture:
             prefixes += (suite.fixture.relative_to(ROOT).as_posix(),)
         if suite.named:

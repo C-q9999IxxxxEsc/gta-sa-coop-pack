@@ -9,10 +9,18 @@
 namespace selfdrive::planning::batch {
 inline constexpr size_t kLanes = 4; // includes the submitting thread
 
+// Parallel test worlds already occupy the pool. Do not fork another batch
+// inside one of their callbacks (or wait on children in the same pool).
+inline thread_local bool inBatch = false;
+
 // Work is claimed dynamically (different paths have different costs), but
 // the consumer writes to slots by index, never in completion order.
 template<class F>
 void Run(size_t count, size_t minimumPerLane, F visit) {
+    if (inBatch) {
+        for (size_t i = 0; i < count; ++i) visit(i, 0);
+        return;
+    }
     static const size_t processors = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     const size_t lanes = std::min({processors, kLanes, count / minimumPerLane});
     struct Job {
@@ -23,6 +31,7 @@ void Run(size_t count, size_t minimumPerLane, F visit) {
         std::exception_ptr errors[kLanes]{};
 
         void Drain(size_t lane) noexcept {
+            inBatch = true;
             try {
                 for (;;) {
                     const size_t i = next.fetch_add(1, std::memory_order_relaxed);
@@ -33,6 +42,7 @@ void Run(size_t count, size_t minimumPerLane, F visit) {
                 errors[lane] = std::current_exception();
                 next.store(count, std::memory_order_relaxed);
             }
+            inBatch = false;
         }
         static void CALLBACK Work(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
             auto& job = *static_cast<Job*>(context);

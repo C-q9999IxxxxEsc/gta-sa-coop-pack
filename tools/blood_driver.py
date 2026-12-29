@@ -54,12 +54,21 @@ def objects(sources, compiler):
                  'trajectory_planning.cpp', 'plan_follower.cpp', 'world_prediction.cpp'}
     if not any((ROOT / s).parent == MOD and Path(s).name in consumers for s in sources):
         return []
+    return compile_package(PACKAGE, 'driver', compiler)
+
+
+def compile_package(package, name, compiler):
+    """Independent, offline caches: editing a test must not rebuild the shipped planner."""
     key = hashlib.sha256(Path(__file__).read_bytes())
-    for path in sorted(PACKAGE.glob('*.blood')):
+    for path in sorted(package.glob('*.blood')):
         key.update(path.name.encode())
         key.update(path.read_bytes())
-    key.update(subprocess.check_output([compiler, '--version']))
-    dest = ROOT / 'build/driver' / key.hexdigest()[:20]
+    compiler = Path(compiler)
+    for tool in sorted([compiler, *compiler.parent.glob('clang-*.exe'), compiler.with_name('libclang-cpp.dll')]):
+        if tool.exists():
+            info = tool.stat()
+            key.update(f'{tool}:{info.st_size}:{info.st_mtime_ns}'.encode())
+    dest = ROOT / 'build' / name / key.hexdigest()[:20]
     if dest.exists():
         return sorted(dest.glob('*.o'))
     blood = os.environ.get('BLOOD') or (SDK / 'bin/blood.exe')
@@ -70,8 +79,8 @@ def objects(sources, compiler):
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         ir = Path(tmp) / 'ir'
-        subprocess.run([blood, 'build', 'driver', '--emit', 'cdylib', '--emit-ir', '--target',
-                        'wasm32-unknown-unknown', '--offline', '-o', ir], cwd=PACKAGE, check=True)
+        subprocess.run([blood, 'build', name, '--emit', 'cdylib', '--emit-ir', '--target',
+                        'wasm32-unknown-unknown', '--offline', '-o', ir], cwd=package, check=True)
         output = Path(tmp) / 'objects'
         output.mkdir()
         shards = sorted(ir.glob('*-shard_[0-9]*.ll'))

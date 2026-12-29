@@ -15,6 +15,7 @@ inline float Length(Vec2 v) { return static_cast<float>(std::sqrt(double(v.x) * 
 inline Vec2 HeadingDir(float h) { return {-std::sin(h), std::cos(h)}; }
 inline Vec2 RightOf(Vec2 fwd) { return {fwd.y, -fwd.x}; }
 inline float WrapAngle(float a) {
+    if (std::abs(a) <= .5f * kTau) return a;
     float r = std::remainder(a, kTau);
     return std::isfinite(r) ? r : 0.f;
 }

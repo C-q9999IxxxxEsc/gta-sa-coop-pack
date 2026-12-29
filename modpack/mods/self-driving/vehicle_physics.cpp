@@ -104,7 +104,7 @@ Impulse Contact(double velocity, double right, double angle, double drive, doubl
                 double capacity) {
     // A locked wheel slides along its contact velocity regardless of steering.
     if (brake > capacity) {
-        const double speed = std::hypot(velocity, right);
+        const double speed = std::sqrt(velocity*velocity + right*right);
         const double fraction = speed > 0 ? std::min(.5, capacity/speed) : 0.;
         return {-fraction*velocity, -fraction*right, speed > 0 ? Grip::Locked : Grip::Rolling};
     }
@@ -114,9 +114,9 @@ Impulse Contact(double velocity, double right, double angle, double drive, doubl
     // Each axle tries to cancel half the lateral slip per game tick. Braking
     // and slip share the friction circle; front drive uses grip before steering.
     const double demand = drive - std::clamp(.5*along, -brake, brake);
-    const double magnitude = std::hypot(demand, .5*slip);
-    if (brake > 0 && magnitude > capacity) {
-        const double scale = capacity/magnitude;
+    const double demand2 = demand*demand + .25*slip*slip;
+    if (brake > 0 && demand2 > capacity*capacity) {
+        const double scale = capacity/std::sqrt(demand2);
         return {scale*(demand*c-.5*slip*s), scale*(-.5*slip*c-demand*s), Grip::Skidding};
     }
     const double x = std::clamp(demand, -capacity, capacity);
@@ -269,7 +269,7 @@ AxleState SimulateAxles(AxleState a, ControlInput u, const AxlePhysics& p, doubl
     for (int step=0; step<steps; ++step) {
         const double steer = u.playerSteeringCut ? command*PlayerSteeringFactor(command, a, u.handbrake, p) : command;
         const double drive = Thrust(a, gas, p)*h;
-        const double speed = std::hypot(a.speedMps, a.rightMps);
+        const double speed = std::sqrt(a.speedMps*a.speedMps + a.rightMps*a.rightMps);
         const double drag = std::max(0., 1-car.dragPerM*speed*h);
         double v = a.speedMps*drag-grade*h, right = a.rightMps*drag;
         const double coast = gas == 0 && brake == 0 && !u.handbrake ? car.coastLossMpsPerTick*std::min(1.,30*h) : 0.;
@@ -296,11 +296,15 @@ AxleState SimulateAxles(AxleState a, ControlInput u, const AxlePhysics& p, doubl
         a.yawRateRadS -= p.yawGainPerM2*(frontY*f.right+rearY*r.right);
         // Translate at post-impulse velocity, then express it in the new body basis.
         const double angle = a.yawRateRadS*h;
-        a.x += h*(right*std::cos(a.headingRad)-v*std::sin(a.headingRad));
-        a.y += h*(right*std::sin(a.headingRad)+v*std::cos(a.headingRad));
-        a.headingRad = std::remainder(a.headingRad+angle, 2*std::acos(-1.));
-        a.speedMps = v*std::cos(angle)-right*std::sin(angle);
-        a.rightMps = right*std::cos(angle)+v*std::sin(angle);
+        const double c = std::cos(a.headingRad), s = std::sin(a.headingRad);
+        a.x += h*(right*c-v*s);
+        a.y += h*(right*s+v*c);
+        a.headingRad += angle;
+        if (std::abs(a.headingRad) > std::acos(-1.))
+            a.headingRad = std::remainder(a.headingRad, 2*std::acos(-1.));
+        const double ca = std::cos(angle), sa = std::sin(angle);
+        a.speedMps = v*ca-right*sa;
+        a.rightMps = right*ca+v*sa;
     }
     return a;
 }

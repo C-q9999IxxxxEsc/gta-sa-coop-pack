@@ -12,6 +12,43 @@ it does not execute the planner's minimum-violation fallback or switch to anothe
 
 [Settings](self-driving.md#settings) are in `scripts/SelfDriving.ini`.
 
+## Building the Blood planner
+
+Install the repo's LLVM-MinGW toolchain, then run these from the worktree root on Windows:
+
+```powershell
+python tools/blood_driver.py
+python tools/build.py self_driving
+python tools/test.py --native self-driving
+Push-Location modpack/mods/self-driving/blood
+../../../../build/blood/bin/blood.exe test --engine vm
+Pop-Location
+```
+
+[The installer and compiler adapter](../tools/blood_driver.py) verifies the Blood 0.0.26 Windows archive by SHA-256 and unpacks it into `build/blood/` without changing PATH. Alternatively, set `BLOOD` to an existing 0.0.26 executable. Builds use the local SDK offline. The mod, native tests and replay tools link the same content-keyed i686 objects. Players need no extra DLL or service.
+
+Blood does not officially target i686 Windows. We take the **application** LLVM IR from its wasm32 target, remove target-specific attributes, keep bounds and argument checks as traps, and compile with i686 Clang. No WebAssembly code or Blood runtime runs in GTA. This is experimental: keep [the C ABI](../modpack/mods/self-driving/blood_driver.h) to scalars, borrowed slices and flat caller-owned records. Do not pass C++ containers, allocate in the exports or change compiler versions without rechecking the IR and native tests.
+
+[Blood](../modpack/mods/self-driving/blood/) decides tick reuse, FLOW/THREAD transitions, speed profiles, braking envelopes, nearest-path projection, tracking and lane costs, terminal feasibility, candidate selection and follower feedback. C++ owns GTA sampling, prediction, the lattice, axle simulation, contacts, recovery search and pedal application. A different vehicle or a clock rewind discards the previous ride state; rerouting on the same car preserves an active manoeuvre. Invalid or non-increasing samples cannot win selection. Empty prediction modes are ignored, and initial contact allowances are per mode, not per actor.
+
+### Offline timing
+
+[ride_bench.cpp](../tools/gameplay_tests/ride_bench.cpp) measures prediction through FLOW selection on a straight road, with an empty street and with 36 vehicles. It checks for a stable feasible selection, warms up 20 times and reports medians of 301 iterations. To repeat:
+
+```powershell
+python -c "from tools.gameplay_tests.ride_planner import build_planner; print(build_planner('ride_bench'))"
+./build/gameplay-tests/ride_bench/ride_bench.exe
+```
+
+Median of five alternating runs on one Windows PC (optimized i686; same benchmark linked to `fa6668a` for comparison):
+
+| Actors | Prior total | Blood branch total | Time saved | Selected index / trials |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 1,401 µs | 961 µs | 31% | 0 / 35 |
+| 36 | 3,626 µs | 2,847 µs | 21% | 0 / 45 |
+
+These are synthetic planning times, not FPS or guarantees about traffic in the game. The change includes native math and collision optimizations, not just the language change.
+
 ## Planner architecture
 
 ### One control tick
@@ -129,7 +166,7 @@ flowchart TD
     class Result result
 ```
 
-[Evaluation](../modpack/mods/self-driving/trajectory_planning.cpp) can retain a minimum-violation
+[Evaluation](../modpack/mods/self-driving/trajectory_planning.cpp) calls [Blood scoring and selection](../modpack/mods/self-driving/blood/score.blood) and can retain a minimum-violation
 candidate for diagnostics. [DrivingPlan::Output](../modpack/mods/self-driving/trajectory_planning.h)
 requires both `FeasibleOptimal` status and a selected candidate that passes the hard checks.
 

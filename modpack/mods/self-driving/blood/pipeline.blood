@@ -26,6 +26,7 @@ pub fn mode(thread: u32, speed: f32, expected: f32, dt: f32, throttle: f32, clea
 // Generate the speed family for a path, in deterministic tie-breaking order.
 // The two stop profiles also cover the hold case. No emergency stop accelerates.
 @repr(C)
+@derive(Copy)
 pub struct Profile {
     pub kind: u32
     pub target: f32
@@ -38,7 +39,6 @@ pub fn profiles(follow_lane: u32, stop_lane: u32, length: f32, destination: f32,
                 cruise: f32, speed: f32, normal: f32, emergency: f32,
                 leader_stop: f32, leader_speed: f32, mut result: [Profile]) -> u32 {
     if result.len() < 7 { return 0 }
-    let n: u64 = 0
     if stop_lane != 0 {
         result[0] = Profile { kind: 4, target: low(speed, cruise), brake: normal, stop: length }
         result[1] = Profile { kind: 5, target: speed, brake: emergency, stop: low(length, speed * speed / (2.0 * emergency)) }
@@ -48,7 +48,7 @@ pub fn profiles(follow_lane: u32, stop_lane: u32, length: f32, destination: f32,
     result[1] = Profile { kind: 1, target: 0.65 * cruise, brake: normal, stop: destination }
     let slow = 0.35 * cruise
     result[2] = Profile { kind: 2, target: slow, brake: normal, stop: destination }
-    n = 3
+    let n: u64 = 3
     if slow > 10.0 {
         result[n] = Profile { kind: 2, target: low(0.18 * cruise, 8.0), brake: normal, stop: destination }
         n += 1
@@ -77,4 +77,15 @@ test "a clock rewind between replans discards the old car state" {
     assert schedule(1, 1, 120, 130, 100, 75, 1, 0, 0) == 2
     assert schedule(1, 1, 130, 120, 100, 75, 1, 0, 0) == 5
     assert schedule(2, 1, 130, 120, 100, 75, 1, 0, 0) == 2
+    assert schedule(1, 1, 175, 130, 100, 75, 1, 0, 0) == 4
+    assert schedule(1, 1, 175, 130, 100, 75, 1, 1, 0) == 3
+}
+
+test "follow cannot drive past the destination to catch a leader" {
+    let rows = Vec.filled<Profile>(7, Profile { kind: 0, target: 0.0, brake: 0.0, stop: 0.0 })
+    let n = profiles(1, 0, 15.0, 14.0, 45.0, 0.0, 9.5, 14.0, -1.0, 12.0, mut rows)
+    assert n == 7 && rows[4].kind == 3 && rows[4].stop == 14.0
+    assert rows[6].kind == 5 && rows[6].target == 0.0 && rows[6].stop == 0.0
+    let m = profiles(0, 0, 15.0, 14.0, 18.0, 5.0, 9.5, 14.0, 9.0, 0.0, mut rows)
+    assert m == 4 && rows[3].stop == 9.0
 }

@@ -325,7 +325,8 @@ CandidateTrajectory collision::RolloutAxles(const CandidatePath& path, SpeedProf
                 float along = float((a.x-prevX)*tangent.x + (a.y-prevY)*tangent.y);
                 curZ = SamplePathAt(path, sCur + along, &tmpCur).pos.z;
             }
-            distTraveled += static_cast<float>(std::hypot(a.x - prevX, a.y - prevY));
+            const double dx = a.x - prevX, dy = a.y - prevY;
+            distTraveled += static_cast<float>(std::sqrt(dx*dx + dy*dy));
             if (IsSkidding(a)) ++cand.skiddingSteps;
             lastGas = gas;
             lastBrake = brake;
@@ -375,12 +376,14 @@ LeaderInfo FindPathLeader(const CandidatePath& path, const WorldSnapshot& world,
     }
 
     for (const auto& actor : prediction.actors) {
-        if (actor.modes.empty() || actor.modes[0].samples.empty()) continue;
+        const auto mode = std::find_if(actor.modes.begin(), actor.modes.end(),
+                                       [](const auto& m) { return !m.samples.empty(); });
+        if (mode == actor.modes.end()) continue;
         SolidPart actPart = BoundsToPart(actor.bounds);
         float latLimit = egoPart.half.x + actPart.half.x + 0.35f;
 
         for (float tCheck : {0.f, 1.5f}) {
-            auto p = InterpolateMode(actor.modes[0], tCheck);
+            auto p = InterpolateMode(*mode, tCheck);
             float pad = latLimit + 2.0f;
             if (p.position.x < minX - pad || p.position.x > maxX + pad ||
                 p.position.y < minY - pad || p.position.y > maxY + pad) continue;
@@ -527,7 +530,8 @@ std::optional<CandidateTrajectory> BuildPreviousTail(const WorldSnapshot& world,
             steer += std::clamp(ref.steerRad - steer, -limit, limit);
             a = SimulateAxles(a, {steer, ref.gas, ref.brake, ref.brake >= 1.f && ref.speedMps == 0.f, grade},
                               physics, h);
-            distance += static_cast<float>(std::hypot(a.x - x, a.y - y));
+            const double dx = a.x - x, dy = a.y - y;
+            distance += static_cast<float>(std::sqrt(dx*dx + dy*dy));
             if (IsSkidding(a)) ++cand.skiddingSteps;
         }
         s.position.x = static_cast<float>(a.x);

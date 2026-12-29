@@ -40,6 +40,8 @@ def native_ir(text):
     # structs by value, or use heap/thread services. Keep the generated checks.
     if 'target triple = "wasm32-unknown-unknown"' not in text:
         raise ValueError('Expected Blood wasm32 LLVM IR')
+    if re.search(r'call .*@(?:__blood_(?:export|arena)|llvm\.wasm\.|malloc\b|free\b)', text):
+        raise ValueError('Driver must not require the wasm or Blood runtime')
     text = re.sub(r'^(?:target (?:triple|datalayout)|@llvm.used) = .*$', '', text, flags=re.M)
     text = re.sub(r' "(?:target-cpu|target-features|wasm-export-name)"="[^"]*"', '', text)
     # Invalid FFI or slice access must still fail closed, not become unchecked UB.
@@ -48,7 +50,9 @@ def native_ir(text):
 
 
 def objects(sources, compiler):
-    if not any((ROOT / s) == MOD / 'trajectory_rollout.cpp' for s in sources):
+    consumers = {'planner_runtime.cpp', 'driving_arbiter.cpp', 'trajectory_rollout.cpp',
+                 'trajectory_planning.cpp', 'plan_follower.cpp'}
+    if not any((ROOT / s).parent == MOD and Path(s).name in consumers for s in sources):
         return []
     key = hashlib.sha256(Path(__file__).read_bytes())
     for path in sorted(PACKAGE.glob('*.blood')):

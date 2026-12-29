@@ -1,4 +1,5 @@
 #include "plan_follower.h"
+#include "blood_driver.h"
 #include "longitudinal_control.h"
 
 #include <algorithm>
@@ -139,18 +140,7 @@ FollowOutput FollowPlan(const Vehicle& ego,
         return out;
     }
 
-    // The measured speed change belongs to the previous command. Braking, coasting
-    // and throttle saturation cannot tell us how much drive compensation to add.
-    float dEst = prevState.disturbanceEstMps2;
-    if (!prevState.initialized || prevState.prevReverse != isReverse) {
-        dEst = 0.f;
-    } else if (prevState.prevDriveUnsaturated && nowGameMs > prevState.lastGameMs &&
-               dt >= 0.01f && dt <= 0.20f && dir * vCur > 0.5f) {
-        float aObs = (vCur - prevState.prevSpeedMps) / dt;
-        float errA = std::clamp(prevState.prevAccelCmdMps2 - aObs, -6.f, 6.f);
-        dEst = std::clamp(dEst + config.disturbanceKi * errA * dt,
-                          -config.maxDisturbanceMps2, config.maxDisturbanceMps2);
-    }
+    const bool sameGear = prevState.initialized && prevState.prevReverse == isReverse;
 
     // Time-indexed reference for speed/accel + spatially nearest reference for cross-track/heading
     const float tau = std::clamp(elapsedSec, 0.f, endT);
@@ -164,25 +154,19 @@ FollowOutput FollowPlan(const Vehicle& ego,
 
     out.lateralErrorM = latErr;
     out.headingErrorRad = hdgErr;
-    const bool capped = plan.speedCapMps > 0.f && dir * timeRef.speedMps >= plan.speedCapMps;
-    out.targetSpeedMps = capped ? dir * plan.speedCapMps : timeRef.speedMps;
-    out.speedErrorMps = out.targetSpeedMps - vCur;
-
-    // --- Lateral control (feedforward + Stanley feedback, forward & reverse sign-consistent) ---
-    // Forward (v >= 0): +latErr (too right) -> +steer (left); +hdgErr (ref left) -> +steer (left).
-    // Reverse (v < 0):  +latErr (too right) -> +steer (swings rear left); +hdgErr (ref left) -> -steer (rotates nose left).
-    float vDen = std::max(2.0f, std::abs(vCur) + 0.5f);
-    float ctTerm = std::atan(config.crossTrackGain * latErr / vDen);
-    float steerDes = timeRef.steerRad + dir * config.headingGain * hdgErr + ctTerm;
-    steerDes = std::clamp(steerDes, -lock, lock);
-
-    float prevSteer = prevState.initialized ? prevState.prevSteerRad : std::clamp(ego.steerRad, -lock, lock);
-    float maxDelta = config.steerRateRadS * dt;
-    float steerCmd = std::clamp(prevSteer + std::clamp(steerDes - prevSteer, -maxDelta, maxDelta), -lock, lock);
-
-    // --- Longitudinal control (feedforward + speed feedback + grade/drag/disturbance compensation) ---
-    const float feedforward = capped ? dir * std::min(0.f, dir * timeRef.accelMps2) : timeRef.accelMps2;
-    const bool stopTarget = dir * out.targetSpeedMps < .12f && dir * feedforward <= .10f;
+    const float vDen = std::max(2.0f, std::abs(vCur) + 0.5f);
+    const blood::Feedback feedback{dir, vCur, plan.speedCapMps, timeRef.speedMps, timeRef.accelMps2,
+        timeRef.steerRad, std::atan(config.crossTrackGain * latErr / vDen), config.headingGain * hdgErr,
+        lock, config.steerRateRadS, prevState.initialized ? prevState.prevSteerRad : std::clamp(ego.steerRad, -lock, lock),
+        dt, prevState.prevSpeedMps, prevState.prevAccelCmdMps2, sameGear ? prevState.disturbanceEstMps2 : 0.f,
+        config.disturbanceKi, config.maxDisturbanceMps2,
+        sameGear && prevState.prevDriveUnsaturated && nowGameMs > prevState.lastGameMs};
+    blood::Command cmd{};
+    blood::sd_follow(&feedback, &cmd);
+    const float steerCmd = cmd.steering;
+    float dEst = cmd.disturbance;
+    out.targetSpeedMps = cmd.target;
+    out.speedErrorMps = cmd.target - vCur;
     AxleState drivetrain;
     drivetrain.speedMps = vCur;
     drivetrain.gear = ego.gear;
@@ -191,8 +175,8 @@ FollowOutput FollowPlan(const Vehicle& ego,
     const float steerRatio = std::abs(steerCmd) / std::max(0.1f, lock);
     const auto pedals = ComputePedals(drivetrain, physics, float(out.control.grade), dt, {
         .reverse = isReverse,
-        .stopTarget = stopTarget,
-        .accelMps2 = feedforward + config.speedKp * out.speedErrorMps,
+        .stopTarget = cmd.stop != 0,
+        .accelMps2 = cmd.feedforward + config.speedKp * out.speedErrorMps,
         .maxBrakeMps2 = config.maxBrakeMps2,
         .stopSpeedEpsMps = config.stopSpeedEpsMps,
         .disturbanceMps2 = dEst,
@@ -204,12 +188,14 @@ FollowOutput FollowPlan(const Vehicle& ego,
     out.control.gas = pedals.gas;
     out.control.brake = pedals.brake;
     out.control.handbrake = pedals.handbrake;
-    if (plan.minThrottle > 0.f && dir * vCur < 1.f) {
+    // The push floor cannot cancel a direction-change brake or the stopping tail.
+    const bool push = plan.minThrottle > 0.f && !cmd.stop && dir * vCur >= -kDirectionChangeSpeedMps && dir * vCur < 1.f;
+    if (push) {
         out.control.gas = dir * std::max(dir * float(pedals.gas), plan.minThrottle);
         out.control.brake = 0.0;
         out.control.handbrake = false;
     }
-    out.nextState = {steerCmd, vCur, pedals.accelMps2, dEst, nowGameMs, true, isReverse, pedals.driveUnsaturated};
+    out.nextState = {steerCmd, vCur, pedals.accelMps2, dEst, nowGameMs, true, isReverse, pedals.driveUnsaturated && !push};
     return out;
 }
 

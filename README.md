@@ -37,10 +37,11 @@ See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and
 
 ## Building from Source
 
-Requires Windows, Git, Python 3.11+, and the project's LLVM-MinGW toolchain:
+Requires Windows, Git, Python 3.11+, LLVM-MinGW and, for [self-driving](docs/self-driving-planner.md#building-the-blood-planner), Blood 0.0.26:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/get-toolchain.ps1
+python tools/blood_driver.py
 python tools/build.py
 python -m unittest discover -s modpack/tests -v
 python tools/modpack.py build --dependencies path\to\modpack-dependencies.zip

@@ -1,5 +1,6 @@
 // Flat records only. The caller owns all buffers, including scratch space.
 @repr(C)
+@derive(Copy)
 pub struct Point {
     pub x: f32
     pub y: f32
@@ -10,6 +11,7 @@ pub struct Point {
 }
 
 @repr(C)
+@derive(Copy)
 pub struct Ceiling {
     pub speed: f32
     pub corner: f32
@@ -75,6 +77,7 @@ pub fn envelope(path: [Point], mut caps: [Ceiling], target: f32, brake: f32,
 }
 
 @repr(C)
+@derive(Copy)
 pub struct Projection {
     pub station: f32
     pub distance: f32

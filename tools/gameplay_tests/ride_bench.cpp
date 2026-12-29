@@ -12,7 +12,7 @@ static p::WorldSnapshot Scene(int traffic) {
     auto& car = w.ego;
     car.handle = 1;
     car.profile.modelId = 445;
-    car.profile.bounds = p::Bounds{{-1.14f,-2.93f,-.99f},{1.15f,2.61f,.87f}};
+    car.profile.bounds = p::Bounds{{-1.14f, -2.93f, -.99f}, {1.15f, 2.61f, .87f}};
     car.profile.wheelbaseM = 3.48f;
     car.profile.steeringLockRad = .5236f;
     car.profile.rearAxleYM = -1.74f;
@@ -24,24 +24,24 @@ static p::WorldSnapshot Scene(int traffic) {
     w.road.truncated = true;
     for (unsigned i = 0; i < 4; ++i) {
         p::Waypoint wp;
-        wp.nodeId = i+1;
-        wp.position.y = i*40.f;
+        wp.nodeId = i + 1;
+        wp.position.y = i * 40.f;
         if (i < 3) {
             p::RoadLink link;
-            link.destinationId = i+2;
+            link.destinationId = i + 2;
             link.end.y = wp.position.y + 40.f;
-            link.linkId = i+1;
+            link.linkId = i + 1;
             link.lengthM = 40.f;
-            link.direction = p::Vec2{0,1};
-            link.lanes = std::vector<p::Lane>{{0,1,{0,wp.position.y+20.f},0}};
+            link.direction = p::Vec2{0, 1};
+            link.lanes = std::vector<p::Lane>{{0, 1, {0, wp.position.y + 20.f}, 0}};
             wp.exits.push_back(link);
         }
         w.road.waypoints.push_back(wp);
     }
     for (int i = 0; i < traffic; ++i) {
         auto other = car;
-        other.handle = i+2;
-        other.motion.pose.position = {(i%2 ? -1.f : 1.f)*(4.f+4.f*(i%6/2)), 4.f+10.f*(i/6), 0};
+        other.handle = i + 2;
+        other.motion.pose.position = {(i % 2 ? -1.f : 1.f) * (4.f + 4.f * (i % 6 / 2)), 4.f + 10.f * (i / 6), 0};
         other.motion.velocityMps.y = 5.f;
         w.vehicles.push_back(other);
     }
@@ -64,17 +64,20 @@ int main() {
             auto d = Clock::now();
             auto plan = p::EvaluateTrajectories(world, pred, std::move(trials));
             auto e = Clock::now();
-            if (!plan.Output().valid || (i >= 0 && (plan.selectedIndex != selected || plan.candidates.size() != count))) return 1;
+            if (!plan.Output().valid || (i >= 0 && (plan.selectedIndex != selected || plan.candidates.size() != count)))
+                return 1;
             count = plan.candidates.size();
             selected = plan.selectedIndex;
             if (i < 0) continue;
             int k = 0;
-            for (auto elapsed : {b-a,c-b,d-c,e-d,e-a}) times[k++].push_back(std::chrono::duration<double,std::micro>(elapsed).count());
+            for (auto elapsed : {b - a, c - b, d - c, e - d, e - a})
+                times[k++].push_back(std::chrono::duration<double, std::micro>(elapsed).count());
         }
-        std::printf("%d actors, index %d of %zu; median us predict/paths/rollout/evaluate/total:", traffic, selected, count);
+        std::printf("%d actors, index %d of %zu; median us predict/paths/rollout/evaluate/total:", traffic, selected,
+                    count);
         for (auto& t : times) {
-            std::sort(t.begin(),t.end());
-            std::printf(" %.1f", t[t.size()/2]);
+            std::sort(t.begin(), t.end());
+            std::printf(" %.1f", t[t.size() / 2]);
         }
         std::puts("");
     }

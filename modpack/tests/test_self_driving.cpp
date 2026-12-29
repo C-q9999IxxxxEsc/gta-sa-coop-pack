@@ -2134,6 +2134,66 @@ void TestCollisionPriority() {
     }
 }
 
+void TestBloodPipeline() {
+    namespace p = planning;
+    auto cfg = MakePlannerConfig();
+    p::WorldSnapshot world;
+    world.road = StraightRoad();
+    world.ego.handle = 2;
+    world.ego.motion.velocityMps.y = 12.f;
+    world.ego.profile.steeringLockRad = .52f;
+    world.ego.profile.wheelbaseM = 3.48f;
+    PlannerRuntimeState state;
+    int samples = 0;
+    auto tick = [&](uint32_t t) {
+        world.gameMs = t;
+        return StepPlanner(world.ego, [&] { ++samples; return world; }, 1, false, cfg, state, t, false, false);
+    };
+    assert(tick(100).replanned && !tick(130).replanned && samples == 1);
+    assert(tick(120).replanned && state.history.size() == 1);
+    world.ego.handle = 3;
+    assert(tick(125).replanned && state.history.size() == 1 && state.history[0].ego.handle == 3);
+    world.ego.handle = -1;
+    auto invalid = tick(140);
+    assert(!state.hasPlan && !invalid.hasFeasiblePlan && invalid.control.brake == 1.0 && samples == 3);
+
+    p::CandidateTrajectory hold;
+    hold.samples = {{0.f,{}}, {.5f,{}}};
+    auto bad = hold;
+    bad.samples.back().position.x = std::numeric_limits<float>::quiet_NaN();
+    auto plan = p::EvaluateTrajectories({}, {}, {bad, hold});
+    assert(plan.selectedIndex == 1 && plan.Output().valid);
+    bad = hold;
+    bad.samples.back().tSec = 0.f;
+    plan = p::EvaluateTrajectories({}, {}, {bad});
+    assert(!plan.Output().valid);
+
+    // Empty alternatives neither hide the next real forecast nor create a phantom at the origin.
+    p::WorldPrediction traffic;
+    auto& actor = traffic.actors.emplace_back();
+    actor.handle = 42;
+    actor.bounds = {{-.5f,-.5f,-.5f},{.5f,.5f,.5f}};
+    actor.modes.resize(2);
+    actor.modes[1].samples = {{0.f,{-16,0,0}}, {.5f,{22,0,0}}};
+    cfg.trajectory.hardPredictedCollisions = true;
+    auto evaluate = [&] { return p::EvaluateTrajectories({}, traffic, {hold}, cfg.trajectory); };
+    plan = evaluate();
+    assert(!plan.Output().valid && plan.Selected()->feasibility.conflictActorHandle == 42);
+    actor.modes[0].samples = {{0.f,{20,0,0}}};
+    actor.modes[1].samples.clear();
+    plan = evaluate();
+    assert(plan.Output().valid);
+    // An initially overlapping mode is allowed to retreat. That allowance
+    // must not leak into an independent mode which starts at a safe gap.
+    actor.modes[0].samples = {{0.f,{0,0,0}}, {.5f,{0,0,0}}};
+    actor.modes[1].samples = {{0.f,{5,0,0}}, {.5f,{1.7f,0,0}}};
+    plan = evaluate();
+    assert(!plan.Output().valid);
+    std::swap(actor.modes[0],actor.modes[1]);
+    plan = evaluate();
+    assert(!plan.Output().valid);
+}
+
 void TestTrajectoryPlanning() {
     namespace p = selfdrive::planning;
     p::WorldSnapshot w;
@@ -2639,6 +2699,16 @@ void TestReversePedals() {
         trajectory.samples = {{0.f, {}, 0.f, target, accel}, {1.f, {0, target, 0}, 0.f, target, accel}};
         return p::FollowPlan(ego, plan.Output(), 50, grade, previous, physics);
     };
+
+    // A jam push must still brake before reversing and hold at its endpoint.
+    view.minThrottle = .8f;
+    yawed.motion.velocityMps.y = .6f;
+    const auto changing = p::FollowPlan(yawed,view,50,0.f,{});
+    assert(changing.control.gas == 0.f && changing.control.brake > 0.f);
+    yawed.motion.velocityMps = {};
+    path.samples = {{0.f,{}}, {1.f,{}}};
+    const auto parked = p::FollowPlan(yawed,view,50,0.f,{});
+    assert(parked.control.gas == 0.f && parked.control.handbrake);
 
     const auto drive = follow(-2.f, -2.f, -30.f);
     const auto stop = follow(-2.f, -2.f, 30.f);
@@ -3190,6 +3260,7 @@ int main(int argc, char** argv) {
     if (cases("routes")) TestRoutes();
     if (cases("world-prediction")) TestWorldPrediction();
     if (cases("collision-priority")) TestCollisionPriority();
+    if (cases("blood-pipeline")) TestBloodPipeline();
     if (cases("trajectory-planning")) TestTrajectoryPlanning();
     if (cases("corner-braking")) TestCornerBraking();
     if (cases("tracking-costs")) TestTrackingCosts();

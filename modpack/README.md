@@ -25,6 +25,8 @@ dist/                        Ignored release output
 
 ## Play a local build
 
+Install both compilers once in this worktree using the first two commands in [Build a release](#build-a-release). Self-driving uses [Blood](../docs/self-driving-planner.md#building-the-blood-planner) at build time only.
+
 ```powershell
 python tools/modpack.py build --local
 .\dist\local\Play-Coop.cmd
@@ -38,6 +40,7 @@ Repeat `build --local` after edits, then use **Play-Coop.cmd** again. The build 
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/get-toolchain.ps1
+python tools/blood_driver.py
 python tools/modpack.py verify
 python tools/modpack.py build
 ```

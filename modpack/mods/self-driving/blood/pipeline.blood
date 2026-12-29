@@ -47,7 +47,10 @@ pub fn profiles(follow_lane: u32, stop_lane: u32, length: f32, destination: f32,
     result[0] = Profile { kind: 0, target: cruise, brake: normal, stop: destination }
     result[1] = Profile { kind: 1, target: 0.65 * cruise, brake: normal, stop: destination }
     let slow = 0.35 * cruise
-    result[2] = Profile { kind: 2, target: slow, brake: normal, stop: destination }
+    // A faster cruise must not remove the low-speed option through a tight gap.
+    // High-speed families already add a separate roll-through below.
+    let cautious = if slow > 10.0 { slow } else { low(slow, 7.0) }
+    result[2] = Profile { kind: 2, target: cautious, brake: normal, stop: destination }
     let n: u64 = 3
     if slow > 10.0 {
         result[n] = Profile { kind: 2, target: low(0.18 * cruise, 8.0), brake: normal, stop: destination }
@@ -88,4 +91,6 @@ test "follow cannot drive past the destination to catch a leader" {
     assert rows[6].kind == 5 && rows[6].target == 0.0 && rows[6].stop == 0.0
     let m = profiles(0, 0, 15.0, 14.0, 18.0, 5.0, 9.5, 14.0, 9.0, 0.0, mut rows)
     assert m == 4 && rows[3].stop == 9.0
+    let normal = profiles(0, 0, 45.0, -1.0, 25.0, 10.0, 9.5, 14.0, -1.0, -1.0, mut rows)
+    assert normal == 3 && rows[0].target == 25.0 && rows[2].target == 7.0
 }

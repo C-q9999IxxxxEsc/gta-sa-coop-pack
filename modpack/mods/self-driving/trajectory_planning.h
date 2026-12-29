@@ -46,7 +46,7 @@ struct TrajectoryConfig {
     bool operator==(const TrajectoryConfig&) const = default;
     float horizonSec = 1.85f;
     float dtSec = 0.10f;
-    float desiredSpeedMps = 18.0f;
+    float desiredSpeedMps = 25.0f;
 
     // Achievable velocity profile & comfort envelopes
     float comfortLatAccelMps2 = 11.5f;

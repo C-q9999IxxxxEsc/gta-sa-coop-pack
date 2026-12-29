@@ -153,6 +153,19 @@ class TrajectoryPlanningTests(unittest.TestCase):
         snaps[2] = replace(snaps[2], road=replace(clear.road, revision=2))
         self.assertEqual(rt.run_batch(snaps)[2].mode, "MANOEUVRE")
 
+    def test_normal_pace_reaches_waypoint_sooner_and_stops(self):
+        rec = Recording(self.folder)
+        clear = [replace(s, vehicles=()) for s in rec.snapshots()]
+        previous = ride_sim.run_simulation(rec, clear, max_sim_sec=13.,
+            config_overrides={"trajectory": {"desiredSpeedMps": 18.}})
+        normal = ride_sim.run_simulation(rec, clear, max_sim_sec=13.)
+        self.assertTrue(previous.arrived and normal.arrived)
+        self.assertLess(normal.kpis["arrival_sec"], previous.kpis["arrival_sec"] * .9)
+        self.assertGreater(normal.kpis["max_speed_mps"], 23.)
+        self.assertLess(abs(normal.steps[-1].speed_mps), .25)
+        self.assertTrue(normal.kpis["collision_free"])
+        self.assertEqual(normal.kpis["out_of_lane_sec"], 0.)
+
     def test_pace_change_and_speed_override(self):
         from tools import build
         if not build.CXX.exists():

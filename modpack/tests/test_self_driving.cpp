@@ -3230,9 +3230,13 @@ void TestConfigUpgrade() {
     assert(upgraded.find("; my notes\r\n[Planner]\r\nLaneCenteringWeight=0.25\r\nComfortWeight=0.025\r\n") != std::string::npos);
     assert(UpgradeConfigText(upgraded) == upgraded);
     const std::string edited = "ConfigVersion=0\n[Planner]\nLaneCenteringWeight=0.3\n";
-    assert(UpgradeConfigText(edited) == "ConfigVersion=2\n[Planner]\nLaneCenteringWeight=0.3\n");
+    assert(UpgradeConfigText(edited) == "ConfigVersion=3\n[Planner]\nLaneCenteringWeight=0.3\n");
+    const std::string prior = "ConfigVersion=2\n[Planner]\nNormalSpeedMps=18 ; pace\n";
+    assert(UpgradeConfigText(prior) == "ConfigVersion=3\n[Planner]\nNormalSpeedMps=25.0 ; pace\n");
+    const std::string custom = "ConfigVersion=2\n[Planner]\nNormalSpeedMps=21.5\n";
+    assert(ParseConfigText(UpgradeConfigText(custom)).planner.normalSpeedMps == 21.5f);
     // Choosing the old value on a current file is an edit too.
-    const std::string chosen = "ConfigVersion=2\n[Planner]\nLaneCenteringWeight=0.04\n";
+    const std::string chosen = "ConfigVersion=3\n[Planner]\nLaneCenteringWeight=0.04\nNormalSpeedMps=18\n";
     assert(UpgradeConfigText(chosen) == chosen);
 }
 

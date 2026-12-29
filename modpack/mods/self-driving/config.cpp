@@ -29,6 +29,7 @@ constexpr RetiredDefault kRetiredDefaults[] = {
     {2, "PROGRESSWEIGHT", "6.50", "12.00"},
     {2, "HORIZONSECONDS", "2.5", "1.85"},
     {2, "MAXLATERALACCELMPS2", "10.5", "11.5"},
+    {3, "NORMALSPEEDMPS", "18.0", "25.0"},
 };
 
 bool SameValue(const std::string& a, const std::string& b) {
@@ -62,8 +63,12 @@ const std::string* FindSetting(const std::vector<std::string>& lines, const std:
 }
 
 void SetValue(std::string& line, const std::string& value) {
-    const size_t end = std::min(line.find_first_of("\r\n"), line.size());
-    line = line.substr(0, line.find('=') + 1) + value + line.substr(end);
+    // Replace just the value. Preserve spaces and inline notes during upgrades.
+    size_t begin = line.find('=') + 1;
+    size_t end = std::min(line.find_first_of(";#\r\n", begin), line.size());
+    while (begin < end && (line[begin] == ' ' || line[begin] == '\t')) ++begin;
+    while (end > begin && (line[end-1] == ' ' || line[end-1] == '\t')) --end;
+    line.replace(begin, end - begin, value);
 }
 
 bool WriteFileText(const std::wstring& path, const std::string& text) {

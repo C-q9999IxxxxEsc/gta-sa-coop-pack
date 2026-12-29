@@ -20,7 +20,7 @@ struct PlannerSettings {
     uint32_t replanIntervalMs = 75;
     float horizonSec = 1.85f;
     float predictionRangeM = 100.0f;
-    float normalSpeedMps = 18.0f;
+    float normalSpeedMps = 25.0f;
     float hurrySpeedMps = 45.0f;
     float maxLateralAccelMps2 = 11.5f;
     float maxAccelerationMps2 = 9.0f;

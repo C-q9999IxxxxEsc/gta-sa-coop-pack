@@ -54,7 +54,7 @@ To change a shipped default, raise `kConfigVersion` in `config.h` and list the o
 | `ReplanIntervalMs` | `75` | Time between plans. Controls still refresh every tick. |
 | `HorizonSeconds` | `1.85` | How far ahead trajectories are rolled out. |
 | `PredictionRangeMeters` | `100.0` | Range for sampling and predicting traffic. |
-| `NormalSpeedMps` | `18.0` | Requested speed. |
+| `NormalSpeedMps` | `25.0` | Normal open-road target (90 km/h). Traffic, curves, handling and braking distance can lower actual speed. Version 3 upgrades the previous 18 m/s default and preserves other values. |
 | `HurrySpeedMps` | `45.0` | Requested speed in Hurry. The axle model extrapolates above 31.3 m/s. |
 | `MaxLateralAccelMps2` | `11.5` | Cornering limit. |
 | `MaxAccelerationMps2` | `9.0` | How hard plans may accelerate. The engine still sets the real limit. |

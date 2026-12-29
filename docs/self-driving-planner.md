@@ -172,6 +172,10 @@ flowchart TD
 candidate for diagnostics. [DrivingPlan::Output](../modpack/mods/self-driving/trajectory_planning.h)
 requires both `FeasibleOptimal` status and a selected candidate that passes the hard checks.
 
+### Cruise and tight gaps
+
+The normal target is 25 m/s (90 km/h). Increasing the old 18 m/s target also raised the slow trial from 6.3 to 8.75 m/s, which made `fan-at-speed` stop instead of turning towards the opening. The [speed family](../modpack/mods/self-driving/blood/pipeline.blood) now caps that trial at 7 m/s unless there is already a separate low-speed roll-through. The curve, stopping and grip limits still apply. In the 120 m straight-road simulator test, starting at 12 m/s, the new default reached the arrival radius at 4.60 s instead of 5.80 s and stopped in lane. This is not a prediction of city travel time.
+
 ### Scoring
 
 Both cutoff modes score tracking error and skidding independently of `ComfortWeight`. The tracking

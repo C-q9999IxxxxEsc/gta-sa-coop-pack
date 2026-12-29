@@ -133,9 +133,13 @@ bool CurrentActivity(CPed* ped, Activity& out) {
     // a go-to task walks it (a shop door's walk-in): the copy walks by a stick of its own (Players), and the arm's push of
     // the door (Walk_DoorPartial) goes as an activity that does not hold it
     bool walked = TaskWalks(ped);
+    // in a car only a script's, laid over the seat (the talk in "Reuniting the Families"): the copy sits by itself, and
+    // one that held it would take it out of the car (ApplyActivities)
+    bool seated = ped->InVehicle();
     void* best = nullptr;
     for (void* a = anim::First(ped->RwObject()); a; a = anim::Next(a)) {
         int block, idx;
+        if (seated && (a != script || !(anim::Flags(a) & anim::F_PARTIAL))) continue;
         // one blending in counts at once: a slow cross-fade's gap went out as an end (the copy blended its idle in the air)
         if (anim::BlendDelta(a) < 0.0f || (anim::BlendDelta(a) == 0.0f && anim::BlendAmount(a) < 0.3f) ||
             !anim::Locate(anim::Hierarchy(a), block, idx))
@@ -160,7 +164,7 @@ bool CurrentActivity(CPed* ped, Activity& out) {
     out.flags = anim::Flags(best);
     out.time = anim::CurrentTime(best);
     out.speed = Field<float>(best, 0x24);
-    out.held = (ActivePrimaryTaskType(ped) != 0 && !walked) || out.roll;  // CTaskSimplePlayerOnFoot is type 0
+    out.held = !seated && ((ActivePrimaryTaskType(ped) != 0 && !walked) || out.roll);  // CTaskSimplePlayerOnFoot is type 0
     return true;
 }
 
@@ -272,6 +276,7 @@ public:
             SendHit(me);
             SendActivity(me);
             ApplyActivities();
+            FollowHeld();
         }
         // after the activities came: decided before, the frame they came in let the copy's own fall in the air start
         // (CEventInAir), and its FALL_fall faded the owner's skydive out at once
@@ -299,7 +304,8 @@ public:
                 w.a.speed = r.F32();
                 // an IFP this game has not (a player's own file): the copy cannot show it and stands as it is
                 if (r.Ok() && w.a.block < 0) LOGD("Remote player %d plays an animation of a file not here (%08X)", from, block);
-                if (!r.Ok() || w.a.block < 0 || !(w.a.speed >= 0.0f && w.a.speed <= 10.0f)) w.a = Activity{};
+                if (!r.Ok() || w.a.block < 0 || !(w.a.speed >= 0.0f && w.a.speed <= 10.0f) || !std::isfinite(w.a.time)) w.a = Activity{};
+                else w.timed.Take(w.a.block, w.a.key, w.a.time, w.a.speed);
             }
             w.recvMs = NowMs();
             ++w.seq;
@@ -351,6 +357,7 @@ private:
         Activity a;
         uint64_t recvMs = 0;
         uint32_t seq = 0, appliedSeq = 0;
+        anim::Timed timed;
         void* applied = nullptr;  // the hierarchy blended on the copy
         bool overWalk = false;    // it was laid over the copy's own walk (partial, not holding it: a door's push)
     };
@@ -403,13 +410,17 @@ private:
 
     void SendActivity(CPlayerPed* me) {
         Activity now;
-        bool on = !me->InVehicle() && CurrentActivity(me, now);
+        bool on = CurrentActivity(me, now);
         // the same one again shows up as its time going back (a looped one going back is its next lap)
         bool same = on && now.block == m_sent.block && now.key == m_sent.key && now.held == m_sent.held;
         // a new pace goes out at most four times a second (the gym bike's changes with every tap)
         bool paced = same && std::fabs(now.speed - m_sent.speed) > 0.1f && NowMs() - m_pacedMs > 250;
         if (paced) same = false, m_pacedMs = NowMs();
-        bool restarted = same && !(now.flags & anim::F_LOOPED) && now.time + 0.25f < m_lastTime;
+        // Held by its script, which sets its time itself (POOL2's backswing is the time of a strike standing at speed 0):
+        // the time goes out as it moves, or the copy stood through the whole pull (22.12)
+        bool pulled = same && now.speed < 0.01f && std::fabs(now.time - m_sent.time) > 0.003f && NowMs() - m_pulledMs >= 50;
+        if (pulled) same = false, m_pulledMs = NowMs();
+        bool restarted = same && now.speed >= 0.01f && !(now.flags & anim::F_LOOPED) && now.time + 0.25f < m_lastTime;
         m_lastTime = on ? now.time : 0.0f;
         if (on ? same && !restarted : m_sent.block < 0) return;
         Writer w(proto::G_PLAYER_ANIM);
@@ -422,10 +433,12 @@ private:
             w.U8(now.held);
             w.F32(now.speed);
             if (paced) LOGD("Activity animation %s/%08X at speed %.2f", (const char*)anim::Block(now.block), now.key, now.speed);
-            else LOGI("Activity animation %s/%08X (%s)", (const char*)anim::Block(now.block), now.key, restarted ? "again" : "started");
+            else if (!pulled) LOGI("Activity animation %s/%08X (%s)", (const char*)anim::Block(now.block), now.key, restarted ? "again" : "started");
+            if (!paced && !pulled) m_startMs = NowMs(), m_scripted = FindTask(me, TASK_SIMPLE_NAMED_ANIM) != nullptr;
         } else {
             w.U8(OP_ACTIVITY_END);
             LOGI("Activity animation ended");
+            if (m_scripted && NowMs() - m_startMs < 150) TellCutShort(me);  // a few frames
         }
         Net().Send(proto::CH_RELIABLE, w);
         m_sent = on ? now : Activity{};
@@ -460,11 +473,15 @@ private:
             if (w.seq == w.appliedSeq) continue;
             RemotePlayer* rp = Players::Instance().Get(id);
             // in a script person's place its animations are that one's (Players' FollowAvatar): its owner's wait
-            if (!rp || !rp->ped || rp->mode != RemotePlayer::Mode::OnFoot || !rp->ped->RwObject() || rp->avatar >= 0) continue;
+            if (!rp || !rp->ped || !rp->ped->RwObject() || rp->avatar >= 0) continue;
+            bool inCar = rp->mode != RemotePlayer::Mode::OnFoot;
+            // in a car: one laid over the seat, and the end of such a one
+            if (inCar && !(rp->ped->InVehicle() && !w.a.held && (!w.applied || w.overWalk) && (w.a.block >= 0 ? (w.a.flags & anim::F_PARTIAL) != 0 : w.overWalk)))
+                continue;
             void* clump = rp->ped->RwObject();
             void* h = nullptr;
             if (w.a.block >= 0 && !(h = anim::Find(w.a.block, w.a.key))) continue;  // its IFP is being loaded
-            if (rp->ped->InVehicle()) {
+            if (!inCar && rp->ped->InVehicle()) {
                 // thrown off its bike or out of its car in its game: the fall plays at its place now, not after the wait
                 // for an exit animation (Players warps it out standing 4 s later)
                 if (!h || !w.a.held) continue;
@@ -518,11 +535,59 @@ private:
         }
     }
 
+    // an activity its owner's script holds stands at the time that script gives it, which comes 20 times a second
+    void FollowHeld() {
+        for (auto& [id, w] : m_remote) {
+            RemotePlayer* rp = w.applied && w.seq == w.appliedSeq && w.timed.Held() ? Players::Instance().Get(id) : nullptr;
+            if (!rp || !rp->ped || rp->avatar >= 0) continue;
+            for (void* a = anim::First(rp->ped->RwObject()); a; a = anim::Next(a))
+                if (anim::Hierarchy(a) == w.applied && anim::BlendDelta(a) >= 0.0f)
+                    w.timed.Put(a, anim::TotalTime(w.applied), (w.a.flags & anim::F_LOOPED) != 0, 0.0f);
+        }
+    }
+
     int m_lastGroup = -1, m_lastId = -1;
     void* m_lastHit = nullptr;  // the flinch last sent (its association while it plays)
     Activity m_sent;
     float m_lastTime = 0.0f;
-    uint64_t m_pacedMs = 0;
+    uint64_t m_pacedMs = 0, m_pulledMs = 0;
+    uint64_t m_startMs = 0;    // the activity sent last began then
+    bool m_scripted = false;  // ... as a script's TASK_PLAY_ANIM
+
+    // 10.12, #191: the gym bike's get-on (GYM_BIKE_GETON, its brain's TASK_PLAY_ANIM) left the partner's CJ the frame after
+    // it began, in a skin or as CJ, with the host in the gym each time, and its menu never showed. Nothing in this mod's
+    // code was found to do it: what holds our player then goes to the log, once in 10 s. The aborted task of the event
+    // history may be deleted already, so only whether there is one.
+    void TellCutShort(CPlayerPed* me) {
+        static uint64_t toldMs = 0;
+        void* intel = me->Intelligence();
+        if (!intel || (toldMs && NowMs() - toldMs < 10000)) return;
+        toldMs = NowMs();
+        auto task = [](void* t) { return t ? CallVirtual<4, int>(t) : -1; };   // CTask::GetTaskType
+        auto event = [](void* e) { return e ? CallVirtual<1, int>(e) : -1; };  // CEvent::GetEventType
+        int primary[5];
+        for (int i = 0; i < 5; ++i) primary[i] = task(Field<void*>(intel, 0x04 + i * 4));  // CTaskManager::m_aPrimaryTasks
+        int simplest = task(CallMethod<0x6819D0, void*>((uint8_t*)intel + 4));             // GetSimplestActiveTask
+        int near = 0;
+        for (auto& [id, rp] : Players::Instance().All())
+            if (rp.ped && (rp.ped->GetPosition() - me->GetPosition()).Length() < 3.0f) ++near;
+        // CEventHandlerHistory at +0x38: the aborted task, the non-temporary, temporary and stored events
+        LOGW("A script's animation of ours ended at once (%s/%08X): primary tasks %d %d %d %d %d, simplest %d, aborted "
+             "one %d, events %d %d %d, ped state %d, controls off %d, collision %d, attached %d, area %d, players within 3 m %d",
+             (const char*)anim::Block(m_sent.block), m_sent.key, primary[0], primary[1], primary[2], primary[3], primary[4],
+             simplest, Field<void*>(intel, 0x38) != nullptr, event(Field<void*>(intel, 0x3C)), event(Field<void*>(intel, 0x40)),
+             event(Field<void*>(intel, 0x44)), me->PedState(), GetPad(0)->DisablePlayerControls, (int)(me->Flags() & 1),
+             me->AttachedTo() != nullptr, (int)me->AreaCode(), near);
+        // The machines' scripts (gymbike, gymbench, gymdumb, gymtread) share these: $7320 the step, $34856 the frames their
+        // menu is up. With the enter key down past 20 of them they let the player go, which takes the get-on just like this.
+        auto global = [](int at) { return Ref<int32_t>(addr::ScriptSpace + (uintptr_t)at); };
+        if (_stricmp((const char*)anim::Block(m_sent.block), "GYMNASIUM")) return;
+        std::string brains;
+        for (void* s = Ref<void*>(0xA8B42C); s; s = Field<void*>(s, 0x00))  // CTheScripts::pActiveScripts
+            if (!_strnicmp(Field<char[8]>(s, 0x08), "gym", 3)) brains += " " + std::string(Field<char[8]>(s, 0x08), strnlen(Field<char[8]>(s, 0x08), 8));
+        LOGW("The gym: step %d, menu up for %d frames, enter key %d, its scripts:%s", global(7320), global(34856),
+             GetPad(0)->NewState.ButtonTriangle, brains.c_str());
+    }
     std::map<uint8_t, Wanted> m_remote;
     std::map<uint8_t, uint64_t> m_poseFixMs;  // a copy's idle last given back (KeepPoses)
 };

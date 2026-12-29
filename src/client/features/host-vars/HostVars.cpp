@@ -8,6 +8,7 @@
 // The mission flag's variable ($ONMISSION, CTheScripts::OnAMissionFlag) stays ours, and values wait while a mission of
 // ours runs (a side job: its scripts read them every frame). The partner asks for them as it plays (a game loaded or
 // started); the host sends them as a partner joins and after its missions.
+#include <algorithm>
 #include <map>
 #include <vector>
 
@@ -60,8 +61,10 @@ void Apply() {
          g_waiting.size(), held);
     if (!g_told) {
         g_told = true;
-        ui::TheChat().AddSystem(TR("Сюжет хоста: у вас его прогресс. Ваше сохранение пишется с вашим, и он вернётся после игры.",
-                                   "The host's story: its progress is yours now. Your saves keep your own, and it comes back after the game."));
+        ui::TheChat().AddSystem(TR("Сейчас у вас прогресс сюжета хоста. В ваших сохранениях остаётся ваш "
+                                   "собственный, и после игры он вернётся.",
+                                   "You now have the host's story progress. Your saves keep your own, and it comes "
+                                   "back after the game."));
     }
 }
 
@@ -70,14 +73,16 @@ void Handle(uint8_t from, Reader& r) {
     auto& net = Net();
     if (!r.Ok() || op != OP_VALUES || from != net.HostId() || net.IsHost() || !flow::PhoneHost()) return;
     uint16_t n = r.U16();
-    if (!r.Ok() || n > kGlobalsEnd / 4) return;
+    // our main.scm's own variables at most: a changed one with fewer has its code there (audit 09.12)
+    uint32_t end = std::min<uint32_t>(kGlobalsEnd, ScriptVariables());
+    if (!r.Ok() || n > kGlobalsEnd / 4 || end < 12) return;
     int32_t flag = Ref<int32_t>(kOnMissionFlag);
     std::vector<std::pair<uint16_t, int32_t>> values;
     values.reserve(n);
     for (uint16_t i = 0; i < n; ++i) {
         uint16_t off = r.U16();
         int32_t v = r.I32();
-        if (!r.Ok() || off < 8 || off % 4 || off + 4 > kGlobalsEnd) return;  // the whole message checked first
+        if (!r.Ok() || off < 8 || off % 4 || off + 4 > end) return;  // the whole message checked first
         if (off != flag) values.emplace_back(off, v);
     }
     g_waiting = std::move(values);

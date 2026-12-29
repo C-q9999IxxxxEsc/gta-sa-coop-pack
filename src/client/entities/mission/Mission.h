@@ -11,6 +11,9 @@ namespace coop {
 bool HostMissionRecent(uint64_t graceMs);
 // partner: the script name of the host's story mission that runs ("zero2"), empty for none
 std::string HostMissionName();
+// The English title of the story mission running here or at the host's ("Tagging up Turf"), from the big title it
+// shows at its start; empty when none runs or it showed no title (09.12: the player's status in Discord)
+std::string MissionTitleShown();
 
 // a person of this game this game put on a car (ATTACH_CHAR_TO_CAR, at offset): its copy in the other games goes on the
 // copy of that car the same way (false: the person or the car is not shared yet)
@@ -77,6 +80,9 @@ bool MissionObjectCopy(void* object);
 // the second player of a pool game for two: this object is the copy of one of the owner's table things (the opponent's
 // cue in our hand among them: the owner's game has the cue itself, not a prop of ours)
 bool PoolTableCopy(void* object);
+
+// our copy (a CObject) of the thing in that player's hands (Props), null: none now
+void* HeldPropCopy(uint8_t player);
 
 // host: the net id of this object of the host's mission (0: not one); partner: the handle of its copy (-1: none here)
 uint16_t MissionObjectNetId(void* object);

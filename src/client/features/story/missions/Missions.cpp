@@ -25,6 +25,8 @@
 #include <vector>
 
 #include "features/story/missions/Missions.h"
+#include "features/story/missions/TextRoom.h"
+#include "common/lib/save/SaveTitle.h"
 #include "common/api/protocol/Protocol.h"
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
@@ -462,79 +464,90 @@ std::string JobOf(const std::string& name) { return SideJob(name) ? NamesOf(name
 // and the one who called it (both take the other's name). Null for the rest.
 const char* JoinerHint(const std::string& name) {
     if (name == "taxiodd")
-        return TR("Рядом с игроком %s у вас будет своё такси, и подработка в нём начнётся сама. Ваши пассажиры появятся, когда вы "
-                  "отъедете подальше. Деньги за всех пассажиров получаете оба.",
-                  "You get a taxi of your own next to %s, and its job starts by itself. Your fares turn up once you drive a bit "
-                  "farther off. You both get the money for every fare.");
+        return TR("Рядом с игроком %s у вас будет своё такси, и работа в нём начнётся сама. Ваши пассажиры появятся, "
+                  "когда вы отъедете подальше. Деньги за всех пассажиров получаете оба.",
+                  "You get your own taxi next to %s, and the job starts by itself. Your passengers appear once you "
+                  "drive a little farther away. You both get the money for every passenger.");
     if (name == "ambulan")
-        return TR("Рядом с игроком %s у вас будет своя скорая. Больные садятся к любому из вас: остановитесь рядом с больным и "
-                  "отвезите его в больницу.",
-                  "You get an ambulance of your own next to %s. The patients get into either one: stop next to a patient and take "
-                  "them to hospital.");
+        return TR("Рядом с игроком %s у вас будет своя скорая. Больные садятся к любому из вас. Остановитесь рядом с "
+                  "больным и отвезите его в больницу.",
+                  "You get your own ambulance next to %s. Patients get into either one. Stop next to a patient and "
+                  "take them to hospital.");
     if (name == "firetru")
-        return TR("Рядом с игроком %s у вас будет своя пожарная машина. Тушите огонь вместе: потушенное вами засчитывается.",
-                  "You get a fire truck of your own next to %s. Put out the fires together: the ones you put out count.");
+        return TR("Рядом с игроком %s у вас будет своя пожарная машина. Тушите пожары вместе. Всё, что потушите вы, "
+                  "тоже идёт в счёт.",
+                  "You get your own fire truck next to %s. Put out the fires together. The ones you put out count "
+                  "too.");
     if (name == "copcar")
-        return TR("Рядом с игроком %s у вас будет своя полицейская машина. Ловите преступников вместе: убитые вами засчитываются.",
-                  "You get a police car of your own next to %s. Hunt the criminals together: the ones you kill count.");
+        return TR("Рядом с игроком %s у вас будет своя полицейская машина. Ловите преступников вместе. Те, кого "
+                  "убьёте вы, тоже идут в счёт.",
+                  "You get your own police car next to %s. Hunt the criminals together. The ones you kill count too.");
     if (name == "burgjb")
-        return TR("Дома для ограбления открыты и для вас. Выносите вещи и кладите их у задних дверей фургона игрока %s (F): они "
-                  "засчитываются в общую добычу.",
-                  "The burglary houses are open to you too. Carry things out and put them down at the back of %s's van (F): they "
-                  "count for the loot of both.");
+        return TR("Дома для ограбления открыты и для вас. Выносите вещи и кладите их у задних дверей фургона игрока "
+                  "%s клавишей F. Они идут в общую добычу.",
+                  "The burglary houses are open to you too. Carry things out and press F at the back of %s's van to "
+                  "load them. They count towards the shared loot.");
     if (name == "kicksta")
-        return TR("Вы окажетесь на стадионе рядом с игроком %s, и у вас будет свой мотоцикл. Короны, которые берёте вы, идут в общий счёт.",
-                  "You get to the stadium next to %s, on a bike of your own. The coronas you take count for the score of both.");
+        return TR("Вы появитесь на стадионе рядом с игроком %s на своём мотоцикле. Короны, которые соберёте вы, идут "
+                  "в общий счёт.",
+                  "You will appear at the stadium next to %s on your own bike. The coronas you collect count towards "
+                  "the shared score.");
     if (name == "blood")
-        return TR("Вы окажетесь на арене рядом с игроком %s в такой же машине. Контрольные точки, до которых доезжаете вы, тоже "
-                  "добавляют время.",
-                  "You get to the arena next to %s in a car like theirs. The checkpoints you reach add time too.");
+        return TR("Вы появитесь на арене рядом с игроком %s в такой же машине. Контрольные точки, до которых доедете "
+                  "вы, тоже добавляют время.",
+                  "You will appear in the arena next to %s in the same kind of car. The checkpoints you reach add "
+                  "time too.");
     if (name == "quarry")
-        return TR("Когда игрок %s сядет в бульдозер или самосвал, рядом с вами появится такой же. Засчитываются камни и бомбы, "
-                  "которые вы столкнёте бульдозером, и ваши удары по самосвалу подрывников. Самосвал с грузом не задевайте: груз "
-                  "упадёт или взорвётся.",
-                  "Once %s gets into the bulldozer or the dumper, you get one like it. The rocks and bombs you push with your "
-                  "bulldozer count, and so do your rams on the bombers' dumper. Keep clear of the loaded dumper: its load falls off "
-                  "or blows up.");
+        return TR("Когда игрок %s сядет в бульдозер или самосвал, рядом с вами появится такой же. В счёт идут камни "
+                  "и бомбы, которые вы столкнёте бульдозером, и ваши удары по самосвалу подрывников. Не задевайте "
+                  "самосвал с грузом: груз упадёт или взорвётся.",
+                  "When %s gets into the bulldozer or the dumper, the same one appears next to you. The rocks and "
+                  "bombs you push with your bulldozer count, and so do your hits on the bombers' dumper. Keep clear "
+                  "of the loaded dumper: its load can fall off or blow up.");
     if (name == "valet")
-        return TR("Машину гостя может отогнать любой из вас: остановите её на отмеченном месте, и она засчитается в смену игрока "
-                  "%s. Деньги за смену получаете оба.",
-                  "Either of you can park the guest's car: stop it on the marked bay, and it counts for %s's shift. You both get "
-                  "the shift's money.");
+        return TR("Машину гостя может отогнать любой из вас. Остановите её на отмеченном месте, и она пойдёт в счёт "
+                  "смены игрока %s. Деньги за смену получаете оба.",
+                  "Either of you can park a guest's car. Stop it in the marked bay and it counts towards %s's shift. "
+                  "You both get the money for the shift.");
     if (name == "shrange")
-        return TR("Вы встанете в кабинку тира рядом с игроком %s и получите то же оружие. Стреляйте по мишеням прямо перед "
-                  "кабинкой: ваши попадания идут в общий счёт.",
-                  "You stand in the range booth next to %s with the same gun. Shoot the targets right in front of the booth: "
-                  "your hits count for both of you.");
+        return TR("Вы встанете в кабинку тира рядом с игроком %s с тем же оружием. Стреляйте по мишеням прямо перед "
+                  "кабинкой. Ваши попадания идут в общий счёт.",
+                  "You will stand in the range booth next to %s with the same gun. Shoot the targets right in front "
+                  "of the booth. Your hits count towards the shared score.");
     return nullptr;
 }
 const char* CallerHint(const std::string& name) {
     if (name == "burgjb")
-        return TR("%s тоже выносит вещи из домов и кладёт их в ваш фургон.", "%s carries things out of the houses into your van too.");
+        return TR("%s тоже выносит вещи из домов и кладёт их в ваш фургон.",
+                  "%s also carries things out of the houses and puts them in your van.");
     if (name == "taxiodd")
-        return TR("%s получает своё такси и возит своих пассажиров: деньги за всех пассажиров получаете оба.",
-                  "%s gets their own taxi and drives their own fares: you both get the money for every fare.");
+        return TR("%s получает своё такси и возит своих пассажиров. Деньги за всех пассажиров получаете оба.",
+                  "%s gets their own taxi and their own passengers. You both get the money for every passenger.");
     if (name == "ambulan")
-        return TR("%s получает свою скорую: больные садятся к любому из вас.", "%s gets their own ambulance: the patients get into either one.");
+        return TR("%s получает свою скорую. Больные садятся к любому из вас.",
+                  "%s gets their own ambulance. Patients get into either one.");
     if (name == "firetru")
         return TR("%s получает свою пожарную машину и тушит огонь вместе с вами.", "%s gets their own fire truck and puts out the fires with you.");
     if (name == "copcar")
         return TR("%s получает свою полицейскую машину и ловит преступников вместе с вами.",
                   "%s gets their own police car and hunts the criminals with you.");
     if (name == "kicksta")
-        return TR("%s получает свой мотоцикл и тоже собирает короны в ваш счёт.", "%s gets a bike of their own and takes coronas for your score too.");
+        return TR("%s получает свой мотоцикл и тоже собирает короны в общий счёт.",
+                  "%s gets their own bike and collects coronas for the shared score too.");
     if (name == "blood")
-        return TR("%s получает такую же машину и тоже добавляет вам время на контрольных точках.",
-                  "%s gets a car like yours and adds time at the checkpoints too.");
+        return TR("%s получает такую же машину и тоже добавляет время на контрольных точках.",
+                  "%s gets the same kind of car and also adds time at the checkpoints.");
     if (name == "quarry")
         return TR("%s получает такой же бульдозер или самосвал и толкает камни и бомбы вместе с вами.",
-                  "%s gets a bulldozer or a dumper like yours and pushes the rocks and bombs with you.");
+                  "%s gets the same bulldozer or dumper and pushes the rocks and bombs with you.");
     if (name == "valet")
-        return TR("%s тоже отгоняет машины гостей: они засчитываются в вашу смену. Не уходите от отеля, иначе смена закончится.",
-                  "%s parks the guests' cars too: they count for your shift. Do not leave the hotel, or the shift ends.");
+        return TR("%s тоже отгоняет машины гостей. Они идут в счёт вашей смены. Не уходите далеко от отеля, иначе "
+                  "смена закончится.",
+                  "%s also parks the guests' cars. They count towards your shift. Do not leave the hotel or the "
+                  "shift will end.");
     if (name == "shrange")
-        return TR("%s стреляет рядом с вами по вашим мишеням, и попадания идут в общий счёт.",
-                  "%s shoots at your targets next to you, and the hits count for both of you.");
+        return TR("%s стреляет рядом с вами по вашим мишеням. Попадания идут в общий счёт.",
+                  "%s shoots at your targets next to you. The hits count towards the shared score.");
     return nullptr;
 }
 struct Side {
@@ -657,9 +670,12 @@ bool PassengerOfOther() {
 // the host can move again (CS_FOLLOW): they were left behind, often with the door shut. Nearer moves count as well when a
 // partner is close by (the swim to the ladder of "The Da Nang Thang" ends with CJ set on the deck, 50 m up and over), or
 // when CJ was a vehicle's gunner (that one's helicopter downed, CJ set in the water by the ship: the partner was in town,
-// 28.10).
-constexpr float kMovedNear = 30.0f, kMovedFar = 150.0f, kPartnerByOldPlace = 60.0f;
+// 28.10). Out of a cutscene less is a move too: "Cut Throat Business" sets CJ down 22 m off, on the parking under the
+// mansion's terrace, and the partner stayed up at its door (#205).
+constexpr float kMovedNear = 30.0f, kMovedFar = 150.0f, kPartnerByOldPlace = 60.0f, kMovedAfterScene = 15.0f;
 bool g_movedPending = false;
+float g_movedLeast = kMovedNear;   // how far a move counted as it was noted
+uint64_t g_cutsceneOverMs = 0;     // host: its mission's last cutscene ended then
 bool g_movedOffVehicle = false;  // CJ rode a vehicle (ATTACH_CHAR_TO_CAR) before the move
 CVector g_movedFrom;
 int8_t g_movedFromArea = 0;
@@ -742,7 +758,8 @@ void __fastcall HookScriptProcess(void* script, void* edx) {
     bool flag = core::IsOnMission();
     CVector before = cj ? cj->GetPosition() : CVector{};
     if (cj) g_tickFrom = before;
-    int8_t areaBefore = cj ? cj->AreaCode() : 0;
+    int8_t areaBefore = cj ? PlayerArea(cj) : 0;
+    bool outOfScene = cj && (CutsceneRunning() || NowMs() - g_cutsceneOverMs < 10000);
     bool onVehicle = cj && cj->AttachedTo();
     CVehicle* ride = cj && cj->InVehicle() ? cj->Vehicle() : nullptr;
     CVector rideBefore = ride ? ride->GetPosition() : CVector{};
@@ -755,10 +772,15 @@ void __fastcall HookScriptProcess(void* script, void* edx) {
     if (cj && FindPlayerPed(0) == cj && !g_movedPending) {
         float moved = (cj->GetPosition() - before).Length();
         // SET_CAR_COORDINATES moves the car alone, CJ's matrix follows it as he is processed: the bike put into the plane's
-        // hold of "Stowaway" (area 9) was no move, and a partner who had got off it stayed on the runway (#106, found 04.11)
-        bool rideMoved = ride && cj->AreaCode() != 0 && cj->Vehicle() == ride && (ride->GetPosition() - rideBefore).Length() > kMovedNear;
-        if (moved > kMovedNear || (cj->AreaCode() != areaBefore && moved >= 3.0f) || rideMoved) {
+        // hold of "Stowaway" (area 9) was no move, and a partner who had got off it stayed on the runway (#106, found 04.11).
+        // Outdoors a far one: "Vertical Bird" puts the car CJ rides in 1.8 km off, by the sea, and the partner stayed at
+        // the mansion (#205). A near one is the mission setting a car straight.
+        bool rideMoved = ride && cj->Vehicle() == ride &&
+                         (ride->GetPosition() - rideBefore).Length() > (cj->AreaCode() != 0 ? kMovedNear : kMovedFar);
+        float least = outOfScene ? kMovedAfterScene : kMovedNear;
+        if (moved > least || (PlayerArea(cj) != areaBefore && moved >= 3.0f) || rideMoved) {
             g_movedPending = true;
+            g_movedLeast = least;
             g_movedOffVehicle = onVehicle;
             g_movedFrom = before;
             g_movedFromArea = areaBefore;
@@ -862,6 +884,7 @@ bool g_forwardOnly = false;
 // host: its story mission took the camera (POINT_CAMERA_AT_*, ATTACH_CAMERA_*, SET_CAMERA_BEHIND/IN_FRONT_OF_CHAR),
 // until the camera looks at the player again. Doors, stunt jumps and RC toys take it too, but not by a mission's command.
 bool g_scriptCam = false;
+void SendCredits(bool on);
 bool CameraTake(uint16_t op) { return op == 0x0158 || op == 0x0159 || op == 0x0160 || (op >= 0x0679 && op <= 0x067E) || op == 0x0943 || op == 0x0944; }
 bool DialogueLine(const char* t) { return t && t[0] == '~' && t[1] == 'z' && t[2] == '~'; }
 
@@ -1108,6 +1131,10 @@ struct PersonOnCar {
     uint8_t flags;
 };
 std::vector<PersonOnCar> g_personOnCar;  // waiting for their copies
+// On the ladder of the fire truck (model 544) the place is told 1000 m lower: below -900 CPed::PositionAttachedPed
+// (0x5DFDF0) takes the ladder's frame (+0x69C) and puts the 1000 back. "End of the Line" hangs Sweet and a cop so.
+bool OnLadder(const CVector& offset) { return offset.z < -900.0f; }
+bool HasLadder(CVehicle* v) { return v->ModelIndex() == 544 && Field<void*>(v, 0x69C); }
 bool SendPersonOnCar(bool on, const int32_t* p, uint8_t flags = 0) {
     uint8_t kind;
     uint16_t id;
@@ -1334,12 +1361,20 @@ void GunnerOn(CPlayerPed* me, int car, bool ownCar) {
     memcpy(&p[2], &o.x, 4), memcpy(&p[3], &o.y, 4), memcpy(&p[4], &o.z, 4), p[5] = side, memcpy(&p[6], &g_gunner.range, 4);
     p[7] = g_gunner.weapon;
     SendPersonOnCar(true, p);
-    if (!ownCar)
-        ui::TheChat().AddSystem(TR("Вы второй стрелок рядом с хостом. Клавиша посадки в машину снимет вас.",
-                                   "You are the second gunner next to the host. The enter key takes you off."));
+    if (!ownCar && !g_gunner.weapon)  // "Catalyst": nothing told the partner he could throw too (#191)
+        ui::TheChat().AddSystem(TR("Вы на поезде рядом с хостом. Зажмите и отпустите кнопку огня, чтобы бросить ящик "
+                                   "Райдеру. Чтобы сойти, нажмите клавишу посадки в машину.",
+                                   "You are on the train next to the host. Hold and release the fire key to throw a "
+                                   "box to Ryder. Press the enter vehicle key to get off."));
+    else if (!ownCar)
+        ui::TheChat().AddSystem(TR("Вы второй стрелок рядом с хостом. Чтобы сойти, нажмите клавишу посадки в машину.",
+                                   "You are the second gunner next to the host. Press the enter vehicle key to get "
+                                   "off."));
     else if (!std::exchange(g_gunCar.told, true))
-        ui::TheChat().AddSystem(TR("Вы стрелок на машине напарников. Клавиша посадки в машину посадит вас в салон.",
-                                   "You are a gunner on the partners' car. The enter key puts you inside it."));
+        ui::TheChat().AddSystem(TR("Вы стрелок на машине напарников. Чтобы сесть в салон, нажмите клавишу посадки в "
+                                   "машину.",
+                                   "You are the gunner on your partners' car. Press the enter vehicle key to get "
+                                   "inside."));
     LOGI("Second gunner: on the %s at %.2f,%.2f,%.2f side %d, weapon %d", ownCar ? "partners' car" : "host's vehicle", o.x, o.y,
          o.z, side, g_gunner.weapon);
 }
@@ -1422,8 +1457,10 @@ void GunCarDriver(CPlayerPed* me) {
     // its pace: SET_CAR_FORWARD_SPEED sets the move speed to a 60th of its value (0x48B921)
     Cmd(0x04BA).I(g_gunCar.handle).F(sweet->veh->MoveSpeed().Length() * 60.0f).Run();
     if (!std::exchange(g_gunCar.told, true))
-        ui::TheChat().AddSystem(TR("Вы за рулём машины напарников. Держитесь за машиной Свита: другие напарники стреляют с вашей.",
-                                   "You drive the partners' car. Keep behind Sweet's car: the other partners shoot from yours."));
+        ui::TheChat().AddSystem(TR("Вы за рулём машины напарников. Держитесь за машиной Свита, чтобы другие "
+                                   "напарники могли стрелять.",
+                                   "You are driving your partners' car. Stay behind Sweet's car so the other "
+                                   "partners can shoot."));
     LOGI("Partners' car: %s %.0f m behind Sweet's at %.1f,%.1f,%.1f, %.0f m/s", made ? "made" : "brought back",
          (at - s).Length2D(), at.x, at.y, at.z, sweet->veh->MoveSpeed().Length() * 50.0f);
 }
@@ -1438,10 +1475,11 @@ void GunnerUpdate() {
         CPhysical* on = me->AttachedTo();
         bool wreck = g_gunner.onGunCar && on && on->IsVehicle() && ((CVehicle*)on)->Status() == 5;  // a new one comes
         if (leave || !on || wreck || me->Health() <= 0.0f || !g_gunner.want || !HostMissionRecent(0)) return GunnerDown(me, leave);
-        // "Catalyst": the fire button powers the throw up, its release throws, as the mission does for the host (2 a frame)
+        // "Catalyst": the fire button (or the action key) powers the throw up, its release throws past 20, as the mission
+        // does for the host: 5 a frame (RYDER3's 124@). At 2 a frame a quick press threw nothing (#191).
         if (!g_gunner.weapon) {
-            if (pad->NewState.ButtonCircle) {
-                g_gunner.power = std::min(g_gunner.power + 2.0f, 100.0f);
+            if (pad->NewState.ButtonCircle || pad->NewState.LeftShoulder1) {
+                g_gunner.power = std::min(g_gunner.power + 5.0f, 100.0f);
             } else {
                 if (g_gunner.power > 20.0f) rules::Throw(g_gunner.power);
                 g_gunner.power = 0.0f;
@@ -1481,7 +1519,8 @@ void SharedLifeUpdate() {
         if (!s || !StoryMission(s)) continue;
         Field<uint8_t>(s, 0xD4) = 1;  // m_DoneDeathArrest
         Cmd(0x045C).Run();            // FAIL_CURRENT_MISSION
-        ui::TheChat().AddSystem(Format(TR("Игрок %s погиб: миссия провалена.", "%s died: mission failed."), Net().PeerName(id).c_str()));
+        ui::TheChat().AddSystem(Format(TR("Игрок %s погиб. Миссия провалена.",
+                                          "%s died. Mission failed."), Net().PeerName(id).c_str()));
         LOGI("Shared life: player %d died, %.8s fails", id, Field<char[8]>(s, 0x08));
     }
 }
@@ -1509,7 +1548,7 @@ const RemotePlayer* LivingPartner(uint8_t prefer) {
     for (auto& [id, rp] : Players::Instance().All()) {
         if (!rp.ped || !rp.hasState || (rp.state.flags & OnFootState::F_DEAD)) continue;
         if (id == prefer) return &rp;
-        float d = !me ? 0.0f : (rp.state.pos - me->GetPosition()).Length() + (rp.state.area != me->AreaCode() ? 1e6f : 0.0f);
+        float d = !me ? 0.0f : (rp.state.pos - me->GetPosition()).Length() + (rp.state.area != PlayerArea(me) ? 1e6f : 0.0f);
         if (!best || d < bestD) best = &rp, bestD = d;
     }
     return best;
@@ -1522,7 +1561,8 @@ void __fastcall HookKillPlayer(void* info, void* edx) {
     if (const RemotePlayer* rp = s && StoryMission(s) ? LivingPartner(g_down.by) : nullptr) {
         if (!g_down.on) {
             g_down = {true, rp->id, NowMs(), 0};
-            ui::TheChat().AddSystem(TR("Вы погибли. Сейчас вы встанете рядом с напарником.", "You died. You will get up next to your partner."));
+            ui::TheChat().AddSystem(TR("Вы погибли. Сейчас вы появитесь рядом с напарником.",
+                                       "You died. You will appear next to your partner in a moment."));
             LOGI("Down in the mission (%.8s): getting up beside player %d", Field<char[8]>(s, 0x08), rp->id);
         }
         return;
@@ -1656,10 +1696,12 @@ void HandlePersonOnCar(uint8_t from, Reader& r) {
     a.range = r.F32();
     a.weapon = r.I32();
     a.flags = r.Remaining() ? r.U8() : 0;  // 0.3.3 sends none
-    // 40 m: the AT-400's cockpit is 21 m before its middle (features/aboard), 20 dropped one riding it
+    // 40 m: the AT-400's cockpit is 21 m before its middle (features/aboard), 20 dropped one riding it. From the ladder's
+    // own 1000 m down: till 20.12 those were dropped here, and Sweet hung nowhere near the fire truck
+    bool ladder = OnLadder({o.x, o.y, o.z});
     if (!r.Ok() || from == Net().MyId() || !std::isfinite(o.x) || !std::isfinite(o.y) || !std::isfinite(o.z) ||
-        std::fabs(o.x) > 40.0f || std::fabs(o.y) > 40.0f || std::fabs(o.z) > 40.0f || !std::isfinite(a.range) ||
-        a.weapon < 0 || a.weapon > 46)
+        std::fabs(o.x) > 40.0f || std::fabs(o.y) > 40.0f || std::fabs(ladder ? o.z + 1000.0f : o.z) > 40.0f ||
+        (ladder && a.kind == 3) || !std::isfinite(a.range) || a.weapon < 0 || a.weapon > 46)
         return;
     a.offset = {o.x, o.y, o.z};
     a.until = NowMs() + 10000;
@@ -1679,19 +1721,50 @@ void HandlePersonOnCar(uint8_t from, Reader& r) {
     std::erase_if(g_personOnCar, [&](const PersonOnCar& w) { return w.kind == a.kind && w.id == a.id; });
     g_personOnCar.push_back(a);
 }
+// A train is no shared vehicle (kOnTrain): a rider goes on this game's carriage. The host's CJ rides the mission's one
+// ("Catalyst"): in the host's game the one our CJ is on, elsewhere our copy of it by the host's (TrainByHost). Till 10.12
+// nothing took a train here: the copies stood loose on the carriage, pulled after their owners' spots, and the boxes
+// thrown past them hit them (#191).
+int LocalCarriage() {
+    if (!Net().IsHost()) return TrainByHost();
+    CPhysical* on = FindPlayerPed(0)->AttachedTo();
+    return on && on->IsVehicle() && ((CVehicle*)on)->IsTrain() ? GetVehicleRef((CVehicle*)on) : -1;
+}
+// Players' copies on a carriage here, their collision off as their players' own (CPed::AttachPedToEntity takes a
+// player's off, a ped of the street keeps it): "Catalyst"'s boxes fly through the thrower as the mission makes them
+std::set<int> g_ridersNoCollision;
+void KeepRidersCollision() {
+    for (auto it = g_ridersNoCollision.begin(); it != g_ridersNoCollision.end();) {
+        CPed* p = GetPed(*it);
+        if (p && p->AttachedTo()) {
+            ++it;
+            continue;
+        }
+        if (p) Cmd(0x0619).I(*it).I(1).Run();  // SET_CHAR_COLLISION: off the train (or the carriage gone under it)
+        it = g_ridersNoCollision.erase(it);
+    }
+}
+
 void ApplyPersonsOnCars() {
     for (auto it = g_personOnCar.begin(); it != g_personOnCar.end();) {
         int ped = PersonHandle(it->kind, it->id);
         CPed* p = ped >= 0 ? GetPed(ped) : nullptr;
-        NetVehicle* nv = it->on ? Vehicles::Instance().Find(it->car) : nullptr;
+        bool onTrain = it->on && it->car == kOnTrain;
+        NetVehicle* nv = it->on && !onTrain ? Vehicles::Instance().Find(it->car) : nullptr;
+        int car = nv && Vehicles::Alive(*nv) ? nv->handle : onTrain && it->kind == 3 ? LocalCarriage() : -1;  // players only
+        CVehicle* veh = car >= 0 ? GetVehicle(car) : nullptr;
+        if (it->on && veh && OnLadder(it->offset) && !HasLadder(veh)) {  // it would be put 1000 m under the ground
+            it = g_personOnCar.erase(it);
+            continue;
+        }
         // on: out of the seat first (the mission took her out of it in the same frame, the copy follows its state)
-        bool ready = p && p != FindPlayerPed(0) && (!it->on || (nv && Vehicles::Alive(*nv) && !p->InVehicle() && GunModelReady(it->weapon)));
+        bool ready = p && p != FindPlayerPed(0) && (!it->on || (veh && !p->InVehicle() && GunModelReady(it->weapon)));
         // said again for a player who came in later (features/aboard), or its player sat down or stood up on its seat
         // (13.11): its copy here rides that vehicle already, only its place and its turn change. CPed::m_vecTurretOffset,
         // the side it faces and m_fTurretAngleB, which CPed::PositionAttachedPed reads each frame (in radians: the command
         // takes degrees); a new attachment would give it its gun anew.
         RemotePlayer* rider = it->kind == 3 ? Players::Instance().Get((uint8_t)it->id) : nullptr;
-        if (ready && it->on && (it->flags & ATTACH_ABOARD) && p->AttachedTo() == (CPhysical*)nv->veh) {
+        if (ready && it->on && (it->flags & ATTACH_ABOARD) && p->AttachedTo() == (CPhysical*)veh) {
             Field<CVector>(p, 0x76C) = it->offset;
             Field<uint16_t>(p, 0x778) = (uint16_t)std::clamp(it->heading, 0, 3);
             Field<float>(p, 0x77C) = it->range * 0.017453292f;
@@ -1707,11 +1780,15 @@ void ApplyPersonsOnCars() {
             int32_t was = type;
             if (it->kind == 3) type = 4;  // PED_TYPE_CIVMALE
             if (it->on)
-                Cmd(0x0464).I(ped).I(nv->handle).F(it->offset.x).F(it->offset.y).F(it->offset.z).I(it->heading).F(it->range)
+                Cmd(0x0464).I(ped).I(car).F(it->offset.x).F(it->offset.y).F(it->offset.z).I(it->heading).F(it->range)
                     .I(it->weapon).Run();  // ATTACH_CHAR_TO_CAR
             else
                 Cmd(0x0465).I(ped).Run();  // DETACH_CHAR_FROM_CAR
             type = was;
+            if (onTrain && it->kind == 3 && p->AttachedTo()) {
+                Cmd(0x0619).I(ped).I(0).Run();  // SET_CHAR_COLLISION; back on when off the train (KeepRidersCollision)
+                g_ridersNoCollision.insert(ped);
+            }
             if (it->flags & ATTACH_HIDDEN) Cmd(0x0337).I(ped).I(!it->on).Run();  // SET_CHAR_VISIBLE: inside the aircraft
             if (rider) rider->seatAboard = it->on ? SeatPose(it->flags) : 0;  // Players' HoldSeat
             LOGD("The host's mission's person %04X %s here too", it->id, it->on ? "on its car" : "off its car");
@@ -1954,11 +2031,16 @@ int ObjectiveAnswer(void* script, uint16_t op) {
     CVector at{f[1], f[2], d3 ? f[3] : 0.0f}, pos = me->InVehicle() ? me->Vehicle()->GetPosition() : me->GetPosition();
     if (std::fabs(pos.x - at.x) >= f[d3 ? 4 : 3] || std::fabs(pos.y - at.y) >= f[d3 ? 5 : 4] || (d3 && std::fabs(pos.z - at.z) >= f[6]))
         return -1;  // not there: the game's own answer
+    // A swimmer cannot stand and wait: under water his breath is shorter than the wait. "Amphibious Assault" shows the next
+    // checkpoint of its tunnel only once he has passed a marker there, and with the others still in the cave he never did
+    // (#208).
+    void* mind = me->Intelligence();
+    if (mind && CallMethod<0x601070, void*>(mind)) return -1;  // CPedIntelligence::GetTaskSwim
     std::vector<uint8_t> coming;
     for (auto& [id, rp] : Players::Instance().All()) {
         // one in another interior is not on its way: a room's place on the map says nothing of where its door is, and a
         // partner in a shop above the marker held the host there (18.11 audit)
-        if (!rp.ped || !rp.hasState || (rp.state.flags & OnFootState::F_DEAD) || rp.ped->AreaCode() != me->AreaCode()) continue;
+        if (!rp.ped || !rp.hasState || (rp.state.flags & OnFootState::F_DEAD) || rp.ped->AreaCode() != PlayerArea(me)) continue;
         CVector d = rp.ped->GetPosition() - at;
         float dist = std::sqrt(d.x * d.x + d.y * d.y);
         if (dist > kGoalNear && dist < kGoalFar) coming.push_back(id);
@@ -2137,6 +2219,41 @@ bool CriminalsDieSeated(void* script, uint16_t op) {
     return true;
 }
 
+// The gym machines (GYMBIKE, GYMBENC, GYMDUMB, GYMTREA of script.img) let their player go when the enter key is down
+// and their menu has been up more than 20 frames ($34856, one more at each WAIT 0): 0.67 s at the 30 frames a second
+// the game is made for. Without the frame limiter the small gym runs at hundreds, the key that got the player on was
+// still down, and he got off at once, the menu never seen (#191, in a game of one's own as well; a partner at 114 frames
+// a second on the stand, 13.12). The count follows the time since the menu came up, as at 30 frames a second, and is
+// never more than the frames themselves (below 30 a second it stays as the game counts).
+constexpr uint16_t kGymMenuFrames = 34856;
+void GymMenuFrames(void* script, uint16_t op, const uint8_t* ip) {
+    if ((op != 0x0004 && op != 0x0008) || ip[2] != 0x02 || *(const uint16_t*)(ip + 3) != kGymMenuFrames ||
+        _strnicmp(Field<char[8]>(script, 0x08), "gym", 3))
+        return;
+    static uint32_t since = 0;
+    if (op == 0x0004) {  // SET_VAR_INT $34856 0: the menu comes up
+        since = TimeMs();
+        return;
+    }
+    int32_t& frames = Ref<int32_t>(addr::ScriptSpace + kGymMenuFrames);  // ADD_VAL_TO_INT_VAR $34856 1
+    frames = std::min(frames, (int32_t)((TimeMs() - since) * 30 / 1000));
+}
+
+// "Mike Toreno" (DRIV3): out of the airport the mission gives its player three stars, waits till it sees one and sends
+// him on to the Pleasure Domes once they are gone. With the game's "never wanted" cheat on no star comes
+// (CWanted::SetWantedLevel) and it stood there for good, in a game of one's own as well: the red marker gone, its mark
+// left on the map (16.12). That IS_WANTED_LEVEL_GREATER 0 is answered yes until the next stop is given (108@): the lines
+// after it find no stars and give it.
+constexpr uint32_t kTorenoStars = 0x1A3C89 - 0x1A07D6;
+void TorenoStars(void* script, uint16_t op, const uint8_t* ip) {
+    uint8_t& yes = Field<uint8_t>(script, 0xC5);  // m_bCondResult, of an IF with this one condition
+    if (op != 0x010F || (uintptr_t)ip != 0xA7A6A0 + kTorenoStars || _strnicmp(Field<char[8]>(script, 0x08), "driv3", 8) ||
+        yes || MissionLocal(108))
+        return;
+    yes = 1;
+    LOGI("Mike Toreno gave its stars and none came (the \"never wanted\" cheat?): it goes on without them");
+}
+
 // A script of this game lets a player go (MARK_CHAR_AS_NO_LONGER_NEEDED: an ordinary person then, out of its car and
 // wandering) or takes the other player's copy out of its car (TASK_LEAVE_CAR_IMMEDIATELY). AMBULAN does both to whoever
 // sits beside its player: the other player riding there got out here and walked off while it rode on in its own game.
@@ -2231,6 +2348,8 @@ void* __fastcall HookScriptVariable(void* script, void* edx, int type) {
 // Every command of every script, with the handler CRunningScript::Process took for it from the table (its opcode / 100),
 // as Process calls it: the opcode read, the instruction pointer past it, the NOT flag set.
 using CommandHandlerFn = int8_t(__thiscall*)(void*, int);
+bool StartOfOwnStory(void* script, uint16_t op);  // below, with the start points
+
 int8_t ScriptCommand(void* script, void* handler, int command) {
     if (!HandlerIsCode(handler)) {  // the game would crash: the script ends as its own TERMINATE_THIS_SCRIPT ends it
         const uint8_t* ip = Field<uint8_t*>(script, 0x14);
@@ -2243,7 +2362,8 @@ int8_t ScriptCommand(void* script, void* handler, int command) {
     if (LocateOfNobody(script, (uint16_t)command) || PassengerOfEmptySeat(script, (uint16_t)command) ||
         AnimOfNoObject(script, (uint16_t)command) || PassengerJobButton(script, (uint16_t)command) ||
         CriminalsDieSeated(script, (uint16_t)command) || ReleasesPlayer(script, (uint16_t)command) ||
-        MemoryOfNothing(script, (uint16_t)command) || rules::SkipCommand(script, (uint16_t)command))
+        MemoryOfNothing(script, (uint16_t)command) || StartOfOwnStory(script, (uint16_t)command) ||
+        rules::SkipCommand(script, (uint16_t)command))
         return 0;
     const uint8_t* ip = Field<uint8_t*>(script, 0x14) - 2;  // CRunningScript::m_pCurrentIP: past the command's opcode
     uint16_t op = (uint16_t)command;
@@ -2283,6 +2403,8 @@ int8_t ScriptCommand(void* script, void* handler, int command) {
     if (story && !jobVar) jobVar = rules::BeforeCommand(script, ip, jobWas);  // a stretch of the mission that goes for another player
     g_noVariableOf = nullptr;
     int8_t r = ((CommandHandlerFn)handler)(script, command);
+    GymMenuFrames(script, op, ip);
+    TorenoStars(script, op, ip);
     if (jobVar) *jobVar = jobWas;
     if (std::exchange(g_noVariableOf, nullptr) == script) {
         LOGW("Script %.8s (%s%s) reads command %04X at %08X (%+d from its start) with no variable where it needs one: ended",
@@ -2356,6 +2478,8 @@ int8_t ScriptCommand(void* script, void* handler, int command) {
         StoryMission(script))
         SendCarCommand(op, (const int32_t*)0xA43C78);  // CTheScripts::ScriptParams
     if (CameraTake(op) && Net().Online() && Net().IsHost() && Replicating() && StoryMission(script)) g_scriptCam = true;
+    if ((op == 0x0434 || op == 0x0435) && Net().Online() && Net().IsHost() && Replicating() && StoryMission(script))
+        SendCredits(op == 0x0434);  // START_CREDITS, STOP_CREDITS
     if (Net().Online() && Net().IsHost()) minigames::AfterCommand(script, op, ip, Replicating() && StoryMission(script));
     if (Net().Online()) contest::AfterCommand(script, op, ip);
     if (Net().Online() && Net().IsHost()) courier::AfterCommand(script, op);
@@ -2791,6 +2915,15 @@ bool FarFromHost() {
            (host->state.area != 0 || (host->state.pos - me->GetPosition()).Length2D() > kOwnRulesFar);
 }
 
+// the world we play is the host's from before its mission: the city it opened comes now, or the countryside the story
+// takes us to gave 4 stars for good, and with stars the host's new world never loaded (Flow's ReloadBlocker)
+void TakeHostCity(uint8_t city) {
+    if (city <= CityStat()) return;
+    if (overlay::Active()) overlay::Keep(&CityStat(), 4);  // beside a phone host: ours stays in our saves
+    LOGI("The host's story opened city level %u (ours %d)", city, CityStat());
+    CityStat() = city;
+}
+
 void HandlePolicy(uint8_t from, Reader& r) {
     uint8_t max = r.U8(), backOff = r.U8();
     float mult = r.F32();
@@ -2799,9 +2932,14 @@ void HandlePolicy(uint8_t from, Reader& r) {
     float peds = r.F32(), cars = r.F32();
     uint8_t stars = r.U8();
     uint8_t noMilitary = r.U8() ? 1 : 0;
+    // A phone host's word outside its missions (a byte at the end, protocol kept; older senders have none): only its city
+    // level counts, every other rule stays ours. The level came only with the rules of the host's missions, and a PC
+    // partner of a phone host got 4 stars past Los Santos till the host's first mission of the session (#190).
+    bool cityOnly = r.Remaining() && r.U8() != 0;
     if (!r.Ok() || from != Net().HostId() || Net().IsHost() || !core::IsPlayerReady() || !flow::InHostWorld() || max > 6 ||
         !(mult >= 0.0f && mult <= 10.0f) || city > 4 || !(peds >= 0.0f && peds <= 10.0f) || !(cars >= 0.0f && cars <= 10.0f))
         return;
+    if (cityOnly) return TakeHostCity(city);
     // A cutscene loading or loaded here holds both densities at 0 and keeps ours in CCutsceneMgr::m_fPrevPedDensity and
     // m_fPrevCarDensity: taken from the live values, the host's mission end put back 0 and the partner's streets stayed
     // empty until a world reload (30.10)
@@ -2818,13 +2956,7 @@ void HandlePolicy(uint8_t from, Reader& r) {
     if (g_ownDensity) now.peds = g_ownPolicy.peds, now.cars = g_ownPolicy.cars;
     ApplyPolicy(now);
     g_policyApplied = true;
-    // the world we play is the host's from before its mission: the city it opened comes now, or the countryside the story
-    // takes us to gave 4 stars for good, and with stars the host's new world never loaded (Flow's ReloadBlocker)
-    if (city > CityStat()) {
-        if (overlay::Active()) overlay::Keep(&CityStat(), 4);  // beside a phone host: ours stays in our saves
-        LOGI("The host's story opened city level %u (ours %d)", city, CityStat());
-        CityStat() = city;
-    }
+    TakeHostCity(city);
     if (clearWanted && !g_ownWanted) {
         void* wanted = PlayerWanted();
         bool had = wanted && Field<int32_t>(wanted, 0x2C) > 0;  // CWanted::m_nWantedLevel
@@ -2835,7 +2967,7 @@ void HandlePolicy(uint8_t from, Reader& r) {
     CPlayerPed* me = FindPlayerPed(0);
     const RemotePlayer* host = Players::Instance().Get(Net().HostId());
     int level = stars & 0x7F;  // bit 7: no drop
-    if (level <= 6 && host && host->hasState && host->state.area == me->AreaCode() && (host->state.pos - me->GetPosition()).Length() < 150.0f) {
+    if (level <= 6 && host && host->hasState && host->state.area == PlayerArea(me) && (host->state.pos - me->GetPosition()).Length() < 150.0f) {
         Cmd(stars & 0x80 ? 0x010E : 0x010D).I(0).I(level).Run();  // ALTER_WANTED_LEVEL_NO_DROP, ALTER_WANTED_LEVEL
         LOGI("The host's mission set %d stars: ours too", level);
     }
@@ -2906,7 +3038,8 @@ void HandleMissionWeapon(uint8_t from, Reader& r) {
         Cmd(0x048F).I(h).Run();  // REMOVE_ALL_CHAR_WEAPONS
         g_missionWeapons.clear();
         g_replaced.clear();  // nothing of ours to give back
-        ui::TheChat().AddSystem(TR("Вместе с CJ хоста вы тоже остались без оружия.", "Like the host's CJ, you lost all your weapons."));
+        ui::TheChat().AddSystem(TR("Вы тоже остались без оружия, как и CJ хоста.",
+                                   "You have lost all your weapons, just like the host's CJ."));
         LOGI("The host's mission took all of CJ's weapons: ours too");
         return;
     }
@@ -3299,10 +3432,10 @@ bool StartNow() {
     Writer w(proto::G_CUTSCENE);
     w.U8(CS_FOLLOW);
     w.Str("", 32);
-    w.I32(me->AreaCode());
+    w.I32(PlayerArea(me));
     w.Vec({p.x, p.y, p.z});
     w.Vec({p.x, p.y, p.z});
-    w.I8(me->AreaCode());
+    w.I8(PlayerArea(me));
     w.F32(me->CurrentRotation());
     w.U8((uint8_t)g_waitAway.size());
     std::string names;
@@ -3312,8 +3445,62 @@ bool StartNow() {
     return true;
 }
 
+// A thread of main.scm's main part, where the story's mission triggers run: not a mission, a streamed script or a CLEO
+// one. By where its command is; with the command outside the game's script space altogether (a limit adjuster that moved
+// it, a guess) by the thread itself, one of the game's own (CTheScripts::ScriptsArray, 96 of 0xE0).
+constexpr uint32_t kScriptSpaceSize = 200000 + 69000;  // main.scm's main part and the mission block
+bool StoryThread(void* script) {
+    if (Field<uint8_t>(script, 0xDC) || Field<uint8_t>(script, 0xC7)) return false;  // m_bIsMission, m_IsExternal
+    auto* ip = Field<uint8_t*>(script, 0x14);
+    auto* space = (uint8_t*)addr::ScriptSpace;
+    if (ip >= space && ip < space + kScriptSpaceSize) return ip < space + Ref<int32_t>(kMainScriptSize);
+    uintptr_t s = (uintptr_t)script;
+    return s >= 0xA8B430 && s < 0xA8B430 + 96 * 0xE0;
+}
+
 using CanStartFn = bool(__fastcall*)(CPlayerPed*, void*);
 CanStartFn g_origCanStart = nullptr;
+
+// CAN_PLAYER_START_MISSION (03EE) of a story trigger, decided by the command, whose thread is known here. The hook below
+// takes the thread from the script hook (g_currentScript) and its command's place in the script space, and in one
+// partner's game the check did not hold: every time he stood in a start point his own game started the mission (08.12:
+// TWAR7 at Big Smoke's with the host waiting there, RYDER2 when the host's Y brought him over, three times of three; in
+// other partners' logs never). Another plugin running the scripts past our hook, a limit adjuster that moved the script
+// space, or another hook on CanPlayerStartMission: the log tells the first two. The host: its wait for the partners
+// (PartnersAtMarker), the game's own answer otherwise. A partner: the host starts the story, never its own game.
+bool StartOfOwnStory(void* script, uint16_t op) {
+    if (op != 0x03EE || !Net().Online() || SideThread(Field<char[8]>(script, 0x08)) || !StoryThread(script)) return false;
+    CPlayerPed* me = FindPlayerPed(0);
+    if (!me) return false;
+    static bool hookTold = false, spaceTold = false;
+    if (g_currentScript != script && !hookTold) {
+        hookTold = true;
+        LOGW("Start point: thread %.8s runs past the mod's script hook (another plugin runs the scripts): its trigger is "
+             "decided by the command", Field<char[8]>(script, 0x08));
+    }
+    if (auto* ip = Field<uint8_t*>(script, 0x14);
+        !spaceTold && (ip < (uint8_t*)addr::ScriptSpace || ip >= (uint8_t*)addr::ScriptSpace + kScriptSpaceSize)) {
+        spaceTold = true;
+        LOGW("Start point: thread %.8s runs at %08X, outside the game's script space (moved by a limit adjuster?)",
+             Field<char[8]>(script, 0x08), (unsigned)(uintptr_t)ip);
+    }
+    if (Net().IsHost()) {
+        // the game's own no stays its own (the handler asks it), as does a yes with every partner there
+        if (!g_origCanStart || !g_origCanStart(me, nullptr) || PartnersAtMarker(me)) return false;
+    } else {
+        static std::string toldName;
+        static uint64_t toldMs = 0;
+        std::string name(Field<char[8]>(script, 0x08), strnlen(Field<char[8]>(script, 0x08), 8));
+        if (name != toldName || NowMs() - toldMs > 60000) {
+            toldName = name, toldMs = NowMs();
+            LOGI("Start point: our own trigger (%s) does not start the mission, the host's game does", name.c_str());
+        }
+    }
+    CallMethod<0x464080>(script, (int16_t)1);  // CRunningScript::CollectParameters: the player, as the handler takes it
+    CallMethod<0x4859D0>(script, false);       // CRunningScript::UpdateCompareFlag
+    return true;
+}
+
 bool __fastcall HookCanPlayerStartMission(CPlayerPed* player, void* edx) {
     if (!player) return false;
     bool ok = g_origCanStart(player, edx);
@@ -3326,10 +3513,36 @@ bool __fastcall HookCanPlayerStartMission(CPlayerPed* player, void* edx) {
         bool launches = strncmp(name, "adplane", 8) && strncmp(name, "gfagnt", 8);
         return (Net().IsHost() || !HostMissionRecent(0)) && !(SideJoined() && launches);
     }
-    auto* ip = Field<uint8_t*>(g_currentScript, 0x14);
     // main.scm threads ask it in mission triggers (not only inside markers, so no hint here)
-    if (ip < (uint8_t*)addr::ScriptSpace || ip >= (uint8_t*)addr::ScriptSpace + Ref<int32_t>(kMainScriptSize)) return ok;
+    if (!StoryThread(g_currentScript)) return ok;
     return Net().IsHost() && PartnersAtMarker(player);
+}
+
+// The player stands in a mission's start point and nothing starts, in a game of one's own or the host's ("House Party",
+// 12.12: the marker there, the hours right, not a word on the screen). Said once a stay, with what main.scm's trigger asks
+// for. The trigger's thread may be gone while the radar's point stays, so the story's threads are listed too.
+void TellIdleStartPoint() {
+    static uint64_t since = 0;
+    static bool told = false;
+    CPlayerPed* me = FindPlayerPed(0);
+    Area at;
+    // 1.2 m: the triggers' own locates. The host's wait for its partners (g_waitMs) is no such case.
+    if (!me || me->InVehicle() || core::IsOnMission() || FindMissionScript() || NowMs() - g_waitMs < 1500 ||
+        !ContactMarkerAt(me->GetPosition(), 1.2f, at)) {
+        since = 0, told = false;
+        return;
+    }
+    if (!since) since = NowMs();
+    if (told || NowMs() - since < 3000) return;
+    told = true;
+    std::string threads;
+    for (void* s = Ref<void*>(kActiveScripts); s; s = Field<void*>(s, 0x00))
+        if (StoryThread(s)) threads += " " + std::string(Field<char[8]>(s, 0x08), strnlen(Field<char[8]>(s, 0x08), 8));
+    CVector p = me->GetPosition();
+    LOGI("Stood 3 s in a mission's start point and nothing started: at %.1f,%.1f,%.1f, the marker %.1f,%.1f,%.1f, the clock "
+         "%02d:%02d, the game allows a mission: %d (state %d, task %d), threads:%s",
+         p.x, p.y, p.z, at.x1 + 1.5f, at.y1 + 1.5f, at.z, Ref<uint8_t>(0xB70153), Ref<uint8_t>(0xB70152),  // CClock
+         g_origCanStart && g_origCanStart(me, nullptr), me->PedState(), ActivePrimaryTaskType(me), threads.c_str());
 }
 
 // A partner who joins the host after a new game's prologue does so in a new game of its own (flow::IsFollower), which
@@ -3475,7 +3688,7 @@ AddMsgFn g_origMsg, g_origMsgQ;
 AddMsgNumFn g_origMsgNum, g_origMsgQNum;
 AddBigFn g_origBig, g_origBigQ;
 AddBigNumFn g_origBigNum, g_origBigQNum;
-HelpFn g_origHelp;
+HelpFn g_origHelp = (HelpFn)0x588BE0;  // CHud::SetHelpMessage, the game's own until HookHelpNow
 ClearFn g_origClear;
 VoidFn g_origClearSmall;
 
@@ -3598,11 +3811,21 @@ bool HostDeathText(const char* t) {
     return t && (t == CallMethod<0x6A0050, const char*>((void*)kTheText, "DEAD") ||  // CText::Get
                  t == CallMethod<0x6A0050, const char*>((void*)kTheText, "BUSTED"));
 }
+// The story mission's title as its big text at the start showed it, by its key (save::MissionTitleOfHash): what the
+// player's status in Discord names (09.12)
+std::string g_titleShown;
+void NoteTitle(uint32_t hash) {
+    if (const char* title = hash ? save::MissionTitleOfHash(hash) : nullptr) g_titleShown = title;
+}
 void __cdecl HookBig(const char* t, uint32_t time, uint16_t style) {
+    bool m = false;
+    if (t) NoteTitle(GxtHashOf(t, m));
     if (!HostDeathText(t)) SendText(TXT_BIG, t, time, style, nullptr, 0);
     g_origBig(t, time, style);
 }
 void __cdecl HookBigQ(const char* t, uint32_t time, uint16_t style) {
+    bool m = false;
+    if (t) NoteTitle(GxtHashOf(t, m));
     SendText(TXT_BIG_Q, t, time, style, nullptr, 0);
     g_origBigQ(t, time, style);
 }
@@ -3624,6 +3847,14 @@ void __cdecl HookHelp(const char* t, bool quick, bool permanent, bool addToBrief
     if (!Replicating() || minigames::HostMinigame() || HostScene())
         SendText(TXT_HELP, t, 0, 0, nullptr, (quick ? 1 : 0) | (permanent ? 2 : 0) | (addToBrief ? 4 : 0));
     g_origHelp(t, quick, permanent, addToBrief);
+}
+// Not with the other hooks at the game's start: the Fusion Fix (the Widescreen Fix's new name) finds CHud::SetHelpMessage by
+// its first bytes as WinMain begins and again as its loop does, and takes what it found unchecked. With our jump in their
+// place it read address 0, and the game crashed at its start (#222). By the first frame it is done, and ours goes over its
+// own. E:\GTA COOP Tests\scripts\pattern_clash.py: no other place of ours is under a pattern of its.
+void HookHelpNow() {
+    static const bool done = mem::HookFn(0x588BE0, &HookHelp, &g_origHelp, "CHud::SetHelpMessage");
+    (void)done;
 }
 void __cdecl HookClear(bool flag) {
     SendText(TXT_CLEAR, nullptr, 0, flag, nullptr, 0);
@@ -3648,7 +3879,14 @@ void HandleText(uint8_t from, Reader& r) {
     std::string table = r.Str(8);
     if (!r.Ok() || !MissionSource(from) || !core::IsPlayerReady() || !flow::InHostWorld()) return;
     if ((kind == TXT_BIG || kind == TXT_BIG_Q) && flag > 6) return;  // CMessages::BIGMessages has 7 styles: written past them
-    if (const char* own = GxtLocal(hash, table)) text = own;
+    if (kind == TXT_BIG || kind == TXT_BIG_Q) NoteTitle(hash);  // the host's mission named as the host's game named it
+    if (const char* own = GxtLocal(hash, table)) {
+        text = own;
+    } else if (!text.empty() && !missions::FitsGameText(text.c_str())) {  // the host's own, not in our GXT
+        static bool told = false;
+        if (!told) told = true, LOGW("Player %d's text (%zu characters) does not fit the game's message buffers: not shown", from, text.size());
+        return;
+    }
     const char* t = text.empty() ? nullptr : PoolText(text);
     if ((kind == TXT_MSG || kind == TXT_MSG_Q) && !ShowSubtitles() && DialogueLine(t)) return;  // our own setting: off
     // the host's dialogue line here: its CJ is the host, in a skin nobody names (StoryLineShown)
@@ -4467,6 +4705,13 @@ void HandleCutscene(uint8_t from, Reader& r) {
             return;
         }
         CVector at{to.x, to.y, to.z}, p = at + PartnerSide(heading, Net().MyId(), 1.5f);
+        // a short way off, out of a cutscene (kMovedAfterScene): in a car (or put back into it by the scene's end) we stay
+        // in it, it needs no carrying there
+        if (!named && area == 0 && fromArea == 0 && (at - CVector{from.x, from.y, from.z}).Length() <= kMovedNear &&
+            (g_inScene ? g_csCar >= 0 : me->InVehicle())) {
+            LOGI("The host's mission moved it a few metres off: we are in a car and stay");
+            return;
+        }
         // The second and the third partner go to the host's left and behind it, where a narrow room may have its wall
         // (10.11 audit): the first side of these with no wall between, as the first partner's right always was. Asked
         // again once the place is in memory here (StandClearOfWall)
@@ -4515,7 +4760,8 @@ void HandleCutscene(uint8_t from, Reader& r) {
             UseStreetDoor(area, p, CVector{from.x, from.y, from.z});
             g_followMs = NowMs();
             if (named)
-                ui::TheChat().AddSystem(Format(TR("%s начинает миссию. Вы перенесены к маркеру.", "%s starts the mission. You were brought to the marker."),
+                ui::TheChat().AddSystem(Format(TR("%s начинает миссию. Вы перемещены к маркеру.",
+                                                  "%s is starting a mission. You have been moved to the marker."),
                                                Net().PeerName(Net().HostId()).c_str()));
         }
         if (const RemotePlayer* host = Players::Instance().Get(Net().HostId());
@@ -4607,6 +4853,8 @@ void HostScanBlips(bool force) {
         b.Write(w);
         Net().Send(proto::CH_RELIABLE, w);
     }
+    static size_t told = 0;
+    if (present.size() != told) told = present.size(), LOGI("Marks of the mission for the partners: %zu", told);
     for (auto it = g_sentBlips.begin(); it != g_sentBlips.end();) {
         if (present.count(it->first)) {
             ++it;
@@ -4811,7 +5059,7 @@ bool NearHost(float range) {
 // the end reliably. A partner near enough watches it through the engine's own scripted camera, the one these scenes use
 // (CAMERA_PERSIST_POS/TRACK/FOV and CCamera's m_vecMoveLinear, m_vecTrackLinear, m_fFOVNew, which CCam::Process takes
 // at its end): the world streams around that camera by itself, FOV zooms included, no jump cut every frame.
-enum : uint8_t { SCENE_SAMPLE = 1, SCENE_END = 2 };
+enum : uint8_t { SCENE_SAMPLE = 1, SCENE_END = 2, SCENE_CREDITS = 3 };
 enum : uint8_t { SCENE_WIDE = 1, SCENE_CONTROL_OFF = 2 };
 
 // host
@@ -4832,6 +5080,14 @@ void SendSceneEnd() {
     w.U8(SCENE_END);
     w.U8(g_hostSceneId);
     Net().Send(proto::CH_RELIABLE, w);
+}
+
+void SendCredits(bool on) {
+    Writer w(proto::G_SCENE_CAM);
+    w.U8(SCENE_CREDITS);
+    w.U8(on ? 1 : 0);
+    Net().Send(proto::CH_RELIABLE, w);
+    LOGI(on ? "The credits roll: the partners' too" : "The credits are over");
 }
 
 void HostSceneUpdate() {
@@ -4896,8 +5152,82 @@ CVector g_shownSrc, g_shownFront;
 float g_shownFov = 70.0f;
 uint8_t g_shownScene = 0, g_shownShot = 0;
 
+// The story's credits ("End of the Line"): the host's script flies the camera over six places of the map and sets CJ to it
+// every frame, so that the city loads there, and waits 11 s in the dark with CJ at the next place already. The partner saw
+// the first 200 m of it with no text and no music (20.12). Here its own game rolls them, and our CJ goes with the host's,
+// over the camera and out of the picture as the host's is.
+struct Credits {
+    bool told = false, on = false, music = false;  // the host's roll, ours do, our track is asked for and does not play yet
+    uint64_t toldMs = 0;
+} g_credits;
+constexpr int kCreditsTrack = 9;                            // the script's PRELOAD_BEAT_TRACK before them
+const CVector kAfterCredits{2494.48f, -1684.64f, 13.51f};  // where it sets CJ down after them, by his house
+constexpr float kAfterCreditsHeading = 3.546f;
+
+void EndCredits() {
+    bool on = g_credits.on;
+    g_credits = {};
+    if (!on || !core::IsPlayerReady()) return;
+    Call<0x717100>();              // CCredits::Stop
+    Cmd(0x0955).Run();             // STOP_BEAT_TRACK
+    Cmd(0x043C).I(1).Run();        // SET_MUSIC_DOES_FADE
+    g_watchFollowed = false;       // not beside a host still up in the air (StopWatching)
+    CPlayerPed* me = FindPlayerPed(0);
+    int h = GetPedRef(me);
+    Cmd(0x04D7).I(h).I(0).Run();  // FREEZE_CHAR_POSITION off
+    LOGI("The credits are over here");
+    if (me->Health() <= 0.0f || PlayerInfos()[0].playerState != 0) return;  // the hospital takes it from here
+    Cmd(0x0792).I(h).Run();        // CLEAR_CHAR_TASKS_IMMEDIATELY, as the script: one of the places is the bay
+    Cmd(0x03CB).F(kAfterCredits.x).F(kAfterCredits.y).F(kAfterCredits.z).Run();  // LOAD_SCENE
+    float heading = kAfterCreditsHeading / 57.29578f;
+    CVector p = ClearSide(kAfterCredits, heading, kAfterCredits + PartnerSide(heading, Net().MyId(), 1.5f));
+    Cmd(0x00A1).I(h).F(p.x).F(p.y).F(p.z - 1.0f).Run();  // SET_CHAR_COORDINATES
+    Cmd(0x0173).I(h).F(kAfterCreditsHeading).Run();      // SET_CHAR_HEADING
+}
+
+// shortcut: a partner who joins while they roll sees none, worth a resend to it if anyone asks
+void CreditsUpdate() {
+    if (!g_credits.told) return;
+    CPlayerPed* me = FindPlayerPed(0);
+    const RemotePlayer* host = Players::Instance().Get(Net().HostId());
+    if (!g_credits.on) {
+        // after our copy of the last cutscene, and as any scene of the host's: not in a shop, in the air, on a vehicle's back
+        if (!host || !host->hasState || !flow::InHostWorld() || g_csState != 0 || g_inScene || OwnActivity() || InAirOrWater() ||
+            me->AttachedTo() || CurrentArea() != 0 || me->Health() <= 0.0f || PlayerInfos()[0].playerState != 0)
+            return;
+        g_credits.on = g_credits.music = true;
+        Call<0x7170E0>();                                                     // CCredits::Start
+        Ref<uint32_t>(0xC6E978) -= (uint32_t)(NowMs() - g_credits.toldMs);  // CreditsStartTime: in step with the host's
+        Cmd(0x043C).I(0).Run();              // SET_MUSIC_DOES_FADE: it plays on through the dark
+        Cmd(0x0952).I(kCreditsTrack).Run();  // PRELOAD_BEAT_TRACK
+        if (me->InVehicle()) {
+            CVector p = me->GetPosition();
+            Cmd(0x0362).I(GetPedRef(me)).F(p.x).F(p.y).F(p.z).Run();  // WARP_CHAR_FROM_CAR_TO_COORD
+        }
+        LOGI("The host's credits roll here (%d ms after its own)", (int)(NowMs() - g_credits.toldMs));
+    }
+    if (!host || !host->hasState || me->Health() <= 0.0f || PlayerInfos()[0].playerState != 0) return EndCredits();
+    if (g_credits.music) {
+        int status = 0;
+        Cmd(0x0953).Out(&status).Run();  // GET_BEAT_TRACK_STATUS: 2 loaded
+        if (status == 2) Cmd(0x0954).Run(), g_credits.music = false;  // PLAY_BEAT_TRACK
+    }
+    // apart from the host's copy and the other partners': SET_CHAR_COORDINATES clears its place of whoever stands in it
+    CVector at = host->state.pos + CVector{0.0f, 0.0f, 3.0f * (float)(1 + PartnerRank(Net().MyId()))};
+    int h = GetPedRef(me);
+    if ((me->GetPosition() - at).Length() > 0.05f) Cmd(0x00A1).I(h).F(at.x).F(at.y).F(at.z - 1.0f).Run();
+    Cmd(0x04D7).I(h).I(1).Run();  // FREEZE_CHAR_POSITION
+}
+
 void HandleSceneCam(uint8_t from, Reader& r) {
     uint8_t op = r.U8();
+    if (op == SCENE_CREDITS) {
+        bool on = r.U8() != 0;
+        if (!r.Ok() || from != Net().HostId() || Net().IsHost()) return;
+        if (!on) EndCredits();
+        else if (!g_credits.told) g_credits.told = true, g_credits.toldMs = NowMs();
+        return;
+    }
     if (op == SCENE_END) {
         uint8_t id = r.U8();
         if (!r.Ok() || from != Net().HostId() || Net().IsHost()) return;
@@ -4926,8 +5256,10 @@ bool SceneWatchable(bool keep) {
     CPlayerPed* me = FindPlayerPed(0);
     const RemotePlayer* host = Players::Instance().Get(Net().HostId());
     if (!flow::InHostWorld() || OwnActivity() || g_csState != 0 || g_inScene || !host || !host->hasState) return false;
-    if (me->Health() <= 0.0f || PlayerInfos()[0].playerState != 0 || InAirOrWater()) return false;  // dead, busted
+    if (me->Health() <= 0.0f || PlayerInfos()[0].playerState != 0) return false;  // dead, busted
     if (g_sceneLast.area != CurrentArea()) return false;
+    if (g_credits.on) return true;  // our CJ is up there with the host's, or at the next place already
+    if (InAirOrWater()) return false;
     // its people exist here only within the ped sync's reach of us (120 m on foot): a view farther away is empty
     float toHost = (host->state.pos - me->GetPosition()).Length(), toCamera = (g_sceneLast.src - me->GetPosition()).Length();
     if (toHost > (keep ? 150.0f : 100.0f) || toCamera > (keep ? 200.0f : 150.0f)) return false;
@@ -5054,6 +5386,7 @@ void ApplySceneCamera() {
 
 // every frame before the game's (the camera's processing takes the three values at its end)
 void PartnerSceneUpdate() {
+    CreditsUpdate();
     bool fresh = g_sceneHave && NowMs() - g_sceneLast.recv < 1500;
     bool watchable = fresh && SceneWatchable(g_watching);
     if (g_watching && !watchable) StopWatching(true);
@@ -5131,21 +5464,22 @@ void HandleOnscreen(uint8_t from, Reader& r) {
         OwnActivity() || minigames::OwnDance())  // our own dance counts its own score
         return;
     UseMissionTable(table);
-    int32_t mainSize = Ref<int32_t>(kMainScriptSize);
-    // off from the network: off + 4 would wrap past 0xFFFFFFFB
-    auto inMain = [&](uint32_t off) { return mainSize >= 4 && off <= (uint32_t)mainSize - 4; };
+    // The block goes into the game's timers as it is, and the game counts the clock's variable down each frame and
+    // reads the counters' by these offsets. All the game's own timers are on global variables: an entry past them is
+    // not the game's, and is dropped. Past them is main.scm's code, which these values wrote over (audit 09.12), and
+    // past the scripts' space anything. An offset of 0 is no timer.
+    uint32_t vars = ScriptVariables();
+    auto inVars = [&](uint32_t off) { return off >= 8 && vars >= 4 && off <= vars - 4; };  // no wrap past 0xFFFFFFFB
     auto set = [&](uint32_t off, int32_t v) {
-        if (off && inMain(off)) Ref<int32_t>(addr::ScriptSpace + off) = v;
+        if (inVars(off)) Ref<int32_t>(addr::ScriptSpace + off) = v;
     };
     uint8_t* b = block.data();
-    // The block goes into the game's timers as it is, and the game counts the clock's variable down each frame and
-    // reads the counters' by these offsets: one outside the scripts' space would be a write or a read anywhere. All
-    // the game's own timers are on global variables: such an entry is not the game's, and is dropped.
-    if (!inMain(*(uint32_t*)b)) memset(b, 0, 0x40);  // COnscreenTimerEntry, the clock
+    if (*(uint32_t*)b && !inVars(*(uint32_t*)b)) memset(b, 0, 0x40);  // COnscreenTimerEntry, the clock
     set(*(uint32_t*)(b + 0x00), values[0]);
     for (int i = 0; i < 4; ++i) {
         uint8_t* c = b + 0x40 + i * 0x44;  // COnscreenCounterEntry: variable, max variable, its text key
-        if (!inMain(*(uint32_t*)c) || !inMain(*(uint32_t*)(c + 0x04))) memset(c, 0, 0x44);
+        if ((*(uint32_t*)c && !inVars(*(uint32_t*)c)) || (*(uint32_t*)(c + 0x04) && !inVars(*(uint32_t*)(c + 0x04))))
+            memset(c, 0, 0x44);
         uint32_t var = *(uint32_t*)c;
         if (var == kNoiseVar && !memcmp(c + 0x08, "GUNS1_5", 8)) {  // the noise meter: ours (UpdateOwnNoise)
             g_noiseMission = true;
@@ -5195,13 +5529,15 @@ void HandleMissionStart(uint8_t from, Reader& r) {
     // the same lists as the job's, and each wiped the other's (18.11 audit). The host's mission takes the job's helper,
     // as its moves bring him over; the job's owner goes on with it.
     if (SideJoined() && g_side.owner != from) LeaveSide();
-    if (!g_partnerMission) ui::TheChat().AddSystem(Format(TR("%s начал миссию.", "%s started a mission."), Net().PeerName(from).c_str()));
+    if (!g_partnerMission) ui::TheChat().AddSystem(Format(TR("Игрок %s начал миссию.",
+                                                            "%s has started a mission."), Net().PeerName(from).c_str()));
     g_partnerMission = true;
     g_hostMission = name;
     LOGI("Host mission started (%s)", name.c_str());
 }
 
 void PartnerMissionCleanup() {
+    EndCredits();
     if (core::IsPlayerReady()) StopWatching(true);
     rules::MissionOver();
     if (g_gunner.on && core::IsPlayerReady()) GunnerDown(FindPlayerPed(0), false);
@@ -5240,8 +5576,15 @@ void PartnerMissionCleanup() {
     FreezeForScene(false);
 }
 
-void HandleMissionEnd(uint8_t from, Reader&) {
+void HandleMissionEnd(uint8_t from, Reader& r) {
     if (from != Net().HostId() || Net().IsHost()) return;
+    // passed: a save of this game is named by it (the partner's kept the mission of the last world from the host, 20.12).
+    // 0.3.6 and the phone say no name
+    std::string passed = r.Remaining() ? r.Str(8) : "";
+    if (r.Ok() && !passed.empty() && std::all_of(passed.begin(), passed.end(), [](unsigned char c) { return isalnum(c) || c == '_'; })) {
+        if (overlay::Active()) overlay::Keep((void*)0xB78A00, 8);  // beside a phone host: ours stays in our saves
+        strncpy((char*)0xB78A00, passed.c_str(), 8);               // CStats::LastMissionPassedName
+    }
     if (g_partnerMission) ui::TheChat().AddSystem(TR("Миссия закончилась.", "The mission is over."));
     g_partnerMission = false;
     g_partnerMissionEndedAt = NowMs();
@@ -5318,6 +5661,12 @@ void ShowMissionMarks() {
     static uint64_t last = 0;
     if (NowMs() - last > 500) {
         last = NowMs();
+        // a partner's radar with no mark of the mission on it (#203) had nothing in the log to tell whether one came
+        static size_t told = 0;
+        if (size_t n = g_partnerBlipRecords.size(); n != told) {
+            told = n;
+            LOGI("The host's marks on our radar: %zu", n);
+        }
         for (auto& [i, b] : g_partnerBlipRecords) {
             auto it = g_blips.find(i);
             bool coordFallback = it != g_blips.end() && it->second.entKind == 0 && b.entKind != 0;
@@ -5503,7 +5852,8 @@ void BoardSide() {
     if (ride == Players::Ride::Seat)
         ui::TheChat().AddSystem(Format(TR("Вы в машине игрока %s.", "You are in %s's vehicle."), who.c_str()));
     else if (ride == Players::Ride::OwnVehicle)
-        ui::TheChat().AddSystem(Format(TR("Вы за рулём такой же машины, как у игрока %s.", "You drive one like %s's."), who.c_str()));
+        ui::TheChat().AddSystem(Format(TR("У вас такая же машина, как у игрока %s.",
+                                          "You are driving the same kind of vehicle as %s."), who.c_str()));
     else
         ui::TheChat().AddSystem(Format(TR("Вы рядом с игроком %s.", "You are next to %s."), who.c_str()));
 }
@@ -5761,7 +6111,7 @@ void HandleSide(uint8_t from, Reader& r) {
     } else if (op == SIDE_END) {
         if (!SideJoined() || from != g_side.owner) return;
         DropJoined();
-        ui::TheChat().AddSystem(Format(TR("Конец %s.", "That is the end of %s."), JobOf(name).c_str()));
+        ui::TheChat().AddSystem(Format(TR("Конец %s.", "This is the end of %s."), JobOf(name).c_str()));
         if (money > 0 && money <= 10000000) {
             PlayerInfos()[0].money += money;
             g_side.received += money;  // our own taxi job goes on: not its money
@@ -5778,7 +6128,8 @@ void HandleSide(uint8_t from, Reader& r) {
         PlayerInfos()[0].money += money;
         g_side.received += money;
         ui::TheChat().AddSystem(owner ? Format(TR("За задание: +$%d.", "For the job: +$%d."), money)
-                                      : Format(TR("За пассажиров игрока %s: +$%d.", "For %s's fares: +$%d."), who.c_str(), money));
+                                      : Format(TR("За пассажиров игрока %s: +$%d.",
+                                                  "For %s's passengers: +$%d."), who.c_str(), money));
         LOGI("%s's side activity paid us $%d", who.c_str(), money);
     } else if (op == SIDE_RESYNC) {
         if (!SideHelps(from)) return;
@@ -5787,7 +6138,8 @@ void HandleSide(uint8_t from, Reader& r) {
     } else if (op == SIDE_LOOT) {
         if (!SideHelps(from)) return;
         if (int things = jobs::Stashed())
-            ui::TheChat().AddSystem(Format(TR("%s кладёт вещь в фургон. Вещей в фургоне: %d.", "%s puts a thing into the van. Things in it: %d."),
+            ui::TheChat().AddSystem(Format(TR("%s кладёт вещь в фургон. Всего вещей: %d.",
+                                              "%s puts an item in the van. Items in total: %d."),
                                            who.c_str(), things));
     } else if (op == SIDE_TAKEN || op == SIDE_ALARM) {  // a joint burglary's house: the same in both games (Jobs.cpp)
         Vec3 p = r.Vec();
@@ -5879,7 +6231,6 @@ public:
         mem::HookFn(0x69F370, &HookBigQ, &g_origBigQ, "CMessages::AddBigMessageQ");
         mem::HookFn(0x69E5F0, &HookBigNum, &g_origBigNum, "CMessages::AddBigMessageWithNumber");
         mem::HookFn(0x69E6E0, &HookBigQNum, &g_origBigQNum, "CMessages::AddBigMessageWithNumberQ");
-        mem::HookFn(0x588BE0, &HookHelp, &g_origHelp, "CHud::SetHelpMessage");
         mem::HookFn(0x69DCD0, &HookClear, &g_origClear, "CMessages::ClearMessages");
         mem::HookFn(0x69DD30, &HookClearSmall, &g_origClearSmall, "CMessages::ClearSmallMessagesOnly");
         mem::HookFn(0x485E00, &HookHighlight, &g_origHighlight, "CTheScripts::HighlightImportantArea");
@@ -5942,6 +6293,7 @@ public:
     }
 
     void OnPreProcess() override {
+        HookHelpNow();
         if (!Net().Online() || !core::IsPlayerReady()) return;
         if (!Net().IsHost()) {
             PartnerSceneUpdate();
@@ -5952,6 +6304,7 @@ public:
     void OnPostProcess() override {
         if (!core::IsPlayerReady()) return;
         HealInheritedFlag();  // in a game of one's own too: such a save is broken there as well
+        if (!Net().Online() || Net().IsHost()) TellIdleStartPoint();
         if (!Net().Online()) return;
         if (Net().IsHost()) HostUpdate();
         else PartnerUpdate(), ShowHostLines();
@@ -5963,6 +6316,7 @@ public:
         BoardSide();
         FloorWaitUpdate();
         if (!g_personOnCar.empty()) ApplyPersonsOnCars();
+        if (!g_ridersNoCollision.empty()) KeepRidersCollision();
     }
     // the partner's spot in a cutscene is chosen with the camera of the frame being drawn
     void OnRender() override {
@@ -5973,7 +6327,7 @@ public:
 
     void OnSessionStart() override {
         if (!Net().IsHost())
-            ui::TheChat().AddSystem(TR("Сюжетные миссии запускает хост, а вы проходите их вместе с ним.",
+            ui::TheChat().AddSystem(TR("Сюжетные миссии запускает хост, а проходите вы их вместе.",
                                        "The host starts the story missions, and you play them together."));
     }
     void OnPeerLeave(uint8_t id) override {
@@ -6111,6 +6465,7 @@ private:
         g_haveHostContacts = false;
         g_weFroze = false;
         g_watching = g_sceneHave = g_hostScene = g_scriptCam = false;  // the new world's camera starts clean
+        g_credits = {};
     }
 
     static void HostUpdate() {
@@ -6165,6 +6520,7 @@ private:
         }
         if (active && name != g_missionName && !name.empty()) {
             if (!g_missionName.empty() || g_active) LOGI("Mission named (%s)", name.c_str());  // the flag came up first
+            rules::CheckLines(name);
             g_missionName = name;
             Writer w(proto::G_MISSION_START);
             w.Str(name, 16);
@@ -6178,10 +6534,12 @@ private:
             Writer w(proto::G_BLIP);
             w.U8(BLIP_CLEAR);
             Net().Send(proto::CH_RELIABLE, w);
-            Net().Send(proto::CH_RELIABLE, Writer(proto::G_MISSION_END));
             // the story moved on: a mission passed (CStats::LastMissionPassedName). A failed attempt pays the partner
             // nothing: the money the host picked up from the dead in it was no reward
             std::string passed((const char*)0xB78A00, strnlen((const char*)0xB78A00, 8));
+            Writer end(proto::G_MISSION_END);
+            if (passed != g_lastPassed) end.Str(passed, 8);
+            Net().Send(proto::CH_RELIABLE, end);
             if (int32_t earned = PlayerInfos()[0].money - g_moneyAtStart; earned > 0 && passed != g_lastPassed) {
                 Writer rw(proto::G_MISSION_REWARD);
                 rw.I32(earned);
@@ -6257,12 +6615,12 @@ private:
             g_movedPending = false;
             CVector p = me->GetPosition();
             float moved = (p - g_movedFrom).Length();
-            bool near = moved > kMovedNear && (g_movedOffVehicle || RemoteDistance(g_movedFrom, g_movedFromArea) < kPartnerByOldPlace);
-            if (moved > kMovedFar || (me->AreaCode() != g_movedFromArea && moved >= 3.0f) || near) {
+            bool near = moved > g_movedLeast && (g_movedOffVehicle || RemoteDistance(g_movedFrom, g_movedFromArea) < kPartnerByOldPlace);
+            if (moved > kMovedFar || (PlayerArea(me) != g_movedFromArea && moved >= 3.0f) || near) {
                 Writer w(proto::G_CUTSCENE);
                 w.U8(CS_FOLLOW);
                 w.Str("", 32);
-                w.I32(me->AreaCode());
+                w.I32(PlayerArea(me));
                 w.Vec({p.x, p.y, p.z});
                 w.Vec({g_movedFrom.x, g_movedFrom.y, g_movedFrom.z});
                 w.I8(g_movedFromArea);
@@ -6270,10 +6628,11 @@ private:
                 w.U8(0);  // to everyone
                 Net().Send(proto::CH_RELIABLE, w);
                 LOGI("The mission moved us %.0f m (area %d to %d): partners near the old place come along", moved,
-                     g_movedFromArea, me->AreaCode());
+                     g_movedFromArea, PlayerArea(me));
             }
         }
         if (g_hostCutscene && !cs) {
+            g_cutsceneOverMs = NowMs();
             SendCutscene(CS_END);
             LOGI("Cutscene ended (replicated)");
         }
@@ -6386,7 +6745,8 @@ std::string CutsceneSkipText(std::string& hint) {
     uint8_t me = Net().MyId();
     if (!g_skipOpen) {
         bool no = g_skipNo != 0xFF && g_skipNo != me && g_skipNoMs && NowMs() - g_skipNoMs < 3000;
-        return no ? Format(TR("%s хочет досмотреть", "%s wants to keep watching"), Net().PeerName(g_skipNo).c_str()) : "";
+        return no ? Format(TR("%s хочет досмотреть катсцену",
+                              "%s wants to keep watching"), Net().PeerName(g_skipNo).c_str()) : "";
     }
     std::vector<uint8_t> players{me};
     for (auto& [id, peer] : Net().Peers())
@@ -6399,7 +6759,7 @@ std::string CutsceneSkipText(std::string& hint) {
         list += (list.empty() ? "" : ", ") + Net().PeerName(id);
         yesCount += g_skipYes.count(id) ? 1 : 0;
     }
-    if (g_skipYes.count(me)) return wait.empty() ? "" : Format(TR("Ждём ответа %s", "Waiting for %s"), wait.c_str());
+    if (g_skipYes.count(me)) return wait.empty() ? "" : Format(TR("Ждём ответа %s", "Waiting for %s to answer"), wait.c_str());
     hint = TR("Enter - пропустить, Esc - смотреть дальше", "Enter: skip, Esc: keep watching");
     return Format(yesCount > 1 ? TR("%s хотят пропустить катсцену", "%s want to skip the cutscene")
                                : TR("%s хочет пропустить катсцену", "%s wants to skip the cutscene"),
@@ -6427,11 +6787,11 @@ std::string SideCallText(std::string& hint) {
                       JobTo(g_side.inviteName).c_str());
     }
     if (CanCall()) {  // a race or a triathlon may be a contest instead (Contest.cpp)
-        hint = ui::AnswerHint(TR("позвать", "invite")) + (contest::CanCall() ? TR(", U - соревноваться", ", U: contest") : "");
+        hint = ui::AnswerHint(TR("позвать", "invite")) + (contest::CanCall() ? TR(", U - соревноваться", ", U: compete") : "");
         return Format(TR("Позвать %s на %s?", "Invite %s to %s?"), OtherName().c_str(), JobTo(g_side.name).c_str());
     }
     if (g_side.offered && !g_side.name.empty())
-        return Format(TR("Ждём ответа %s на приглашение", "Waiting for %s to answer"), OtherName().c_str());
+        return Format(TR("Ждём ответа %s на приглашение", "Waiting for %s to answer the invitation"), OtherName().c_str());
     return jobs::LootText(hint);  // a thing in hand at the burglar's van
 }
 
@@ -6450,7 +6810,7 @@ bool SideCallKey(bool yes) {
             if (name != "freight")
                 g_side.boardUntil = NowMs() + (name == "quarry" ? 120000 : StadiumJob(name) ? 60000 : 15000), g_side.boardTryMs = 0;
             SendSide(SIDE_ACCEPT, from, name);
-            ui::TheChat().AddSystem(Format(TR("Вы приняли приглашение %s на %s.", "You accepted %s's invitation to %s."),
+            ui::TheChat().AddSystem(Format(TR("Вы приняли приглашение игрока %s на %s.", "You accepted %s's invitation to %s."),
                                            Net().PeerName(from).c_str(), JobTo(name).c_str()));
             // a vehicle of the job of our own next to the owner (BoardSide), and what to do with it
             if (const char* hint = JoinerHint(name)) ui::TheChat().AddSystem(Format(hint, Net().PeerName(from).c_str()));
@@ -6496,14 +6856,14 @@ std::string MissionWaitText(std::string& hint) {
         }
         if (g_goalWaitSent) {
             std::string names = namesOf(g_goalWait.who);
-            hint = ui::AnswerHint(TR("не ждать", "do not wait"));
+            hint = ui::AnswerHint(TR("не ждать", "don't wait"));
             if (!names.empty()) return Format(TR("Ждём %s у цели", "Waiting for %s at the objective"), names.c_str());
             return many ? TR("Ждём напарников у цели", "Waiting for your partners at the objective")
                         : TR("Ждём напарника у цели", "Waiting for your partner at the objective");
         }
         uint8_t id = PartnerCalling();
         if (id == 0xFF) return "";
-        hint = ui::AnswerHint(TR("переместиться к маркеру", "go to the marker"), TR("нет", "no"));
+        hint = ui::AnswerHint(TR("переместиться к маркеру", "teleport to the marker"), TR("нет", "no"));
         return Format(TR("%s ждёт вас у маркера миссии", "%s is waiting for you at the mission marker"), Net().PeerName(id).c_str());
     }
     std::string host = Net().PeerName(Net().HostId());
@@ -6599,6 +6959,10 @@ bool OwnSchool() {
 
 bool HostMissionRecent(uint64_t graceMs) { return g_partnerMission || NowMs() - g_partnerMissionEndedAt < graceMs; }
 std::string HostMissionName() { return g_partnerMission ? g_hostMission : std::string(); }
+std::string MissionTitleShown() {
+    if (!core::IsOnMission() && HostMissionName().empty()) g_titleShown.clear();  // no title left over for the next one
+    return g_titleShown;
+}
 bool SceneWatched() { return g_watching; }
 // g_cutsceneCj: while the host's cutscene loads here (CS_LOAD), before g_csState is set. Its sound track is chosen in that
 // load (skin::SceneCjModel), and the partner heard the voice of its own skin, not the host's (12.11)

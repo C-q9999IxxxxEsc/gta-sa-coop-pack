@@ -5,7 +5,7 @@ over third-party mods. Each component retains its own terms.
 
 | Component | Author / source | Selected version |
 |---|---|---|
-| SA:COOP | [Karimov-Akbar and contributors](https://github.com/Karimov-Akbar/sa-coop) | Upstream 0.3.5, base commit `da08189`, plus local fixes |
+| SA:COOP | [Karimov-Akbar and contributors](https://github.com/Karimov-Akbar/sa-coop) | Upstream 0.3.6.1, merged commit `bd54338`, plus local fixes |
 | SilentPatch | [Silent](https://github.com/CookiePLMonster/SilentPatch) | Audited installed binary, SHA-256 pinned |
 | Mod Loader | [LINK/2012 and contributors](https://github.com/thelink2012/modloader) | 0.3.10 |
 | Framerate Vigilante | Junior_Djjr / MixMods | 01/10/26 (MM/DD/YY), GTA SA build |

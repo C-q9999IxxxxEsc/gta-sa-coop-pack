@@ -84,6 +84,10 @@ constexpr uintptr_t kVision = 0xC402B8;
 // its sniper shots shake the camera (CamShakeNoPos: TheCamera +0x12C force, +0x5C start) and every gun the pads
 constexpr uintptr_t kCamShake = addr::TheCamera + 0x12C, kCamShakeStart = addr::TheCamera + 0x5C;
 
+// CPad::Mode, the control set. The game's is 0; GInput puts its second one here (ControlsSet=2, GTA IV's: a gun fires with
+// R2 and aims with L2, R2 and L2 drive) and reads the buttons by it in the CPad functions it replaces.
+uint16_t& PadMode(CPad* pad) { return Field<uint16_t>(pad, 0x10A); }
+
 struct LocalContext {
     uint8_t stats[kStatsKeptSize];
     uint8_t showUpdateStats;
@@ -164,6 +168,7 @@ void ApplyRemote(RemotePlayer& rp) {
     CPad* p1 = GetPad(1);
     p0->NewState = p1->NewState = rp.padNew;
     p0->OldState = p1->OldState = rp.padOld;
+    PadMode(p0) = PadMode(p1) = 0;  // its buttons come as the game's own set has them (OwnPad), whichever set ours is
     // its owner's activity holds it (a fall, a parachute, a script's animation): there its pad moves nothing either. Nor in
     // a script person's place: the owner's buttons play the second player's pool there, not this ped
     if (rp.animHeld || rp.avatar >= 0) p0->NewState = p1->NewState = p0->OldState = p1->OldState = CControllerState{};
@@ -450,6 +455,42 @@ bool __fastcall HookGangDriveByProcess(void* task, void* edx, CPed* ped) {
     return done;
 }
 
+// The aim camera of a player in a vehicle (leaning out of a window) or tied onto one (the V view, Aboard). Its target is
+// the ped, not the vehicle, and CCam::Process smooths a ped's place (0x5273E5): the speed it keeps is a frame's move over
+// max(ms_fTimeStep, 1), too little above 50 frames a second, and a step under 0.2 (4 ms) starts the smoothing over. On foot
+// nobody sees it. In a car at 12 m/s without the frame limiter the camera hung 20-30 cm behind, and where the frames came in
+// pairs, a short one and a long one, it caught up at every other: the car jumped to and fro before the camera (#201). The
+// ped's own place is taken, as on foot with the mouse: it is set after the vehicle's move (CWorld::Process).
+using MouseCamFn = bool(__fastcall*)(void*, void*);
+MouseCamFn g_origMouseCam = nullptr;
+bool __fastcall HookMouseCam(void* cam, void* edx) {
+    CPlayerPed* me = FindPlayerPed(-1);
+    return g_origMouseCam(cam, edx) || (Net().Online() && me && (me->InVehicle() || me->AttachedTo()));
+}
+
+// The way back to the vehicle's own camera (CCamera::StartTransition, 1.35 s) glides from where the aim camera stood in the
+// world: the car drove 5 m on before the camera caught up (#201). The places it glides from go along with the vehicle.
+using CamControlFn = void(__fastcall*)(void*, void*);
+CamControlFn g_origCamControl = nullptr;
+void __fastcall HookCamControl(void* camera, void* edx) {
+    constexpr uint16_t kLeaningOut = 0x37;  // MODE_AIMWEAPON_FROMCAR
+    static uint16_t mode = 0;               // last frame's
+    static uint32_t started = 0;            // CCamera::m_nTimeTransitionStart of the last glide
+    static bool ours = false;               // it goes from or to the lean-out's camera
+    static CVehicle* rode = nullptr;
+    static CVector was;
+    g_origCamControl(camera, edx);
+    if (uint32_t t = Field<uint32_t>(camera, 0x78); t != started) started = t, ours = mode == kLeaningOut || cam::Mode() == kLeaningOut;
+    mode = cam::Mode();
+    CPlayerPed* me = FindPlayerPed(-1);
+    CVehicle* v = Net().Online() && me && me->InVehicle() ? me->Vehicle() : nullptr;
+    CVector now = v ? v->GetPosition() : CVector{}, step = now - was;
+    if (v && v == rode && ours && Field<uint8_t>(camera, 0x58) && step.Length() < 5.0f)  // m_bTransitionState; no teleport
+        for (int at : {0x890, 0x89C, 0x8D8, 0x8E4})  // m_vecStartingSource and TargetForInterPol, m_vecSource and TargetWhenInterPol
+            Field<CVector>(camera, at) = Field<CVector>(camera, at) + step;
+    rode = v, was = now;
+}
+
 // A swimmer at the Skimmer, the Vortex, the Sea Sparrow or the Leviathan goes to the nearer of its two front doors
 // (CTaskComplexEnterCar::CreateFirstSubTask, and again on the way: CTaskComplexGoToCarDoorAndStandStill), whatever seat it
 // wants: a passenger swam to the pilot's door and went to pull the other player's copy out of it, and a pilot to the
@@ -471,23 +512,87 @@ bool __cdecl HookNearestCarDoor(CPed* ped, CVehicle* v, CVector* pos, int* door)
     return true;
 }
 
+// Getting in, a ped stops the car for itself (CTaskComplexEnterCar::PrepareVehicleForPedEnter, 0x63AC10: the autopilot's
+// cruise speed to 0, the old one kept in the task), and the task gives it back at its end only when the one who got in is
+// no player (CreateSubTask's TASK_FINISHED, 0x63E7A2): in the game a player takes a driver's seat, or a passenger's in a
+// script's car the script drives on. G seats a player beside any driver, and the passer-by at the wheel stood there for
+// good, after the player got out too, till something scared it into driving (#182). Beside a passer-by of the street in a
+// car of the street the speed comes back for a player too (ours, or the other player's character).
+using EnterCarSubTaskFn = void*(__fastcall*)(void*, void*, int, CPed*);
+EnterCarSubTaskFn g_origEnterCarSubTask = nullptr;
+void* __fastcall HookEnterCarSubTask(void* task, void* edx, int type, CPed* ped) {
+    void* sub = g_origEnterCarSubTask(task, edx, type, ped);
+    if (type != 1302 || !ped || !ped->IsPlayer() || !ped->InVehicle()) return sub;  // TASK_FINISHED, a player got in
+    auto* v = Field<CVehicle*>(task, 0x0C);                                         // CTaskComplexEnterCar::m_Car
+    float speed = Field<float>(task, 0x48);  // m_CruiseSpeed: -1 when the car had none to keep
+    CPed* driver = v && ped->Vehicle() == v ? v->Driver() : nullptr;
+    if (!driver || driver == ped || driver->IsPlayer() || speed < 1.0f || Field<uint8_t>(v, 0x3D0) != 0) return sub;
+    // a mission's driver or car (and the other game's car: a mission one here) is its script's to drive on
+    if (driver->CreatedBy() != 1 /* PED_GAME */ || (v->CreatedBy() != 1 && v->CreatedBy() != 3)) return sub;  // RANDOM, PARKED
+    Field<uint8_t>(v, 0x3D0) = (uint8_t)std::min(speed, 255.0f);  // CAutoPilot::m_nCruiseSpeed
+    LOGI("A player got in beside a passer-by at the wheel: its cruise speed %d back", (int)speed);
+    return sub;
+}
+
+// A place by a player who swims, for ours to be put at (/tp, /tphere, a mission's follow, a respawn by the host). The
+// game lets a person swim only within 3 m of the surface or once it touches water (CWaterLevel::GetWaterLevel 0x6EB690
+// with physicalFlags.bTouchingWater, CPed::ProcessBuoyancy): ours put by a diver walked on the sea bed as on land (#214,
+// a chat of 17.12). It goes up to the surface over that place and swims there. Only by a swimmer: a dry place under the
+// sea's level (a tunnel) keeps its height. centre: the body's middle, as the states carry it; true: it went up.
+static bool UpToSurface(const OnFootState& by, CVector& centre) {
+    float level = 0.0f;
+    if (!(by.flags & OnFootState::F_SWIMMING) ||
+        !Call<0x6EB690, bool>(centre.x, centre.y, centre.z, &level, (uint8_t)1, (CVector*)nullptr) || level - centre.z <= 1.0f)
+        return false;
+    LOGI("By a swimming player %.1f m under the surface: put at the surface instead", level - centre.z);
+    centre.z = level;
+    return true;
+}
+
 // Two players dead or busted at about the same time come back at the same hospital or police station door, one inside
 // the other: the one whose game was done first stood stuck in the other, still in its respawn view, until that ended.
 // Ours comes back 1.5 m to the right when the other player's copy is at that door already (both at once: KeepApart).
+// By the host for a partner killed or busted in its mission: on foot at its side, or beside its car, bike or quad on the
+// ground (#178, 13.12: a partner who rode with the host or drove after it came back at the hospital, only a host on foot
+// counted). Not by a host in the air, on the water or dead, nor 300 m from where we died: there is our place now.
+bool ByTheHost(const RemotePlayer& host, const CVector& died, CVector& at, float& heading) {
+    if ((died - host.ped->GetPosition()).Length() >= 300.0f) return false;
+    if (host.mode == RemotePlayer::Mode::OnFoot) {
+        if (host.state.flags & OnFootState::F_DEAD) return false;
+        float h = host.state.rotation;
+        at = host.state.pos + PartnerSide(h, Net().MyId(), 2.0f);
+        CVector mid = at + CVector{0.0f, 0.0f, 1.0f};  // the respawn puts the body's middle 1 m over it (CPed::Teleport)
+        if (UpToSurface(host.state, mid)) at = mid - CVector{0.0f, 0.0f, 1.0f};
+        heading = h * 57.29578f;
+        return true;
+    }
+    CVehicle* v = host.ped->InVehicle() ? host.ped->Vehicle() : nullptr;
+    CMatrix* m = v ? v->Matrix() : nullptr;
+    int type = v ? v->VehicleSubClass() : -1;
+    if (!m || host.ped->Health() <= 0.0f ||
+        (type != VEHICLE_TYPE_AUTOMOBILE && type != VEHICLE_TYPE_MTRUCK && type != VEHICLE_TYPE_QUAD && !v->IsBike()))
+        return false;
+    float h = std::atan2(-m->forward.x, m->forward.y);
+    CVector q = v->GetPosition() + PartnerSide(h, Net().MyId(), 3.5f);
+    bool found = false;
+    float z = Call<0x5696C0, float>(q.x, q.y, q.z + 2.0f, &found, (CEntity**)nullptr);  // CWorld::FindGroundZFor3DCoord
+    if (!found || std::fabs(z - q.z) > 3.0f) return false;  // no ground beside it here: the hospital, as before
+    at = {q.x, q.y, z + 1.0f};
+    heading = h * 57.29578f;
+    return true;
+}
+
 using RestoreFn = void(__cdecl*)(CPlayerPed*, CVector, float);
 RestoreFn g_origRestore = nullptr;
 void __cdecl HookRestorePlayer(CPlayerPed* player, CVector pos, float heading) {
     // Killed or busted in the host's mission (its enemies go for every PLAYER1): back by the host, not at a hospital
-    // across the map while the mission goes on. Only one who died near the host: where it was is still its place now.
+    // across the map while the mission goes on
     if (Net().Online() && !Net().IsHost() && player == FindPlayerPed(0) && HostMissionRecent(0))
-        if (const RemotePlayer* host = Players::Instance().Get(Net().HostId());
-            host && host->ped && host->hasState && host->mode == RemotePlayer::Mode::OnFoot && host->state.area == 0 &&
-            !(host->state.flags & OnFootState::F_DEAD) && (player->GetPosition() - host->state.pos).Length() < 300.0f) {
-            float h = host->state.rotation;
-            pos = host->state.pos + PartnerSide(h, Net().MyId(), 2.0f);
-            heading = h * 57.29578f;
-            LOGI("Respawn by the host: its mission goes on");
-        }
+        if (const RemotePlayer* host = Players::Instance().Get(Net().HostId()); host && host->ped && host->hasState && host->state.area == 0)
+            if (CVector at; ByTheHost(*host, player->GetPosition(), at, heading)) {
+                pos = at;
+                LOGI("Respawn by the host%s: its mission goes on", host->mode == RemotePlayer::Mode::OnFoot ? "" : ", beside its vehicle");
+            }
     if (Net().Online() && player == FindPlayerPed(0))
         for (auto& [id, rp] : Players::Instance().All()) {
             if (!rp.ped) continue;
@@ -789,7 +894,7 @@ void DrawArrows() {
     uint32_t size = (uint32_t)(Ref<int32_t>(0xC17044) / 640.0f * 5.0f);
     bool topDown = Ref<uint16_t>(0xB6F1A8 + Ref<uint8_t>(0xB6F081) * 0x238u) == 1;  // TheCamera's active cam: MODE_TOPDOWN
     for (auto& [id, rp] : Players::Instance().All()) {
-        if (!rp.blip || !rp.ped || !IsPedValid(rp.ped) || rp.ped->AreaCode() != me->AreaCode()) continue;
+        if (!rp.blip || !rp.ped || !IsPedValid(rp.ped) || rp.ped->AreaCode() != PlayerArea(me)) continue;
         CRGBA colour = MarkRgba(rp);
         CEntity* e = rp.ped->InVehicle() && rp.ped->Vehicle() ? (CEntity*)rp.ped->Vehicle() : (CEntity*)rp.ped;
         if (CVehicle* toy = RemoteToy(rp)) e = toy;  // where its player looks from: its toy, not its CJ standing by (31.10)
@@ -969,6 +1074,29 @@ uint8_t WantedLevel(CPlayerPed* me) {
 // 0 only for the dead: the states of a driver and a passenger carry no flags, and their death is read from it
 uint8_t HealthByte(CPlayerPed* me) { return me->Health() > 0.0f ? std::max<uint8_t>(ClampByte(me->Health()), 1) : 0; }
 
+// Our player's buttons as the game's own control set has them. With GInput's second set they went over as they were, and
+// each game read the other player's by its own set: the copy neither aimed nor fired on foot, so one gamepad in the
+// game hid the shots of both (issue #217; from a vehicle the bullets go by G_BULLET). The game's own functions, GInput's
+// then, say what the buttons do here.
+PadState OwnPad(CPlayerPed* me) {
+    CPad* pad = GetPad(0);
+    PadState p = PadState::From(pad->NewState);
+    if (PadMode(pad) == 0) return p;
+    auto set = [&p](uint16_t button, bool down) { p.buttons = down ? p.buttons | button : p.buttons & ~button; };
+    p.buttons &= ~(PadState::B_LS1 | PadState::B_LS2 | PadState::B_RS2);
+    if (!me->InVehicle()) {
+        void* info = Call<0x743C60, void*>(me->ActiveWeapon().type, (uint8_t)1);  // CWeaponInfo::GetWeaponInfo
+        if (info && Field<int32_t>(info, 0) != 0)  // not a melee weapon: those hit with the same button in both sets
+            set(PadState::B_CIRCLE, CallMethod<0x540180, int>(pad, (CPed*)me) != 0);  // CPad::GetWeapon
+        set(PadState::B_RS1, CallMethod<0x540670, bool>(pad));                        // CPad::GetTarget
+    } else if (me->Vehicle() && me->Vehicle()->Driver() == me) {  // a passenger leans out with R1 in both (AimFromSeat)
+        set(PadState::B_CROSS, CallMethod<0x5403F0, int16_t>(pad) != 0);   // CPad::GetAccelerate
+        set(PadState::B_SQUARE, CallMethod<0x540080, int16_t>(pad) != 0);  // CPad::GetBrake
+        set(PadState::B_RS1, CallMethod<0x540040, int16_t>(pad) != 0);     // CPad::GetHandBrake
+    }
+    return p;
+}
+
 void FillCommon(OnFootState& st, CPlayerPed* me) {
     st.health = HealthByte(me);
     st.wanted = WantedLevel(me);
@@ -976,9 +1104,9 @@ void FillCommon(OnFootState& st, CPlayerPed* me) {
     CWeapon& w = me->ActiveWeapon();
     st.weapon = w.type >= 0 && w.type <= 255 ? (uint8_t)w.type : 0;  // a limit adjuster's type past a byte: the fists
     st.ammo = (uint16_t)std::clamp(w.ammoTotal, 0, 65535);
-    st.area = me->AreaCode();
+    st.area = PlayerArea(me);
     CPad* pad = GetPad(0);
-    if (pad->DisablePlayerControls == 0 && !game::MenuActive()) st.pad = PadState::From(pad->NewState);
+    if (pad->DisablePlayerControls == 0 && !game::MenuActive()) st.pad = OwnPad(me);
     // a passenger aims out of the window with the mouse's look button, which the pad state has not: R1 (PassengerDriveBy)
     if (me->InVehicle() && me->Vehicle() && me->Vehicle()->Driver() != me && pad->NewState.m_bVehicleMouseLook)
         st.pad.buttons |= PadState::B_RS1;
@@ -1168,7 +1296,7 @@ bool FarFromUs(const CVector& at, int8_t area, float within) {
     // (a cutscene takes our player away for its length: the street stays as it is)
     if (Net().Peers().size() < 2 || !me || Ref<uint8_t>(0xB5F851)) return false;
     CVehicle* toy = PlayerInfos()[0].remoteVehicle;
-    return area != me->AreaCode() || ((at - me->GetPosition()).Length() > within && (!toy || (at - toy->GetPosition()).Length() > within));
+    return area != PlayerArea(me) || ((at - me->GetPosition()).Length() > within && (!toy || (at - toy->GetPosition()).Length() > within));
 }
 
 // A partner flying a toy in Zero's missions saw no traffic and none of the host's targets: they were announced by
@@ -1235,7 +1363,11 @@ void Players::OnInstallHooks() {
         LOGW("A skin's walk: unexpected bytes at 0x609A1F (another mod?), CJ's walk in any skin");
     }
     mem::HookFn(0x62D3B0, &HookGangDriveByProcess, &g_origGangDriveBy, "CTaskSimpleGangDriveBy::ProcessPed");
+    if (!mem::RedirectCallFn(0x527404, &HookMouseCam, &g_origMouseCam) ||      // CCam::Process -> Using3rdPersonMouseCam
+        !mem::RedirectCallFn(0x52B840, &HookCamControl, &g_origCamControl))  // CCamera::Process -> CamControl
+        LOGW("The aim camera in a car smooths as the game's: no call at 0x527404 or 0x52B840 (another mod?)");
     mem::HookFn(0x6528F0, &HookNearestCarDoor, &g_origNearestDoor, "CCarEnterExit::GetNearestCarDoor");
+    mem::HookFn(0x63E040, &HookEnterCarSubTask, &g_origEnterCarSubTask, "CTaskComplexEnterCar::CreateSubTask");
     mem::HookFn(0x5E6370, &HookRemoveWeaponEnter, &g_origRemoveWeaponEnter, "CPed::RemoveWeaponWhenEnteringVehicle");
     if (!mem::RedirectCallFn(0x4EB72A, &HookNextStation, &g_origNextStation) ||  // CAERadioTrackManager -> CPad::NextStationJustUp
         !mem::RedirectCallFn(0x4EB753, &HookLastStation, &g_origLastStation))    // -> CPad::LastStationJustUp
@@ -1730,6 +1862,55 @@ void Players::HandleExitCar(uint8_t from, Reader& r) {
     }
 }
 
+// Our CJ comes over in his vehicle (/tp, /tphere; #187, 06.12). SET_CHAR_COORDINATES carried it there as it was, tilted
+// the way it drove, its middle a metre from the other player's: on a wooded slope it stood on its nose in the hill. The
+// ground there is loaded first (LOAD_SCENE, as a script's move does), then the vehicle stands level and at rest on a free
+// spot by the other player with room for it (its right, left, back, front, then between), facing the way that one faces.
+// False: no such spot (up in the air, among walls), and the move goes as before.
+static bool ComeOverInVehicle(CVehicle* v, const CVector& at, float heading) {
+    void* col = v->IsTrain() ? nullptr : CallMethod<0x535300, void*>(v);  // CEntity::GetColModel; a train keeps to its rails
+    if (!col) return false;
+    CVector lo = Field<CVector>(col, 0x00), hi = Field<CVector>(col, 0x0C);  // its bounding box
+    float hw = std::max(-lo.x, hi.x), hl = std::max(-lo.y, hi.y);
+    Cmd(0x03CB).F(at.x).F(at.y).F(at.z).Run();  // LOAD_SCENE
+    bool found = false;
+    float ground = Call<0x5696C0, float>(at.x, at.y, at.z + 1.0f, &found, (CEntity**)nullptr);  // CWorld::FindGroundZFor3DCoord
+    if (!found || at.z - ground > 3.0f) return false;  // the other one up in the air
+    CVector f{-std::sin(heading), std::cos(heading), 0.0f}, side{std::cos(heading), std::sin(heading), 0.0f};
+    // CWorld::GetIsLineOfSightClear: buildings, vehicles and objects in the way (a wall, a tree, a car)
+    auto clear = [](CVector a, CVector b) { return Call<0x56A490, bool>(&a, &b, true, true, false, true, false, true, false); };
+    static const float kSpots[8][2] = {{1, 0}, {-1, 0}, {0, -1}, {0, 1}, {1, -1}, {-1, -1}, {1, 1}, {-1, 1}};
+    for (auto [sx, sy] : kSpots) {
+        CVector p = at + side * (sx * (hw + 1.4f)) + f * (sy * (hl + 1.4f));
+        bool ok = false;
+        float z = Call<0x5696C0, float>(p.x, p.y, ground + 3.0f, &ok, (CEntity**)nullptr);
+        if (!ok || std::fabs(z - ground) > 2.0f) continue;
+        CVector mid{p.x, p.y, z + 1.0f};
+        bool room = clear({at.x, at.y, ground + 1.0f}, mid);
+        for (int c = 0; room && c < 4; ++c) room = clear(mid, mid + side * ((c & 1) ? hw : -hw) + f * ((c & 2) ? hl : -hl));
+        // and no car standing on the spot between those rays (IS_AREA_OCCUPIED, cars only)
+        if (!room || Cmd(0x0339).F(p.x - 1.0f).F(p.y - 1.0f).F(z - 0.3f).F(p.x + 1.0f).F(p.y + 1.0f).F(z + 2.0f).I(0).I(1).I(0).I(0).I(0).Run())
+            continue;
+        int h = GetVehicleRef(v);
+        Cmd(0x00AB).I(h).F(p.x).F(p.y).F(z).Run();      // SET_CAR_COORDINATES: its wheels on the ground there
+        Cmd(0x0175).I(h).F(heading * 57.29578f).Run();  // SET_CAR_HEADING: level
+        v->MoveSpeed() = CVector{}, v->TurnSpeed() = CVector{};
+        LOGI("Came over in vehicle %d beside the other player (%+.0f, %+.0f)", v->ModelIndex(), sx, sy);
+        return true;
+    }
+    LOGI("Came over in vehicle %d: no room for it beside the other player", v->ModelIndex());
+    return false;
+}
+
+// our CJ moved by SET_CHAR_COORDINATES in his vehicle (no room by the other player): the vehicle stands level, at rest
+static void LevelOwnVehicle(CPlayerPed* me) {
+    CVehicle* v = me->InVehicle() ? me->Vehicle() : nullptr;
+    CMatrix* m = v && !v->IsTrain() ? v->Matrix() : nullptr;
+    if (!m) return;
+    Cmd(0x0175).I(GetVehicleRef(v)).F(std::atan2(-m->forward.x, m->forward.y) * 57.29578f).Run();  // SET_CAR_HEADING
+    v->MoveSpeed() = CVector{}, v->TurnSpeed() = CVector{};
+}
+
 void Players::HandleTeleport(uint8_t from, Reader& r) {
     uint8_t target = r.U8();
     CVector pos{r.F32(), r.F32(), r.F32()};
@@ -1741,12 +1922,24 @@ void Players::HandleTeleport(uint8_t from, Reader& r) {
     CPlayerPed* me = FindPlayerPed(0);
     int handle = GetPedRef(me);
     CVector was = me->GetPosition();
+    const RemotePlayer* by = Get(from);
+    // by a swimmer: at the surface over a diver's place (pos: the feet, 1 m under the middle), and out of any vehicle
+    // but a boat, which ComeOverInVehicle set on the sea bed under it
+    bool swims = by && (by->state.flags & OnFootState::F_SWIMMING);
+    if (CVector mid = pos + CVector{0.0f, 0.0f, 1.0f}; by && UpToSurface(by->state, mid)) pos = mid - CVector{0.0f, 0.0f, 1.0f};
+    CVehicle* v = me->InVehicle() ? me->Vehicle() : nullptr;
     Cmd(0x04BB).I(area).Run();                 // SET_AREA_VISIBLE
     Cmd(0x0860).I(handle).I(area).Run();       // SET_CHAR_AREA_VISIBLE
-    Cmd(0x00A1).I(handle).F(pos.x).F(pos.y).F(pos.z).Run();  // SET_CHAR_COORDINATES
+    if (swims && v && v->VehicleSubClass() != VEHICLE_TYPE_BOAT) {
+        Cmd(0x0362).I(handle).F(pos.x).F(pos.y).F(pos.z).Run();  // WARP_CHAR_FROM_CAR_TO_COORD: the vehicle stays
+    } else if (!v || swims || area != 0 || !by || !by->ped || !ComeOverInVehicle(v, by->state.pos, by->ped->CurrentRotation())) {
+        Cmd(0x00A1).I(handle).F(pos.x).F(pos.y).F(pos.z).Run();  // SET_CHAR_COORDINATES
+        LevelOwnVehicle(me);
+    }
     LightArea(area, pos);
-    if (const RemotePlayer* rp = Get(from)) UseStreetDoor(area, pos, rp->streetPos.x != 0.0f ? rp->streetPos : was);
-    ui::TheChat().AddSystem(Format(TR("Игрок %s переместил вас к себе.", "%s brought you over."), Net().PeerName(from).c_str()));
+    if (const RemotePlayer* rp = by) UseStreetDoor(area, pos, rp->streetPos.x != 0.0f ? rp->streetPos : was);
+    ui::TheChat().AddSystem(Format(TR("Игрок %s переместил вас к себе.",
+                                      "%s teleported you over."), Net().PeerName(from).c_str()));
 }
 
 // The copy in a script person's place (RemotePlayer::avatar): where that one stands and faces, and the animation it
@@ -1769,8 +1962,10 @@ bool FollowAvatar(RemotePlayer& rp) {
         if (anim::Hierarchy(a) == h && anim::BlendDelta(a) >= 0.0f) mine = a;
     if (!mine) mine = anim::Blend(clump, h, anim::Flags(best), 8.0f);
     if (mine) {
-        Field<float>(mine, 0x24) = Field<float>(best, 0x24);  // CAnimBlendAssociation::m_fSpeed
-        if (std::fabs(anim::CurrentTime(mine) - anim::CurrentTime(best)) > 0.1f) anim::SetCurrentTime(mine, anim::CurrentTime(best));
+        float speed = Field<float>(best, 0x24), off = std::fabs(anim::CurrentTime(mine) - anim::CurrentTime(best));
+        Field<float>(mine, 0x24) = speed;  // CAnimBlendAssociation::m_fSpeed
+        // held by its script, which sets its time itself (the backswing at the pool table, 0.42 s in all): exactly there
+        if (off > (speed < 0.01f ? 0.001f : 0.1f)) anim::SetCurrentTime(mine, anim::CurrentTime(best));
     }
     rp.avatarAnim = h;
     return true;
@@ -1791,7 +1986,7 @@ bool WeDance() {
 }
 CVector DanceSide(const OnFootState& st) {
     CPlayerPed* me = FindPlayerPed(0);
-    if (!me || me->InVehicle() || st.area != me->AreaCode() || !WeDance()) return {};
+    if (!me || me->InVehicle() || st.area != PlayerArea(me) || !WeDance()) return {};
     CVector d = st.pos - me->GetPosition();
     if (d.x * d.x + d.y * d.y > 1.0f || std::fabs(d.z) > 1.5f) return {};
     float h = me->CurrentRotation();
@@ -1935,6 +2130,7 @@ void Players::ApplyState(RemotePlayer& rp) {
     if (rp.avatar >= 0 && FollowAvatar(rp)) return;
 
     ped->Health() = (float)st.health;
+    rp.armourFull = std::max(rp.armourFull, st.armour);
     ped->Armour() = (float)st.armour;
     if (st.area == 0) {
         rp.streetPos = st.pos;
@@ -2014,6 +2210,9 @@ void Players::ApplyState(RemotePlayer& rp) {
         // For a player's ped that command only picks the slot (m_nChosenWeapon), and CPlayerPed::ProcessWeaponSwitch takes
         // it on foot. In a car the copy kept the gun it got in with (the game's SMG for drive-bys) while its owner went
         // round its guns leaning out of the window (27.10): set at once there, the model only while it leans out.
+        // Tied on to a vehicle (aboard a boat, in a pickup's bed) ProcessWeaponSwitch never takes it (it returns at
+        // m_pAttachedTo): its owner's new gun on the deck stayed out of the copy's hands (08.12)
+        if (ped->AttachedTo() && !ped->InVehicle()) CallMethod<0x5E6280>(ped, weapon);  // CPed::SetCurrentWeapon
         if (ped->InVehicle()) {
             CallMethod<0x5E6280>(ped, weapon);                                         // CPed::SetCurrentWeapon
             // A driver's SMG stays in its owner's hand all the ride (CPed::RemoveWeaponWhenEnteringVehicle equips it for
@@ -2097,7 +2296,7 @@ void Players::ApplyState(RemotePlayer& rp) {
     CPlayerPed* me = FindPlayerPed(0);
     bool found = false;
     float ground = Call<0x5696C0, float>(target.x, target.y, target.z + 1.0f, &found, (CEntity**)nullptr);  // FindGroundZFor3DCoord
-    bool groundless = st.area != me->AreaCode() || !found || (target - me->GetPosition()).Length2D() > 150.0f;
+    bool groundless = st.area != PlayerArea(me) || !found || (target - me->GetPosition()).Length2D() > 150.0f;
     bool sunk = found && cur.z < ground + 0.3f && target.z > ground + 0.5f;  // a standing ped is ~1 m above its ground
     // A climb puts the copy on its wall's handholds by itself, a moment before or after its owner: pulled to its owner's
     // last spot meanwhile, it was dragged back over the edge it had just climbed and fell (FALL_glide) onto the top
@@ -2300,11 +2499,38 @@ static int NearestFreeSeat(CVehicle* v, const CVector& from) {
     return best;
 }
 
+// A swimmer gets into the Skimmer, the Vortex, the Sea Sparrow or the Leviathan only from right at its door: in water the
+// entry's walk to the door is a 1 ms pause that counts only within 0.5 m of it (CTaskComplexGoToCarDoorAndStandStill).
+// The game's own enter key first has the swim carry the player there (CPlayerInfo::Process, 0x56F8D0: the swim's target
+// point and 5 s for it) and queues the entry behind the swim. G gave the entry alone, from up to 10 m, and in water it
+// ended at once, with a pilot or without one (#181). The same as the enter key here, for a front seat: in water the
+// entry takes only the front doors (CTaskComplexEnterCar::CreateFirstSubTask).
+static bool SwimToSeat(CPlayerPed* me, CVehicle* v, int seat) {
+    if (!(me->PhysicalFlags() & 0x100) || (me->PedFlags() & 1)) return false;  // bSubmergedInWater, bIsStanding
+    int model = v->ModelIndex();
+    if (model != 460 && model != 539 && model != 447 && model != 417) return false;
+    int door = Call<0x64F190, int>(v, seat);  // CCarEnterExit::ComputeTargetDoorToEnterAsPassenger
+    void* mind = me->Intelligence();
+    void* swim = mind ? CallMethod<0x601070, void*>(mind) : nullptr;  // CPedIntelligence::GetTaskSwim
+    if (!swim || (door != 8 && door != 10)) return false;              // CAR_DOOR_RF, CAR_DOOR_LF
+    void* task = Call<0x61A5A0, void*>(0x50);                          // CTask::operator new
+    if (!task) return false;
+    CallMethod<0x640340>(task, v, door, false);  // CTaskComplexEnterCarAsPassenger: its door as the seat, as the script's
+    CVector at;
+    Call<0x64E740, CVector*>(&at, v, door);  // CCarEnterExit::GetPositionToOpenCarDoor
+    Field<CVector>(swim, 0x14) = at;          // CTaskSimpleSwim::m_vecPos
+    Field<uint32_t>(swim, 0x58) = 5000;       // CTaskSimpleSwim::m_nTimeStep
+    CallMethod<0x681AF0>((uint8_t*)mind + 4, task, 3, false);  // CTaskManager::SetTask, TASK_PRIMARY_PRIMARY
+    LOGI("G in water: swimming to door %d of model %d for seat %d", door, model, seat);
+    return true;
+}
+
 bool Players::TryEnterAsPassenger() {
     if (!core::IsPlayerReady()) return true;
     CPlayerPed* me = FindPlayerPed(0);
     // aiming at someone, G is the gang's key (recruiting a Grove member): CJ went for the parked car beside him instead
     if (me->InVehicle() || EnteringCar(me) || GetPad(0)->NewState.RightShoulder1 || me->TargetedObject()) return true;
+    if (onStandingOn && onStandingOn()) return true;
     CPoolHeader* pool = VehiclePool();
     if (!pool) return true;
     CVector mp = me->GetPosition();
@@ -2329,6 +2555,7 @@ bool Players::TryEnterAsPassenger() {
         }
     }
     if (!best) return onNoSeat && onNoSeat(nullptr);
+    if (SwimToSeat(me, best, bestSeat)) return true;
     Cmd(0x05CA).I(GetPedRef(me)).I(GetVehicleRef(best)).I(10000).I(bestSeat).Run();  // TASK_ENTER_CAR_AS_PASSENGER
     return true;
 }
@@ -2383,6 +2610,12 @@ void Players::DetectCarTasks() {
             seat = SeatOfTargetDoor(Field<int32_t>(task, 0x14));
         else if (passenger)
             seat = SeatOfTargetDoor(Field<int32_t>(task, 0x14) ? Field<int32_t>(task, 0x14) : Field<int32_t>(task, 0x1C));
+        // With friendly fire the enter key drags the other player out, but a gamepad's enter button held half a second
+        // takes a passenger seat (HoldForPassengerSeat): the press was told at once, so the hold threw the driver out in
+        // his own game and seated ours beside the empty wheel (12.12). Told once the button is up.
+        if (type == TASK_ENTER_CAR_AS_DRIVER && target && IsVehicleValid(target) && target->Driver() &&
+            FindByPed(target->Driver()) && GetPad(0)->NewState.ButtonTriangle && !GetPad(0)->DisablePlayerControls)
+            return;
         if (target && (target != m_enterReported || seat != m_enterReportedSeat) && IsVehicleValid(target)) {
             // what decides the SMG in hand once in (CPed::RemoveWeaponWhenEnteringVehicle, 0x5E6370): the saved weapon
             // empty (55), drive-bys allowed, rounds in the SMG slot (#42: sometimes it is not given)
@@ -2736,13 +2969,15 @@ void Players::SendLocalState() {
                (me->Health() <= 0.0f ? OnFootState::F_DEAD : 0) |
                (me->InVehicle() && me->Vehicle() && me->Vehicle()->IsTrain() ? OnFootState::F_IN_TRAIN : 0) |
                (Field<int32_t>(me, 0x740) == kCellphone ? OnFootState::F_PHONE : 0) |  // CPed::m_nWeaponModelId
-               (TaskWalks(me) ? OnFootState::F_TASK_WALK : 0);
+               (TaskWalks(me) ? OnFootState::F_TASK_WALK : 0) |
+               // CPedIntelligence::GetTaskSwim: the others put theirs by us at the surface (UpToSurface)
+               (me->Intelligence() && CallMethod<0x601070, void*>(me->Intelligence()) ? OnFootState::F_SWIMMING : 0);
     st.flags2 = Ref<int32_t>(0x96A7CC) != 0 ? OnFootState::F2_DOOR : 0;  // CEntryExitManager::ms_exitEnterState
-    st.area = me->AreaCode();
+    st.area = PlayerArea(me);
     st.moveState = (uint8_t)me->MoveState();
     st.wanted = WantedLevel(me);
     CPad* pad = GetPad(0);
-    if (pad->DisablePlayerControls == 0 && !game::MenuActive()) st.pad = PadState::From(pad->NewState);
+    if (pad->DisablePlayerControls == 0 && !game::MenuActive()) st.pad = OwnPad(me);
     CameraState& c = st.cam;
     c.mode = cam::Mode();
     c.weaponMode = cam::WeaponMode();
@@ -2858,12 +3093,13 @@ void Players::FollowHost() {
     bool hostJetpack = (host->state.flags & OnFootState::F_JETPACK) != 0;
     if (!hostJetpack) m_jetpackGiven = false;
     if (flying && hostJetpack && !m_jetpackGiven && !HasJetpack(me) && (hpos - mpos).Length() < 150.0f &&
-        me->AreaCode() == hp->AreaCode()) {
+        PlayerArea(me) == hp->AreaCode()) {
         m_followAt = NowMs();
         if (!ModelReady(370)) return;  // the jetpack's model, in a frame or two
         m_jetpackGiven = true;
         Cmd(0x07A7).I(GetPedRef(me)).Run();  // TASK_JETPACK
-        ui::TheChat().AddSystem(TR("У вас тоже реактивный ранец. Летите за хостом.", "You have a jetpack too. Fly after the host."));
+        ui::TheChat().AddSystem(TR("Вам тоже выдан реактивный ранец. Летите за хостом.",
+                                   "You have a jetpack too. Follow the host."));
         LOGI("The host flies with a jetpack (%s): one for the partner too", mission.c_str());
         return;
     }
@@ -2909,11 +3145,16 @@ void Players::FollowHost() {
     m_bikeFor = GetVehicleRef(hv);  // once it stands: a failed try (no room, the model loading) tries again
     Cmd(0x036A).I(GetPedRef(me)).I(car).Run();  // WARP_CHAR_INTO_CAR
     Cmd(0x01C3).I(car).Run();                   // MARK_CAR_AS_NO_LONGER_NEEDED: an ordinary vehicle from now on
-    ui::TheChat().AddSystem(type == VEHICLE_TYPE_PLANE ? TR("У хоста нет места. Вот ваш самолёт.", "No seat with the host. Here is your plane.")
-                            : type == VEHICLE_TYPE_HELI ? TR("У хоста нет места. Вот ваш вертолёт.", "No seat with the host. Here is your helicopter.")
-                            : type == VEHICLE_TYPE_BMX ? TR("У хоста нет места. Вот ваш велосипед.", "No seat with the host. Here is your bicycle.")
-                            : hv->IsBike()           ? TR("У хоста нет места. Вот ваш мотоцикл.", "No seat with the host. Here is your motorbike.")
-                                                     : TR("У хоста нет места. Вот ваша машина.", "No seat with the host. Here is your vehicle."));
+    ui::TheChat().AddSystem(type == VEHICLE_TYPE_PLANE ? TR("Рядом с хостом нет места. Вот ваш самолёт.",
+                                                            "There is no room with the host. Here is your plane.")
+                            : type == VEHICLE_TYPE_HELI ? TR("Рядом с хостом нет места. Вот ваш вертолёт.",
+                                                            "There is no room with the host. Here is your helicopter.")
+                            : type == VEHICLE_TYPE_BMX ? TR("Рядом с хостом нет места. Вот ваш велосипед.",
+                                                            "There is no room with the host. Here is your bicycle.")
+                            : hv->IsBike()           ? TR("Рядом с хостом нет места. Вот ваш мотоцикл.",
+                                                          "There is no room with the host. Here is your motorbike.")
+                                                     : TR("Рядом с хостом нет места. Вот ваша машина.",
+                                                          "There is no room with the host. Here is your vehicle."));
     LOGI("The host is in a vehicle with no seat for us (model %d): one for the partner too, we sit in it", model);
 }
 
@@ -2942,7 +3183,8 @@ bool Players::SeatWithFirst(int model, int rank) {
     if (ahead >= open.size()) return false;
     int seat = open[ahead];
     Cmd(0x0430).I(GetPedRef(me)).I(nv->handle).I(seat).Run();  // WARP_CHAR_INTO_CAR_AS_PASSENGER
-    ui::TheChat().AddSystem(Format(TR("У хоста нет места. Вы едете с игроком %s.", "No seat with the host. You ride with %s."),
+    ui::TheChat().AddSystem(Format(TR("Рядом с хостом нет места. Вы едете с игроком %s.",
+                                      "There is no room with the host. You are riding with %s."),
                                    Net().PeerName(first->id).c_str()));
     LOGI("The host is in a vehicle with no seat for us (model %d): we ride in the first partner's (seat %d)", model, seat);
     return true;
@@ -2955,7 +3197,7 @@ bool Players::TagAnchor(RemotePlayer& rp, float& sx, float& sy, float& alpha) {
     // toy is small (31.10)
     CVehicle* toy = RemoteToy(rp);
     // and none in a scene with the bars up (a cutscene's or a mission's on the engine), as the game shows no HUD there
-    if (!rp.ped || !me || (toy ? toy->AreaCode() : rp.ped->AreaCode()) != me->AreaCode() || (!toy && rp.hiddenOnSpot) ||
+    if (!rp.ped || !me || (toy ? toy->AreaCode() : rp.ped->AreaCode()) != PlayerArea(me) || (!toy && rp.hiddenOnSpot) ||
         cam::WideScreenOn())
         return false;
     CVector head = toy ? toy->GetPosition() + CVector{0, 0, 0.7f} : rp.ped->GetPosition() + CVector{0, 0, 0.95f};
@@ -2985,6 +3227,14 @@ void Players::DrawWeaponIcons() {
     }
 }
 
+// A player's full health grows from 100 to 176 with its stat 24 (CStats::GetFatAndMuscleModifier, 0x559E07): the bar
+// over its head stood full until it fell below 100 (issue #219).
+static float FullHealth(const RemotePlayer& rp) {
+    float stat = 0.0f;
+    if (rp.stats.size() == kStatsBlockSize) memcpy(&stat, &rp.stats[0xB79380 - kStatsBlock + 24 * 4], sizeof stat);
+    return std::min(255.0f, std::max(100.0f, stat * 0.001f * Ref<float>(0x8CDE78)));  // in this order a NaN gives 100
+}
+
 void Players::DrawNameTag(RemotePlayer& rp) {
     float sx, sy, alpha;
     if (!TagAnchor(rp, sx, sy, alpha)) return;
@@ -2994,15 +3244,16 @@ void Players::DrawNameTag(RemotePlayer& rp) {
     if (NowMs() - rp.heardMs < 300) name = ui::TalkingMark() + name;  // talking right now
     uint32_t nameColor = NameColour(rp.id);
     float lh = g.LineHeight(ui::FONT_SMALL);
-    g.Text(ui::FONT_SMALL, sx, sy - lh - 8 * s, name, ui::WithAlpha(nameColor, alpha), ui::TEXT_CENTER | ui::TEXT_OUTLINE);
+    if (Cfg().nameTags != Cfg().TAGS_HEALTH)
+        g.Text(ui::FONT_SMALL, sx, sy - lh - 8 * s, name, ui::WithAlpha(nameColor, alpha), ui::TEXT_CENTER | ui::TEXT_OUTLINE);
     float bw = 64 * s, bh = 6 * s;
     float bx = sx - bw / 2, by = sy - 6 * s;
-    float hp = std::clamp(rp.ped->Health() / 100.0f, 0.0f, 1.0f);
+    float hp = std::clamp(rp.ped->Health() / FullHealth(rp), 0.0f, 1.0f);
     g.Rect(bx - 1, by - 1, bw + 2, bh + 2, ui::WithAlpha(0xFF000000, alpha));
     g.Rect(bx, by, bw, bh, ui::WithAlpha(0xFF501414, alpha));
     g.Rect(bx, by, bw * hp, bh, ui::WithAlpha(0xFFDC3232, alpha));
     if (rp.ped->Armour() > 0) {
-        float ar = std::clamp(rp.ped->Armour() / 100.0f, 0.0f, 1.0f);
+        float ar = std::clamp(rp.ped->Armour() / rp.armourFull, 0.0f, 1.0f);
         by -= bh + 3 * s;
         g.Rect(bx - 1, by - 1, bw + 2, bh + 2, ui::WithAlpha(0xFF000000, alpha));
         g.Rect(bx, by, bw, bh, ui::WithAlpha(0xFF3C3C3C, alpha));
@@ -3034,12 +3285,14 @@ bool Players::OnCommand(const std::string& cmd, const std::vector<std::string>& 
         if (colour == "default" || colour == "off") colour.clear();
         if (!colour.empty() && BlipColour(colour) < 0) {
             ui::TheChat().AddError(TR("Цвет метки: white, red, green, blue, yellow, RRGGBB или default.",
-                                      "The mark's colour: white, red, green, blue, yellow, RRGGBB or default."));
+                                      "Marker colour: white, red, green, blue, yellow, RRGGBB or default."));
             return true;
         }
         SetMarkColour(colour);
-        ui::TheChat().AddSystem(colour.empty() ? TR("Ваша метка у напарника снова обычного цвета.", "Your mark has its usual colour for your partner again.")
-                                               : Format(TR("Ваша метка у напарника теперь %s.", "Your mark is %s for your partner now."), colour.c_str()));
+        ui::TheChat().AddSystem(colour.empty() ? TR("Напарник снова видит вашу метку обычным цветом.",
+                                                    "Your partner sees your marker in its usual colour again.")
+                                               : Format(TR("Напарник теперь видит вашу метку таким цветом: %s.",
+                                                           "Your partner now sees your marker in this colour: %s."), colour.c_str()));
         return true;
     }
     return false;  // /tp and /tphere: requests (Teleport.cpp), carried out here once the other player says yes
@@ -3053,23 +3306,23 @@ bool Players::TeleportAllowed(const RemotePlayer& other, bool bring) {
     if (!bring && other.state.area != 0) {
         if (other.id != Net().HostId() || !HostMissionRecent(0)) {
             ui::TheChat().AddError(TR("Нельзя переместиться к напарнику, пока он в здании.",
-                                      "You cannot go over to your partner while they are inside a building."));
+                                      "You cannot teleport to your partner while they are inside a building."));
             return false;
         }
         if (me->InVehicle()) {
-            ui::TheChat().AddError(TR("Выйдите из машины, чтобы переместиться к напарнику в здание.",
-                                      "Get out of the vehicle to go over to your partner inside a building."));
+            ui::TheChat().AddError(TR("Чтобы переместиться к напарнику в здание, сначала выйдите из машины.",
+                                      "Get out of the vehicle first to teleport to your partner inside a building."));
             return false;
         }
     }
-    if (bring && me->AreaCode() != 0) {
-        ui::TheChat().AddError(TR("Нельзя позвать напарника к себе, пока вы в здании.",
-                                  "You cannot bring your partner over while you are inside a building."));
+    if (bring && PlayerArea(me) != 0) {
+        ui::TheChat().AddError(TR("Нельзя переместить напарника к себе, пока вы в здании.",
+                                  "You cannot teleport your partner to you while you are inside a building."));
         return false;
     }
     if (bring && OwnCarFrozen()) {
-        ui::TheChat().AddError(TR("Сейчас позвать напарника к себе нельзя: миссия держит вас на месте.",
-                                  "You cannot bring your partner over now: the mission holds you in place."));
+        ui::TheChat().AddError(TR("Сейчас нельзя переместить напарника к себе: миссия держит вас на месте.",
+                                  "You cannot teleport your partner to you now: the mission is holding you in place."));
         return false;
     }
     return true;
@@ -3083,7 +3336,8 @@ bool OwnCarFrozen() {
 
 void Players::GoToPlayer(const RemotePlayer& other) {
     GoTo(other, other.state.pos + CVector{1.0f, Net().Peers().size() > 1 ? (float)Net().MyId() : 0.0f, 0});  // two going at once
-    ui::TheChat().AddSystem(Format(TR("Вы переместились к %s.", "You went over to %s."), Net().PeerName(other.id).c_str()));
+    ui::TheChat().AddSystem(Format(TR("Вы переместились к игроку %s.",
+                                      "You teleported to %s."), Net().PeerName(other.id).c_str()));
 }
 
 void Players::Bring(uint8_t id) {
@@ -3094,9 +3348,9 @@ void Players::Bring(uint8_t id) {
     w.F32(p.x);
     w.F32(p.y);
     w.F32(p.z - 1.0f);
-    w.I8(me->AreaCode());
+    w.I8(PlayerArea(me));
     Net().Send(proto::CH_RELIABLE, w);
-    ui::TheChat().AddSystem(Format(TR("Игрок %s перемещён к вам.", "%s was brought over to you."), Net().PeerName(id).c_str()));
+    ui::TheChat().AddSystem(Format(TR("Игрок %s перемещён к вам.", "%s was teleported to you."), Net().PeerName(id).c_str()));
 }
 
 void UseStreetDoor(int area, const CVector& inside, const CVector& from) {
@@ -3114,14 +3368,24 @@ void UseStreetDoor(int area, const CVector& inside, const CVector& from) {
          (const char*)door, set, visible);
 }
 
-void Players::GoTo(const RemotePlayer& by, const CVector& spot, bool onFoot) {
+void Players::GoTo(const RemotePlayer& by, const CVector& place, bool onFoot) {
     CPlayerPed* me = FindPlayerPed(0);
     int handle = GetPedRef(me);
-    CVector was = me->GetPosition();
+    CVector was = me->GetPosition(), spot = place;
+    // by a swimmer: at the surface over a diver's place, out of any vehicle but a boat (ComeOverInVehicle set a car on
+    // the sea bed under it)
+    bool swims = (by.state.flags & OnFootState::F_SWIMMING) != 0;
+    UpToSurface(by.state, spot);
+    if (swims && me->InVehicle() && me->Vehicle() && me->Vehicle()->VehicleSubClass() != VEHICLE_TYPE_BOAT) onFoot = true;
     if (onFoot && me->InVehicle()) Cmd(0x0362).I(handle).F(spot.x).F(spot.y).F(spot.z - 1.0f).Run();  // WARP_CHAR_FROM_CAR_TO_COORD
     Cmd(0x04BB).I(by.state.area).Run();                                // SET_AREA_VISIBLE
     Cmd(0x0860).I(handle).I(by.state.area).Run();                      // SET_CHAR_AREA_VISIBLE
-    Cmd(0x00A1).I(handle).F(spot.x).F(spot.y).F(spot.z - 1.0f).Run();  // SET_CHAR_COORDINATES
+    // /tp in a vehicle (#187): it comes level on a spot with room by the other player, else as before
+    if (onFoot || swims || !me->InVehicle() || by.state.area != 0 || !by.ped ||
+        !ComeOverInVehicle(me->Vehicle(), by.state.pos, by.ped->CurrentRotation())) {
+        Cmd(0x00A1).I(handle).F(spot.x).F(spot.y).F(spot.z - 1.0f).Run();  // SET_CHAR_COORDINATES
+        if (!onFoot) LevelOwnVehicle(me);
+    }
     LightArea(by.state.area, spot);
     UseStreetDoor(by.state.area, spot, by.streetPos.x != 0.0f ? by.streetPos : was);
 }

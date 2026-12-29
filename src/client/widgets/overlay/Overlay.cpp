@@ -9,6 +9,7 @@
 #include "features/anims/Emotes.h"
 #include "features/story/contest/Contest.h"
 #include "features/story/missions/Missions.h"
+#include "features/lobby/Lobby.h"
 #include "features/teleport/Teleport.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
@@ -29,7 +30,7 @@ void RenderOverlay() {
     // the players know the mod, and the F2 list shows each one's ping and who hosts (the user's word, 16.11).
     if (!net.Online() && frontend)
         g.Text(FONT_SMALL, g.Width() - 16 * s, g.Height() - g.LineHeight(FONT_SMALL) - 10 * s,
-               TR("SA:COOP " COOP_VERSION_STR " · F9: совместная игра", "SA:COOP " COOP_VERSION_STR " · F9: co-op"), 0xC0FFFFFF,
+               Format("SA:COOP %s · %s", COOP_VERSION_STR, TR("F9: совместная игра", "F9: co-op")), 0xC0FFFFFF,
                TEXT_RIGHT | TEXT_OUTLINE);
 
     // A contest of two players on top of the screen: the activity, both players' points or times (the one ahead in
@@ -99,12 +100,15 @@ void RenderOverlay() {
     // flow status in the centre while something is going on and the menu is closed (under the contest's board)
     auto phase = flow::GetPhase();
     std::string st, hint;
+    bool request = false;  // a stranger's request from the list of open games: after every other question (09.12)
     if (phase == flow::Phase::WaitingWorld || phase == flow::Phase::StartingServer || phase == flow::Phase::Connecting)
         st = flow::StatusText();
     else if (!frontend && (st = CutsceneSkipText(hint)).empty() && (st = contest::Text(hint)).empty() &&
-             (st = teleport::Text(hint)).empty() && (st = anims::Text(hint)).empty() && (st = SideCallText(hint)).empty())
-        st = MissionWaitText(hint);
+             (st = teleport::Text(hint)).empty() && (st = anims::Text(hint)).empty() && (st = SideCallText(hint)).empty() &&
+             (st = MissionWaitText(hint)).empty())
+        request = !(st = lobbyhost::Text(hint)).empty();
     if (!core::ConnectMenuVisible() && !st.empty()) {
+        if (request) lobbyhost::Shown();
         float w = std::max(g.TextWidth(FONT_MENU, st), hint.empty() ? 0.0f : g.TextWidth(FONT_SMALL, hint)) + 48 * s;
         float h = g.LineHeight(FONT_MENU) + 24 * s + (hint.empty() ? 0.0f : g.LineHeight(FONT_SMALL) + 6 * s);
         float x = (g.Width() - w) * 0.5f, y = std::max(g.Height() * 0.18f, boardBottom + 10 * s);

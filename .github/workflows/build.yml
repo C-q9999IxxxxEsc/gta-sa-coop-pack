@@ -1,4 +1,4 @@
-# Builds SA:COOP on every push and pull request and keeps the archive as an artifact.
+# Builds SA:COOP on every push and pull request and keeps the archive and the launcher as artifacts.
 # A push to main is not tested and built again when the same files passed in its pull request (tools/ci_tested.py).
 # Co-op-only releases use coop-v*; full modpack releases use modpack-release.yml.
 name: build
@@ -66,12 +66,17 @@ jobs:
         if: steps.earlier.outputs.tested != 'true' || startsWith(github.ref, 'refs/tags/coop-v')
         with:
           name: SA-COOP
-          path: dist/SA-COOP.zip
+          path: |
+            dist/SA-COOP.zip
+            dist/SA-COOP.exe
 
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/coop-v')
         uses: softprops/action-gh-release@v2
         with:
           name: SA:COOP ${{ github.ref_name }}
-          files: dist/SA-COOP.zip
+          # the launcher alone, for a first install: it puts the mod in from the archive
+          files: |
+            dist/SA-COOP.zip
+            dist/SA-COOP.exe
           generate_release_notes: true

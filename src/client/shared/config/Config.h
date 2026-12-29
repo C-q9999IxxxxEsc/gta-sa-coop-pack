@@ -1,13 +1,14 @@
 #pragma once
 #include <string>
 
+#include "common/lib/i18n/I18n.h"
+
 namespace coop {
 
 // Client settings, coop\coop.ini (written by the launcher, editable by hand).
 struct ClientConfig {
     // [player]
     std::string nickname = "Player";
-    bool english = false;             // language = en: the interface in English instead of Russian
     std::string skin;                 // worn instead of CJ (features/skins): a model's number or an own skin's file, empty: CJ
 
     // [connect]
@@ -20,8 +21,17 @@ struct ClientConfig {
     bool friendlyFire = false;  // host: the players can hurt each other
     bool partnerTeleport = true;  // host: the partners may use /tp and /tphere
     bool sharedLife = false;      // host: a partner's death fails the host's story mission
-    bool partnerCheats = true;    // host: the partners' cheat codes work
+    bool partnerCheats = true;    // host: cheat codes work (0 bans everyone's, the host's too)
     int maxPlayers = 2;           // host: how many play, 2 to 4
+    std::string lobbyLanguage;    // host: [lobby] language, one of lobby::kLanguages the list names the game with (empty: the mod's)
+    bool lobbyPublic = false;     // host: [lobby] public, the game is in the launcher's list of open games (features/lobby)
+    // partner: the last game it got into (F9's «Вернуться»): the host's name and what the join took. Apart from host and
+    // password, which every attempt writes, a code typed wrong among them
+    std::string lastHost, lastJoin, lastPassword;
+    int lastPort = 7788;
+    // partner: the code a host of the list of open games gave last (this window's list or the launcher's). That host is a
+    // stranger, however the code is used again: its world loads only past the check (flow::CanLoadAnyway)
+    std::string listedCode;
 
     // [game]
     bool windowed = false;
@@ -40,7 +50,8 @@ struct ClientConfig {
     std::string markColour;           // our own mark's colour there, as the other players see it: white, red, green,
                                       // blue, yellow or RRGGBB (empty: the allies' blue)
     bool partnerArrow = true;         // ...drawn as an arrow turned with their heading, as the game draws its player
-    bool nameTags = true;             // their names, health and armour over their heads (off for a blind shoot-out)
+    enum : int { TAGS_NONE = 0, TAGS_ALL = 1, TAGS_HEALTH = 2 };
+    int nameTags = TAGS_ALL;          // over the players' heads: name, health and armour; the bars alone (#219); nothing
     bool gps = true;                  // the road route to the map target on the radar while driving
 
     // [voice]
@@ -63,6 +74,9 @@ struct ClientConfig {
     float radioNpcChance = 0.15f;     // probability (0..1) an NPC civilian car has its radio on
     int radioParkedSeconds = 45;      // seconds radio stays playing after leaving a car (0 = off)
     bool radioPopup = true;           // show compact radio popup with station icon and song title
+    // [steam]
+    bool steamWay = true;             // enabled: invites and joins through Steam as Spacewar (features/steam-join)
+    bool steamOverlay = true;         // overlay: Steam's overlay in the game; off by itself after a start it did not live
 
     // [keys]
     int chatKey = 0x54;               // T
@@ -98,5 +112,6 @@ ClientConfig& Cfg();
 
 }  // namespace coop
 
-// A text of the interface in both languages, where it is used: TR("Подключиться", "Connect").
-#define TR(ru, en) (::coop::Cfg().english ? (en) : (ru))
+// A text of the interface where it is used, in Russian and English: TR("Подключиться", "Connect"). The other languages
+// are found by the English one (common/lib/i18n), the language is [player] language.
+#define TR(ru, en) (::coop::i18n::Tr(ru, en))

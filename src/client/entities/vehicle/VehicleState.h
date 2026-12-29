@@ -48,10 +48,12 @@ struct VehicleState {
     float gear = 0;     // X_GEAR, CPlane::m_fLandingGearStatus: 0 down, 1 up, negative while going down
     float turretYaw = 0, turretPitch = 0;  // X_TURRET: Rhino, SWAT van, fire truck
     game::CVector lightTarget;             // X_LIGHT: a helicopter's searchlight, CHeli::m_vecSearchLightTarget
+    static constexpr float kScriptLight = 254.0f / 255.0f;  // lightPower of a script's light, narrower than its own
     float lightPower = 0;                  // and CHeli::m_fSearchLightIntensity (0..1)
     uint16_t tower = 0;                    // X_TOW: net id of the vehicle towing this one (CVehicle::m_pTowingVehicle)
     float lean = 0, leanFwd = 0;           // X_BIKE: CBike's lean (+0x648) and its rider's weight forward (+0x650)
-    enum : uint8_t { X_MISC = 1, X_GEAR = 2, X_TURRET = 4, X_LIGHT = 8, X_TOW = 16, X_BIKE = 32 };
+    // X_NITRO: its nitro burns now. A flag with nothing after it: a reader that does not know it reads the rest as before
+    enum : uint8_t { X_MISC = 1, X_GEAR = 2, X_TURRET = 4, X_LIGHT = 8, X_TOW = 16, X_BIKE = 32, X_NITRO = 64 };
 
     static VehicleState Capture(game::CVehicle* v);
     void Write(Writer& w) const;

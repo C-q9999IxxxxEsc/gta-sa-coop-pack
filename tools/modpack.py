@@ -310,6 +310,10 @@ def _collect_component_files(
             ("vorbisFile.dll", "vorbisFile.dll"),
         ]:
             add_file(relative, "core", src=build_bin_dir / name, preserve=False)
+        # Steam invites and joins (src/client/shared/lib/steam): Valve's signed Steam Client API, loaded on demand.
+        steam_api = ROOT / "package/coop/steam_api.dll"
+        if steam_api.is_file():
+            add_file("coop/steam_api.dll", "core", src=steam_api, preserve=False)
         for folder in ("packs", "skinpacks", "voices"):
             base = ROOT / "package/coop" / folder
             if base.is_dir():
@@ -321,8 +325,21 @@ def _collect_component_files(
             ("third_party/enet/LICENSE", "ENet.txt"),
             ("third_party/minhook/LICENSE.txt", "MinHook.txt"),
             ("third_party/fontawesome/LICENSE.txt", "FontAwesome.txt"),
+            ("third_party/zerotier/ext/prometheus-cpp-lite-1.0/LICENSE", "prometheus-cpp-lite.txt"),
+            ("third_party/zerotier/ext/nlohmann/LICENSE.MIT", "nlohmann-json.txt"),
         ]:
             add_file("coop/licenses/" + target, "core", src=ROOT / source, preserve=False)
+        # MPL 2.0: say where the source of the ZeroTier core inside coop.asi and coop-server.exe is.
+        zt_mpl = (ROOT / "third_party/zerotier/LICENSE-MPL.txt").read_text(encoding="utf-8")
+        add_file("coop/licenses/ZeroTier.txt", "core", content=(
+            "coop.asi and coop-server.exe carry the core of ZeroTier One 1.16.2 (c) ZeroTier, Inc., under the Mozilla "
+            "Public License 2.0. Its source: third_party/zerotier of https://github.com/C-q9999IxxxxEsc/gta-sa-coop-pack\n\n"
+            + zt_mpl).encode("utf-8"), preserve=False)
+        if steam_api.is_file():
+            add_file("coop/licenses/Steamworks.txt", "core", content=(
+                "coop\\steam_api.dll is the Steam Client API of Valve Corporation (Steamworks SDK), as Valve ships and\n"
+                "signs it. It is not part of SA:COOP and not under its license. SA:COOP loads it to invite and join\n"
+                "friends through Steam (as Valve's test application Spacewar, AppID 480).\n").encode("utf-8"), preserve=False)
         notices_dir = PACK / "notices"
         if notices_dir.is_dir():
             for p in sorted(notices_dir.glob("*")):

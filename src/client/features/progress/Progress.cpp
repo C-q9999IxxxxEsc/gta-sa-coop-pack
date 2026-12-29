@@ -712,6 +712,8 @@ std::vector<uint8_t> CaptureProfile() {
         int type = me->Weapons()[i].type, ammo = me->Weapons()[i].ammoTotal;
         MissionWeaponUnder(type, ammo);  // a gun the host's mission gave is not the player's own
         if (weaponsGo) type = ammo = 0;
+        // a mod's weapon numbered past a byte (#143, #180): kept here as a byte it came back as another weapon (300 as 44)
+        if (type > 0xFF) type = ammo = 0;
         w.U8((uint8_t)type);
         w.I32(ammo);
         if (type > 0) guns += " " + std::to_string(type) + "x" + std::to_string(ammo);
@@ -783,6 +785,11 @@ uint32_t SaveMark(int slot) {
 }
 uint32_t g_saveMark = 0, g_saveMarkSent = 0;
 
+// A fighting style of the game (eFightingStyle: 4-7 the gym's, 8-16 the melee weapons'): the fight code picks its moves
+// by it from tables of that size. One from the host's server or another player's game goes no further (the security
+// check of 09.12): another value read the tables past their end.
+uint8_t GameFightStyle(uint8_t style) { return style >= 4 && style <= 16 ? style : 4; }
+
 bool ApplyProfile(const std::vector<uint8_t>& blob, bool& lookOwn, bool& boughtOwn) {
     Reader r(blob.data(), blob.size());
     if (r.U32() != kProfileMagic) return false;
@@ -824,7 +831,7 @@ bool ApplyProfile(const std::vector<uint8_t>& blob, bool& lookOwn, bool& boughtO
     memcpy(me->ClothesDesc(), clothes.data(), kClothesSize);
     RebuildPlayer(me, false);  // body from the profile's fat/muscle stats
     GiveWeapons(h, slots);
-    me->FightingStyle() = fight;
+    me->FightingStyle() = GameFightStyle(fight);
     if (version >= 4) Field<uint8_t>(me, 0x72E) = moves;
     info.maxHealth = maxHealth;
     info.maxArmour = maxArmour;
@@ -858,7 +865,7 @@ void HandleLook(uint8_t from, Reader& r) {
     if (!r.Ok() || desc.size() != kClothesSize || from == Net().MyId()) return;
     RemoteLook& l = g_looks[from];
     if (l.style != style) LOGI("Player %d fights in style %d (moves %d)", from, style, moves);
-    l.style = style;
+    l.style = style ? GameFightStyle(style) : 0;  // 0: not said, the copy keeps the game's own
     l.moves = moves;
     if (l.desc != desc || l.model != model || l.special != special) l.appliedTo = -1, l.waitMs = 0;
     l.desc = std::move(desc);
@@ -945,7 +952,7 @@ public:
             Instance().SaveNow(true);
             Instance().KeepWeaponsOfSave();
             ui::TheChat().AddSystem(TR("Хост сохранил игру. Ваши деньги, навыки и внешность тоже сохранены.",
-                                       "The host saved the game. Your money, skills and look are saved too."));
+                                       "The host has saved the game. Your money, skills and appearance are saved too."));
         });
     }
 
@@ -1050,16 +1057,20 @@ public:
                     LOGI("First visit: the gym's workout of the host's world (%d.%d) is not ours, the machines are free",
                          Global(5347), Global(5348));
                 Global(5347) = Global(5348) = Global(5349) = 0;
-                ui::TheChat().AddSystem(fresh ? TR("Хост начал новую игру. Деньги, оружие, навыки и внешность у вас тоже начинаются заново.",
-                                                   "The host started a new game. Your money, weapons, skills and look start over too.")
-                                              : TR("Вы здесь впервые. Дальше деньги, навыки и внешность у вас будут свои.",
-                                                   "You are here for the first time. From now on your money, skills and look "
-                                                   "are your own."));
+                ui::TheChat().AddSystem(fresh ? TR("Хост начал новую игру. Ваши деньги, оружие, навыки и внешность "
+                                                   "тоже начинаются с нуля.",
+                                                   "The host has started a new game. Your money, weapons, skills and "
+                                                   "appearance start from scratch too.")
+                                              : TR("Вы здесь впервые. Теперь у вас будут свои деньги, навыки и "
+                                                   "внешность.",
+                                                   "This is your first time here. From now on you have your own "
+                                                   "money, skills and appearance."));
                 m_reset = false;
             } else if (ApplyProfile(m_profile, own, boughtOwn)) {
                 LOGI("Profile applied (%zu bytes)", m_profile.size());
                 m_quietUntil = now + 5000;
-                ui::TheChat().AddSystem(TR("Загружены ваши деньги, навыки и внешность.", "Your money, skills and look are loaded."));
+                ui::TheChat().AddSystem(TR("Ваши деньги, навыки и внешность загружены.",
+                                           "Your money, skills and appearance have been loaded."));
             } else {
                 // A profile of a newer mod than this one (its version is past ours: the players went back to an older
                 // build) cannot be read here. It stays on the server as it is: the world's state played from now went
@@ -1069,10 +1080,11 @@ public:
                 LOGW("Profile rejected (%s), starting from the world's state", m_newer ? "a newer mod's: it is kept, nothing is saved"
                                                                                        : "bad format");
                 if (m_newer)
-                    ui::TheChat().AddError(TR("Ваш профиль у хоста сохранён более новой версией мода. Он останется как есть, а "
-                                              "прогресс этой игры не сохранится. Обновите мод.",
-                                              "Your profile on the host's side was saved by a newer version of the mod. It "
-                                              "stays as it is, and this game's progress will not be saved. Update the mod."));
+                    ui::TheChat().AddError(TR("Ваш профиль у хоста сохранён более новой версией мода. Он останется "
+                                              "без изменений, а прогресс этой игры не сохранится. Обновите мод.",
+                                              "Your profile on the host's side was saved by a newer version of the "
+                                              "mod. It will stay as it is, and progress from this game will not be "
+                                              "saved. Please update the mod."));
             }
             g_lookOwn = own || (!fresh && WearOwnLook(m_profile.empty()));
             if (!g_lookOwn) memcpy(g_givenKeys, me->ClothesDesc(), sizeof g_givenKeys);
@@ -1189,6 +1201,7 @@ public:
         for (int i = 0; i < NUM_WEAPON_SLOTS; ++i) {
             int type = me->Weapons()[i].type, ammo = me->Weapons()[i].ammoTotal;
             MissionWeaponUnder(type, ammo);  // a gun the host's mission gave is not the player's own
+            if (type > 0xFF) type = ammo = 0;  // a byte here too, as in the profile
             s.slots[i] = {(uint8_t)type, ammo};
         }
         WriteFileBytes(path, &s, sizeof s);
@@ -1215,8 +1228,8 @@ public:
         WriteFileBytes(path, &s, sizeof s);
         GiveWeapons(GetPedRef(FindPlayerPed(0)), s.slots);
         SaveNow(true);
-        ui::TheChat().AddSystem(TR("Хост загрузил игру. Ваше оружие снова как при его сохранении.",
-                                   "The host loaded a game. Your weapons are back as they were at that save."));
+        ui::TheChat().AddSystem(TR("Хост загрузил игру. У вас снова то оружие, которое было при этом сохранении.",
+                                   "The host has loaded a save. You have the weapons you had when it was made."));
     }
 
     void SaveNow(bool always = false) {
@@ -1261,7 +1274,7 @@ void PartnerSaved() {
     if (!flow::InHostWorld() || flow::PhoneHost() || Progress::Instance().Kept()) return;
     Progress::Instance().SaveNow(true);
     ui::TheChat().AddSystem(TR("Ваши деньги, навыки и внешность сохранены и у хоста.",
-                               "Your money, skills and look are saved on the host's side too."));
+                               "Your money, skills and appearance are now saved on the host's side too."));
 }
 
 struct Reg {

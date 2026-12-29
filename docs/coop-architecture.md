@@ -140,7 +140,7 @@ Use the **owner and network ID** to match records across clients. A local pool h
 
 ### What travels over the wire?
 
-In [protocol 67](../src/common/config/version/Version.h), message IDs below 64 are service messages. For game IDs from 64 onward the server adds the sender: `[id, payload]` becomes `[id, sender, payload]`. The receiving session dispatches by message ID. The server skips state updates for clients still loading and filters radio audio by recipient.
+In [protocol 68](../src/common/config/version/Version.h), message IDs below 64 are service messages. For game IDs from 64 onward the server adds the sender: `[id, payload]` becomes `[id, sender, payload]`. The receiving session dispatches by message ID. The server skips state updates for clients still loading and filters radio audio by recipient.
 
 | [ENet channel](../src/common/api/protocol/Protocol.h) | Delivery | Examples |
 |---|---|---|

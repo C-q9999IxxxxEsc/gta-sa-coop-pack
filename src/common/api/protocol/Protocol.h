@@ -17,6 +17,9 @@ constexpr int kMaxPlayers = 4;  // the host chooses 2 to 4 creating the game (th
 constexpr uint8_t kServerId = 255;
 constexpr size_t kMaxChatLen = 160;
 constexpr size_t kWorldChunk = 16 * 1024;
+// ENet's disconnect data: 1 from a client that leaves (not a timeout), 2 from a server that stops (since 0.3.6: its
+// partners do not try to come back). Older ends send 0 and 1 and read nothing more into it.
+constexpr uint32_t kByeLeaving = 1, kByeServerStops = 2;
 
 enum Channel : uint8_t {
     CH_RELIABLE = 0,  // ordered, reliable: events
@@ -28,7 +31,7 @@ enum Channel : uint8_t {
 
 enum MsgId : uint8_t {
     // ---- client -> server ----
-    C_HELLO = 1,
+    C_HELLO = 1,             // plain first: the key exchange's (api/net/Kex.h); sealed after S_KEX: the Hello
     C_CHAT = 2,              // str text (may be a /command)
     C_PROFILE_SAVE = 3,      // bytes profile (opaque for the server), u32 game (from the S_PROFILE it started from)
     C_WORLD_BEGIN = 4,       // host uploads its save: u32 size, u32 crc, str label
@@ -59,6 +62,7 @@ enum MsgId : uint8_t {
     S_INVITE = 34,           // str invite code for internet play (when the server learned its public address)
     S_WORLD_NEWGAME = 35,    // to a partner: start a new game and join the host where the prologue left it
     S_WORLD_WAIT = 36,       // to a partner: the host plays a new game's prologue, keep waiting
+    S_KEX = 37,              // the server's half of the connection's key exchange (api/net/Kex.h, protocol 68), plain
 
     // ---- relayed game messages (client <-> client) ----
     G_FIRST = 64,
@@ -97,7 +101,8 @@ enum MsgId : uint8_t {
     G_PED_OWNER = 93,         // reliable: u16 netId, u8 to: the owner gives its ped away (the mirror becomes its own)
     G_PED_STATUS = 94,        // reliable: death, weapon, task hints
     G_RESYNC = 95,            // reliable: "my game (re)started", the others announce their vehicles and peds again
-    G_OBJ_CREATE = 100,       // reliable: an object of the host's mission (its last u8: 1 liftable, 2 in the host's hands)
+    G_OBJ_CREATE = 100,       // reliable: an object of the host's mission (its last u8: 1 liftable, 2 in the host's hands,
+                              // 4 no collision, 8 locked onto, 16 main.scm's own, 32 a car knocks it away: G_OBJ_HOLD 7)
     G_OBJ_REMOVE = 101,       // reliable: it is gone (or broke)
     G_OBJ_SYNC = 102,         // unreliable: it moved (and the same flags byte, i8 its interior; attached to a vehicle, then
                               // u16 that vehicle's model, vec3 its place, vec3 offset, vec3 angles, 4 x f32 quaternion)
@@ -114,7 +119,7 @@ enum MsgId : uint8_t {
     G_WANTED = 111,
 
     G_MISSION_START = 120,
-    G_MISSION_END = 121,
+    G_MISSION_END = 121,      // str the mission's text key when it was passed (from 0.3.6.1 on, else nothing)
     G_TEXT = 122,             // subtitles / help / big messages
     G_BLIP = 123,             // add/update/remove radar blip
     G_MARKER = 124,           // 3d markers, checkpoints, script spheres
@@ -202,7 +207,8 @@ enum MsgId : uint8_t {
                               // repair: money is the health Blood Ring's script gave the receiver's car in the sender's game
     G_SCENE_CAM = 157,        // host -> partner, a scene of its story mission on the engine: u8 op 1 sample (state
                               // channel): u8 scene, u8 shot, u32 host ms, vec3 camera, vec3 front, f32 fov, i8 area, u8
-                              // flags (1 wide, 2 control off); u8 op 2 end (reliable): u8 scene
+                              // flags (1 wide, 2 control off); u8 op 2 end (reliable): u8 scene; u8 op 3 the
+                              // story's credits (reliable, from 0.3.6.1 on, older ones drop it): u8 1 roll, 0 over
     G_TURF_WAR = 158,         // reliable: a gang war the partner's game fights: u8 op (1 start, 2 zone, 3 end, 4 stop), u16
                               // zone info, then start: u16 navigation zone, u8 gang; zone: 16 zone bytes; end: u8 result
     G_STAT_SYNC = 159,        // reliable: u8 full (0 changes, 1 all records: answer, 2 the answer), u8 n, n x {u16 stat,
@@ -242,7 +248,10 @@ enum MsgId : uint8_t {
                               // camera vec3 src, vec3 front,
                               // f32 fov; the opponent's place vec3, f32 heading, i16 block, i16 anim, f32 time, f32 speed, u16
                               // flags; u8 turn, i8 area; the opponent's cue's own animation: i16 block, i16 anim, f32 time,
-                              // u16 flags), 5 objects (u8 n, n x u8 slot, u16 model, vec3, quat, u8 look: 1 shown, 2 the
+                              // u16 flags; since 0.3.6.1, read only when there: the owner's own player's animation u32 its
+                              // IFP block's name's key, u32 its name's key, f32 time, f32 speed, its cue's u32, u32, f32
+                              // time; u8 1 the corner's cue ball is on the screen, f32 x, y the struck point on it, -1..1),
+                              // 5 objects (u8 n, n x u8 slot, u16 model, vec3, quat, u8 look: 1 shown, 2 the
                               // opponent's cue, in the second player's hand, bits 2-7 its scale in 32nds, 0 for 1.0
                               // from older games), 6 input (second player: its pad's 20 values i16, u8
                               // joypad, f32 mouse x, y), 8 table (to 255: any game with a POOL2 of its own, u16 model, vec3,
@@ -253,7 +262,8 @@ enum MsgId : uint8_t {
                               // u8 to, i32; 3 the gift came, u8 to (its giver), i32; 4 host -> partner: its share of what
                               // Big Smoke's courier paid the host (Courier.cpp), u8 to, i32
     G_WEAPON_GIFT = 178,      // reliable: a weapon as a gift (F2, WeaponGift.cpp): u8 op (1 give, 2 it came, 3 back: its slot
-                              // holds another weapon there), u8 to, u8 weapon, i32 rounds
+                              // holds another weapon there, or a mod's weapon that game has not), u8 to, u8 weapon, i32
+                              // rounds, u16 weapon (0.3.6, #180: a mod's weapon past the parachute; the byte holds 0 past 255)
     G_RADIO = 181,            // reliable, from a driver with players in its car (Radio.cpp): u16 vehicle, i8 station, u8 n,
                               // n x {i32 track, i8 type, i8 index} queued, u8 track flags, i32 ms into the first, i32 its
                               // length (no tracks: the radio off or the User Track Player)
@@ -271,8 +281,10 @@ enum MsgId : uint8_t {
     G_MISSION_LOOK = 164,     // reliable, host -> partner: what the story mission put on its player, worn over the
                               // partner's own look: u8 n, n x (u8 key index 0..27 of CPedClothesDesc, u32 key); 0: off
     G_OBJ_HOLD = 163,         // reliable: the partner holds the copy of a host's mission object: u8 op (1 hold, 2 release,
-                              // 3 enter pressed, 4 deny: host -> partner, 5 on its toy's magnet, 6 its put down began),
-                              // u16 object, release: vec3 pos, quat rot
+                              // 3 enter pressed, 4 deny: host -> partner, 5 on its toy's magnet, 6 its put down began,
+                              // 7 its car knocks it away: ten a second unreliable, the last one reliable, only of an
+                              // object flagged 32), u16 object, release: vec3 pos, quat rot; 7: vec3 pos, quat rot,
+                              // vec3 move and vec3 turn speed (the game's units), u8 still moving
     G_HOST_VARS = 189,        // reliable, a host that plays on a phone (Welcome::phoneHost) and its partners: u8 op; 1 partner
                               // -> host: send them; 2 host -> partners: u16 n, n x {u16 offset, i32 value}: its story's
                               // variables by the offsets of the PC's main.scm (the phone pairs its mainv1.scm's with them),

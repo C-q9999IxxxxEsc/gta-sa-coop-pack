@@ -1,0 +1,46 @@
+// The Blood host is x64; exercise the same i686 ABI and math as GTA, not a
+// second build of the planner. One Blood seed means exactly one world.
+priv fn world(name: str, seed: u64) needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    assert seed <= 4294967295
+    let cmd = std.sys.command("../../../build/gameplay-tests/self_driving/self_driving.exe")
+    let property = "property-${name}"
+    std.sys.arg(mut cmd, "--property")
+    std.sys.arg(mut cmd, property)
+    std.sys.arg(mut cmd, "${seed}")
+    std.sys.arg(mut cmd, "1")
+    std.sys.timeout(mut cmd, 15000000000)
+    let result = std.sys.Process.run_status(cmd)?
+    let expected = "{\"case\":\"${property}\",\"seed\":${seed},\"trials\":1}"
+    // Reject empty output and a successful run of the wrong case or seed.
+    std.test.assert_eq_str(name, result.stdout.trim(), expected)
+    assert !result.timed_out
+    assert result.status is .Code { code: 0 }
+}
+
+@tag("decision")
+test "context" (seed: u64) { provide { std.sys.SystemProcess } { world("context", seed)? } }
+@tag("decision")
+test "clear-of-scenery" (seed: u64) { provide { std.sys.SystemProcess } { world("clear-of-scenery", seed)? } }
+@tag("decision")
+test "rollouts" (seed: u64) { provide { std.sys.SystemProcess } { world("rollouts", seed)? } }
+@tag("decision")
+test "more-obstacles" (seed: u64) { provide { std.sys.SystemProcess } { world("more-obstacles", seed)? } }
+@tag("decision")
+test "paths" (seed: u64) { provide { std.sys.SystemProcess } { world("paths", seed)? } }
+@tag("decision")
+test "forecasts" (seed: u64) { provide { std.sys.SystemProcess } { world("forecasts", seed)? } }
+@tag("decision")
+test "follower" (seed: u64) { provide { std.sys.SystemProcess } { world("follower", seed)? } }
+
+@tag("drive")
+test "journey" (seed: u64) { provide { std.sys.SystemProcess } { world("journey", seed)? } }
+@tag("drive")
+test "hill-scenery" (seed: u64) { provide { std.sys.SystemProcess } { world("hill-scenery", seed)? } }
+@tag("drive")
+test "moving-scenery" (seed: u64) { provide { std.sys.SystemProcess } { world("moving-scenery", seed)? } }
+@tag("drive")
+test "crossing-traffic" (seed: u64) { provide { std.sys.SystemProcess } { world("crossing-traffic", seed)? } }
+@tag("drive")
+test "boxed-in" (seed: u64) { provide { std.sys.SystemProcess } { world("boxed-in", seed)? } }
+@tag("drive")
+test "beside-the-route" (seed: u64) { provide { std.sys.SystemProcess } { world("beside-the-route", seed)? } }

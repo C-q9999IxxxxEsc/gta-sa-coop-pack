@@ -27,6 +27,10 @@ priv fn lerp(a: f32, b: f32, f: f64) -> f64 { a.to_f64() + (b.to_f64() - a.to_f6
 // Check the spaces BETWEEN samples; a 10 cm miss still fails. Compute each
 // static box once, not once for every interpolated pose.
 @export("lab_clear")
+pub fn native_clear(xs: [Sample], parts: [Body]) {
+    provide { Native } { clear(xs, parts) }
+}
+
 pub fn clear(xs: [Sample], parts: [Body]) needs { Report, Math } {
     check(b"chosen-has-samples", xs.len() != 0)
     if parts.len() == 0 { return }
@@ -53,6 +57,10 @@ pub fn clear(xs: [Sample], parts: [Body]) needs { Report, Math } {
 }
 
 @export("lab_trajectory")
+pub fn native_trajectory(ego: Body, profile: i32, chosen: i32, xs: [Sample]) {
+    provide { Native } { trajectory(ego, profile, chosen, xs) }
+}
+
 pub fn trajectory(ego: Body, profile: i32, chosen: i32, xs: [Sample]) needs { Report, Math } {
     Report.input(b"profile", profile)
     if xs.len() == 0 { check(b"starts-at-the-car", false); return }
@@ -79,6 +87,10 @@ pub fn trajectory(ego: Body, profile: i32, chosen: i32, xs: [Sample]) needs { Re
 }
 
 @export("lab_path")
+pub fn native_path(ego: Body, family: i32, xs: [Point]) {
+    provide { Native } { path(ego, family, xs) }
+}
+
 pub fn path(ego: Body, family: i32, xs: [Point]) needs { Report, Math } {
     Report.input(b"family", family)
     if xs.len() == 0 { check(b"path-from-the-car", false); return }
@@ -104,6 +116,10 @@ pub fn path(ego: Body, family: i32, xs: [Point]) needs { Report, Math } {
 }
 
 @export("lab_forecast")
+pub fn native_forecast(flags: i32, xs: [Forecast]) {
+    provide { Native } { forecast(flags, xs) }
+}
+
 pub fn forecast(flags: i32, xs: [Forecast]) needs { Report, Math } {
     Report.input(b"flags", flags)
     for i in 1..xs.len() {

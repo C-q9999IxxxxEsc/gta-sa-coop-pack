@@ -1,54 +1,126 @@
-// Registration is cheap: --list never samples a world or touches the planner.
-@export("lab_catalog")
-pub fn catalog(out: u32) {
-    provide { Report } { register(out) }
-}
-
-priv fn register(out: u32) needs { Report } {
-    Report.register(out, b"property-context", 1, 128)
-    Report.register(out, b"property-clear-of-scenery", 2, 128)
-    Report.register(out, b"property-rollouts", 3, 128)
-    Report.register(out, b"property-more-obstacles", 4, 128)
-    Report.register(out, b"property-paths", 5, 128)
-    Report.register(out, b"property-forecasts", 6, 128)
-    Report.register(out, b"property-follower", 7, 128)
-    Report.register(out, b"property-journey", 8, 24)
-    Report.register(out, b"property-hill-scenery", 9, 8)
-    Report.register(out, b"property-moving-scenery", 10, 8)
-    Report.register(out, b"property-crossing-traffic", 11, 8)
-    Report.register(out, b"property-boxed-in", 12, 8)
-    Report.register(out, b"property-beside-the-route", 13, 8)
-}
-
-@export("lab_trial")
-pub fn trial(id: u32, seed: u32) {
-    provide { Driver, Report, Math, Inspect } { run(id, seed) }
-}
-
-priv fn run(id: u32, seed: u32) needs { Driver, Report, Math, Inspect } {
-    let r = stream(seed)
-    if id <= 7 {
-        decision(id, mut r)
-        return
+// One i686 entry per seeded Blood test in driving_host/planner_tests.blood.
+// The linker checks the test name → export mapping. No registration IDs.
+@export("lab_case_context")
+pub fn test_context(seed: u32) {
+    provide { Native, Driver, Inspect } {
+        let r = stream(seed)
+        let w = mixed(mut r)
+        load(w, 0)
+        context(w)
     }
-    let m = Motion.default()
-    if id == 8 {
+}
+
+@export("lab_case_clear_of_scenery")
+pub fn test_clearance(seed: u32) {
+    provide { Native, Driver, Inspect } {
+        let r = stream(seed)
+        let w = mixed(mut r)
+        load(w, 0)
+        if decide(1000).chosen != 0 { Inspect.chosen(w.solids[0..w.ns]) }
+    }
+}
+
+@export("lab_case_rollouts")
+pub fn test_rollouts(seed: u32) {
+    provide { Native, Driver, Inspect } {
+        let r = stream(seed)
+        load(mixed(mut r), 0)
+        let _ = decide(1000)
+        Inspect.rollouts()
+    }
+}
+
+@export("lab_case_more_obstacles")
+pub fn test_more(seed: u32) {
+    provide { Native, Driver, Inspect } {
+        let r = stream(seed)
+        let w = mixed(mut r)
+        load(w, 0)
+        more(mut r, move w)
+    }
+}
+
+@export("lab_case_paths")
+pub fn test_paths(seed: u32) {
+    provide { Native, Driver, Inspect } {
+        let r = stream(seed)
+        load(mixed(mut r), 0)
+        Inspect.paths()
+    }
+}
+
+@export("lab_case_forecasts")
+pub fn test_forecasts(seed: u32) {
+    provide { Native, Driver, Inspect } {
+        let r = stream(seed)
+        load(mixed(mut r), 0)
+        Inspect.forecasts()
+    }
+}
+
+@export("lab_case_follower")
+pub fn test_follower(seed: u32) {
+    provide { Native, Driver, Inspect } {
+        let r = stream(seed)
+        let w = mixed(mut r)
+        load(w, 0)
+        follower(mut r, w)
+    }
+}
+
+@export("lab_case_journey")
+pub fn test_journey(seed: u32) {
+    provide { Native, Driver } {
+        let r = stream(seed)
+        let m = Motion.default()
         let hurry = input(b"hurry", pick(mut r, 0, 1))
         let w = journey(mut r, mut m)
         let t = drive(move w, move m, hurry, 40, true)
         check(b"no-contact", t.worst > -0.05)
         check(b"arrives", t.arrived)
-    } else if id == 9 {
-        check(b"no-contact", drive(hills(mut r), move m, 0, 30, true).worst > -0.05)
-    } else if id == 10 {
+    }
+}
+
+@export("lab_case_hill_scenery")
+pub fn test_hills(seed: u32) {
+    provide { Native, Driver } {
+        let r = stream(seed)
+        check(b"no-contact", drive(hills(mut r), Motion.default(), 0, 30, true).worst > -0.05)
+    }
+}
+
+@export("lab_case_moving_scenery")
+pub fn test_loose(seed: u32) {
+    provide { Native, Driver } {
+        let r = stream(seed)
+        let m = Motion.default()
         let w = loose(mut r, mut m)
         check(b"no-frontal-contact", !drive(move w, move m, 0, 30, true).frontal)
-    } else if id == 11 {
+    }
+}
+
+@export("lab_case_crossing_traffic")
+pub fn test_crossing(seed: u32) {
+    provide { Native, Driver } {
+        let r = stream(seed)
+        let m = Motion.default()
         let w = crossing(mut r, mut m)
         check(b"no-contact", drive(move w, move m, 0, 30, true).worst > -0.05)
-    } else if id == 12 {
-        check(b"gets-out", drive(boxed(mut r), move m, 0, 45, false).arrived)
-    } else if id == 13 {
-        check(b"arrives", drive(beside(mut r), move m, 0, 70, true).arrived)
-    } else { Report.mismatch(b"unknown-case", 1, 0) }
+    }
+}
+
+@export("lab_case_boxed_in")
+pub fn test_boxed(seed: u32) {
+    provide { Native, Driver } {
+        let r = stream(seed)
+        check(b"gets-out", drive(boxed(mut r), Motion.default(), 0, 45, false).arrived)
+    }
+}
+
+@export("lab_case_beside_the_route")
+pub fn test_beside(seed: u32) {
+    provide { Native, Driver } {
+        let r = stream(seed)
+        check(b"arrives", drive(beside(mut r), Motion.default(), 0, 70, true).arrived)
+    }
 }

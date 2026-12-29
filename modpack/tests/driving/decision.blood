@@ -22,7 +22,7 @@ pub extern service Inspect {
     fn follow(ego: Body, previous: f32, wait: i32, bias: f32, mut result: Command) = "lab_follow"
 }
 
-priv fn decide(ms: u32) -> Decision needs { Inspect } {
+pub fn decide(ms: u32) -> Decision needs { Inspect } {
     let d = Decision.default()
     Inspect.decide(ms, mut d)
     d
@@ -43,7 +43,7 @@ priv fn reverse(mut bodies: [Body]) {
     }
 }
 
-priv fn context(w: World) needs { Math, Report, Driver, Inspect } {
+pub fn context(w: World) needs { Math, Report, Driver, Inspect } {
     let plain = decide(1000)
     same(b"same-later", plain, decide(5000000))
     let shuffled = w
@@ -63,7 +63,7 @@ priv fn context(w: World) needs { Math, Report, Driver, Inspect } {
     same(b"same-with-irrelevant-solids", plain, decide(1000))
 }
 
-priv fn more(mut r: Stream, move w: World) needs { Math, Driver, Inspect } {
+pub fn more(mut r: Stream, move w: World) needs { Math, Driver, Inspect } {
     Inspect.baseline()
     let scenery = pick(mut r, 0, 1)
     if scenery != 0 {
@@ -76,6 +76,10 @@ priv fn more(mut r: Stream, move w: World) needs { Math, Driver, Inspect } {
 }
 
 @export("lab_scores")
+pub fn native_scores(index: i32, scenery: i32, before: u32, after: u32, a: f32, b: f32, risk: f32, next: f32) {
+    provide { Host, Report.Native } { scores(index, scenery, before, after, a, b, risk, next) }
+}
+
 pub fn scores(index: i32, scenery: i32, before: u32, after: u32, a: f32, b: f32, risk: f32, next: f32) needs { Report } {
     Report.input(b"candidate", index)
     let lost = before & (after ^ 0xffffffff)
@@ -84,7 +88,7 @@ pub fn scores(index: i32, scenery: i32, before: u32, after: u32, a: f32, b: f32,
     if scenery != 0 { check(b"traffic-cost-unchanged", (next - risk).abs() < 0.0001) }
 }
 
-priv fn follower(mut r: Stream, w: World) needs { Math, Report, Inspect } {
+pub fn follower(mut r: Stream, w: World) needs { Math, Report, Inspect } {
     let _ = decide(1000)
     let q = w.ego
     let aside = real(mut r, -1.5, 1.5)
@@ -106,20 +110,4 @@ priv fn follower(mut r: Stream, w: World) needs { Math, Report, Inspect } {
         let dt: f64 = if wait < 5 { 0.005 } else if wait > 250 { 0.25 } else { wait.to_f64() * 0.001 }
         check(b"steering-rate", (c.steer - previous.to_f64()).abs() <= 7.5 * dt + 0.0001)
     }
-}
-
-pub fn decision(id: u32, mut r: Stream) needs { Math, Report, Driver, Inspect } {
-    let w = mixed(mut r)
-    load(w, 0)
-    if id == 1 { context(w) }
-    else if id == 2 {
-        if decide(1000).chosen != 0 { Inspect.chosen(w.solids[0..w.ns]) }
-    } else if id == 3 {
-        let _ = decide(1000)
-        Inspect.rollouts()
-    } else if id == 4 { more(mut r, move w) }
-    else if id == 5 { Inspect.paths() }
-    else if id == 6 { Inspect.forecasts() }
-    else if id == 7 { follower(mut r, w) }
-    else { Report.mismatch(b"unknown-case", 1, 0) }
 }

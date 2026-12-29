@@ -89,6 +89,9 @@ def compile_package(package, name, compiler):
     """Independent, offline caches: editing a test must not rebuild the shipped planner."""
     key = hashlib.sha256(Path(__file__).read_bytes())
     for path in sorted(package.glob('*.blood')):
+        # These packages use Blood's default test batch, excluded by `build`.
+        if path.name.endswith(('_tests.blood', '_spec.blood')) or path.name == 'tests.blood':
+            continue
         key.update(path.name.encode())
         key.update(path.read_bytes())
     compiler = Path(compiler)
@@ -104,7 +107,9 @@ def compile_package(package, name, compiler):
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         ir = Path(tmp) / 'ir'
         subprocess.run([blood, 'build', name, '--emit', 'cdylib', '--emit-ir', '--target',
-                        'wasm32-unknown-unknown', '--offline', '-o', ir], cwd=package, check=True)
+                        'wasm32-unknown-unknown', '--offline', '-o', ir,
+                        # Sharing a store with `check` and `test` makes 0.0.26 restage everything (2.2 s, not 0.7).
+                        '--db', dest.parent / 'store'], cwd=package, check=True)
         output = Path(tmp) / 'objects'
         output.mkdir()
         shards = sorted(ir.glob('*-shard_[0-9]*.ll'))

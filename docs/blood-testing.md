@@ -21,37 +21,66 @@ This runs the native self-driving suite (including generated drives), Blood VM t
 
 | Question | Command |
 | --- | --- |
+| Does my Blood code typecheck? | `blood check --offline` in the package folder (below) |
+| Can the planner finish 20 generated drives? | `python tools/test.py --blood journey --seed 5000 --trials 20` |
 | Does one planner case pass? | `python tools/test.py --native self-driving/corner-braking` |
-| Can it finish 20 generated drives? | `python tools/test.py --properties self-driving/journey --seed 5000 --trials 20` |
-| Which properties are available? | `python tools/test.py --list-native \| Select-String '^self-driving/property-'` |
 | Would the checks catch a bad start position? | `python tools/test.py --mutations self-driving/shift-start --trials 8` |
 | What about the saved incidents? | `python -m unittest modpack.tests.test_ride_encounters` |
 
-Use the short name after `--properties`: `property-boxed-in` becomes `self-driving/boxed-in`. A mutation changes an isolated copy under `build/`; **DETECTED** is the desired result. The incident suite separately tracks [known failures and missing clips](self-driving-tools.md#incident-tests).
+`--blood NAME` hands the filter and seeds to `blood test`. A name without a match fails. For a mutation, **DETECTED** is the desired result. For thousands of seeds, use `--properties self-driving/journey --seed 0 --trials 1000`: it runs the same tests in one process, in parallel. The incident suite separately tracks [known failures and missing clips](self-driving-tools.md#incident-tests).
+
+## Where tests live
+
+| Package | Runs on | Contents |
+| --- | --- | --- |
+| `modpack/mods/self-driving/blood` | Blood VM | Planner math, for example `clearance_tests.blood` |
+| `modpack/tests/driving` | Blood VM | World generators and sample checks, `world_tests.blood` |
+| `tools/gameplay_tests/simulator` | Blood VM | Recorded clock and traffic, `clock_tests.blood` |
+| `modpack/tests/driving_host` | Blood native | `planner_tests.blood`: the 13 seeded tests of the real planner |
+
+The VM cannot start other programs, and Blood cannot target the game's 32-bit process. The planner tests therefore run natively in a 64-bit host, which starts the 32-bit test program once per seed. Without `BLOOD_CC`, `tools/blood_mingw.c` lets Blood use the repository's LLVM-MinGW instead of the MSVC SDK.
+
+For the edit loop, stay in one VM package:
+
+```powershell
+$blood = (Resolve-Path build/blood/bin/blood.exe).Path
+Push-Location modpack/tests/driving
+& $blood check --offline
+& $blood test --engine vm --offline
+Pop-Location
+```
 
 ## Reproduce a failure
 
-Copy the printed `Rerun:` command, for example:
+A planner failure prints the assertion, the seed and the inputs. Run that seed again:
 
 ```powershell
-python tools/test.py --properties self-driving/journey --seed 5007 --trials 1
+python tools/test.py --blood rollouts --seed 5
 ```
 
-The property name and seed select one world. The runner reports the lowest failing seed, even if a later worker finishes first. It rechecks that seed in a fresh process. Open the printed `build/test-runs/…` folder for the assertion, expected/actual values and inputs. Drive failures include elapsed `ms` and the smallest `gap-mm` (negative means overlap). A setup error is not evidence that the planner failed.
+Drive failures include elapsed `ms` and the smallest `gap-mm` (negative means overlap). In a VM package, copy the printed `rerun:` line. If the test draws from a `std.Tape`, Blood also shrinks the failing draws. Planner worlds are not shrunk: the seed selects the whole world.
 
 To inspect a recorded drive instead of a generated world, follow [capture and replay](self-driving-tools.md#capture-and-replay-rides).
 
 ## Add a check
 
-- **Pure math or timing:** add a `test "…"` beside the Blood function. For a fast VM-only loop, enter `modpack/tests/driving`, `tools/gameplay_tests/simulator` or `modpack/mods/self-driving/blood` and run `../../../build/blood/bin/blood.exe test --engine vm --offline` from the first two, or `../../../../build/blood/bin/blood.exe test --engine vm --offline` from the planner.
-- **Generated drive:** in [cases.blood](../modpack/tests/driving/cases.blood), register a unique `property-…` name, numeric ID and default trial count. Dispatch that ID in `run`. Use `road` or an existing generator, then `drive` and `check`. For example, inside a new branch of `run`:
+- **Pure math or timing:** add a `test` block to the package's `*_tests.blood` file. Take `(seed: u64, mut t: std.Tape)` and draw inputs from `t` to get shrinking.
+- **Real planner:** add the test and its body.
+  1. In [planner_tests.blood](../modpack/tests/driving_host/planner_tests.blood), copy an existing test under a new name and tag it `decision` (128 seeds by default) or `drive` (8 seeds).
+  2. In [cases.blood](../modpack/tests/driving/cases.blood), export the body. The test `my-road` needs `lab_case_my_road`; a missing export fails the link.
 
   ```blood
-  let w = road(mut r, 0.0, 0.0, 4, 30, 50)
-  let t = drive(move w, move m, 0, 40, true)
-  check(b"no-contact", t.worst > -0.05)
-  check(b"arrives", t.arrived)
+  @export("lab_case_my_road")
+  pub fn test_my_road(seed: u32) {
+      provide { Native, Driver } {
+          let r = stream(seed)
+          let w = road(mut r, 0.0, 0.0, 4, 30, 50)
+          let t = drive(move w, Motion.default(), 0, 40, true)
+          check(b"no-contact", t.worst > -0.05)
+          check(b"arrives", t.arrived)
+      }
+  }
   ```
 
-  Use the supplied stream, not wall time. Changing the order of draws changes old reproducers. Keep labels lowercase and hyphenated. Use `Report.input(b"name", value)` for an integer diagnostic.
-- **Planner integration:** use the real planner through [Planner.cpp](../modpack/tests/driving/Planner.cpp). Never substitute a second implementation for `StepPlanner` or `SimulateAxles`. The [simulator notes](self-driving-sim.md) explain the two inputs and their limits.
+  Use the supplied stream, not wall time. Changing the order of draws changes old reproducers.
+- **Planner interface:** [Planner.cpp](../modpack/tests/driving/Planner.cpp) calls the real `StepPlanner` and `SimulateAxles`. Never substitute a second implementation. The [simulator notes](self-driving-sim.md) explain the two inputs and their limits.

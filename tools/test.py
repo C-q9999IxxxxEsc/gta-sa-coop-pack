@@ -39,7 +39,8 @@ def main():
                         help="run all suites, a suite, suite/case substring, or a case substring across suites")
     action.add_argument("--list-native", action="store_true", help="list native suites and qualified cases")
     action.add_argument("--changed", action="store_true", help="run affected offline suites since HEAD")
-    action.add_argument("--blood", action="store_true", help="test self-driving: Blood VM, native cases, generated drives and recorded simulator")
+    action.add_argument("--blood", nargs="?", const="", metavar="FILTER",
+                        help="full self-driving checks, or Blood's native seeded tests matching FILTER")
     action.add_argument("--diagnose", type=Path, metavar="RUN_DIR", help="print compact evidence and reruns as JSON")
     action.add_argument("--properties", nargs="?", const="", metavar="SUITE[/NAME]",
                         help="run generated native checks, optionally selecting a suite or property")
@@ -99,9 +100,9 @@ def main():
     if (args.shrink or args.dispatch_source or args.replay_source) and not args.replay:
         parser.error("--shrink and source overrides require --replay")
     generated = args.properties is not None or args.mutations is not None
-    if not generated and (args.trials is not None or (args.seed is not None and not args.network)):
+    if not generated and args.blood is None and (args.trials is not None or (args.seed is not None and not args.network)):
         parser.error("--trials requires generated checks; --seed requires generated checks or --network")
-    if args.replay or args.native is not None or args.list_native or args.changed or args.blood or generated or args.diagnose:
+    if args.replay or args.native is not None or args.list_native or args.changed or args.blood is not None or generated or args.diagnose:
         if (args.scenario or args.keep_open or args.repeat != 1 or args.instance or args.save or args.asi or
                 args.fair_police_asi or args.planner or args.record_ride):
             parser.error("offline actions don't take a live case or game options")
@@ -113,7 +114,14 @@ def main():
             return 0
         start = time.monotonic()
         with warm.exclusive():
-            if generated:
+            if args.blood is not None and (args.blood or args.seed is not None or args.trials is not None):
+                try:
+                    native.blood_selection(args.blood, args.seed, args.trials)
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    print(f"Blood tests failed: {exc}", file=sys.stderr)
+                    return 1
+                status = 0
+            elif generated:
                 try:
                     report = properties.run(native.suites(), args.properties or args.mutations or "",
                                             args.mutations is not None, args.seed if args.seed is not None else 0,
@@ -144,7 +152,7 @@ def main():
                 return 0
             else:
                 catalog = native.suites()
-                if args.blood:
+                if args.blood is not None:
                     selected = [("self_driving", ""), ("blood_checks", "")]
                 elif args.changed:
                     selected = [(name, "") for name in native.changed(catalog)]

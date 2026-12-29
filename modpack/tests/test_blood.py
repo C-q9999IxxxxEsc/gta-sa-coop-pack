@@ -7,16 +7,23 @@ import unittest
 from unittest.mock import patch
 
 from tools import blood_driver
-from tools.gameplay_tests import native, properties
+from tools.gameplay_tests import blood_tests, native, properties
 
 
 @unittest.skipUnless(os.name == 'nt' and native.build.CXX.exists(), 'requires Windows and llvm-mingw')
 class DrivingLabTests(unittest.TestCase):
     def test_vm(self):
         blood = blood_driver.executable()
-        for package in (blood_driver.PACKAGE, native.TESTS / 'driving', native.HERE / 'simulator'):
+        for package in blood_tests.VM:
             with self.subTest(package=package.name):
+                blood_tests.check(blood, package)
                 subprocess.run([blood, 'test', '--engine', 'vm', '--offline'], cwd=package, timeout=60, check=True)
+
+    def test_native_blood_properties(self):
+        # The default native batch covers seeds 0..127 at most. Exercise a
+        # separate seed via Blood's own test runner, including its process ABI.
+        native.binary('self_driving', native.suites()['self_driving'])
+        blood_tests.planner_tests('--seed', '128')
 
     def test_registered_properties_and_last_seed(self):
         suite = native.suites()['self_driving']

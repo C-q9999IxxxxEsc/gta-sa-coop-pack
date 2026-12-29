@@ -58,11 +58,10 @@ struct Session {
 thread_local Session* active;
 }
 
-extern "C" void lab_trial(unsigned, unsigned);
-void RunTrial(unsigned id, unsigned seed) {
+void RunTrial(void (*test)(unsigned), unsigned seed) {
     Session s;
     active = &s;
-    lab_trial(id, seed);
+    test(seed);
     active = nullptr;
 }
 

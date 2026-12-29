@@ -25,7 +25,7 @@ pub struct World {
 
 // Use the very same libm as the native driver: even a one-ulp change in a
 // segment heading can send a long closed-loop drive down a different path.
-pub extern service Math {
+pub extern service Libm {
     fn sin(x: f32) -> f32 = "sinf"
     fn cos(x: f32) -> f32 = "cosf"
     fn angle(y: f32, x: f32) -> f32 = "atan2f"
@@ -33,6 +33,26 @@ pub extern service Math {
     fn sin64(x: f64) -> f64 = "sin"
     fn cos64(x: f64) -> f64 = "cos"
     fn angle64(y: f64, x: f64) -> f64 = "atan2"
+}
+
+pub service Math {
+    fn sin(x: f32) -> f32
+    fn cos(x: f32) -> f32
+    fn angle(y: f32, x: f32) -> f32
+    fn length(x: f32, y: f32) -> f32
+    fn sin64(x: f64) -> f64
+    fn cos64(x: f64) -> f64
+    fn angle64(y: f64, x: f64) -> f64
+}
+
+pub layer Math.Native: Math needs { Libm } {
+    fn sin(x: f32) -> f32 { Libm.sin(x) }
+    fn cos(x: f32) -> f32 { Libm.cos(x) }
+    fn angle(y: f32, x: f32) -> f32 { Libm.angle(y, x) }
+    fn length(x: f32, y: f32) -> f32 { Libm.length(x, y) }
+    fn sin64(x: f64) -> f64 { Libm.sin64(x) }
+    fn cos64(x: f64) -> f64 { Libm.cos64(x) }
+    fn angle64(y: f64, x: f64) -> f64 { Libm.angle64(y, x) }
 }
 
 pub fn at(w: World, metres: f32, right: f32) -> Body needs { Math } {

@@ -117,6 +117,8 @@ def binary(name, suite, *, replay=False, source=None):
     sources = [suite.entry, *suite.sources]
     package = None
     if suite.entry == TESTS / 'test_self_driving.cpp':
+        from . import blood_tests
+        blood_tests.catalog()
         lab = TESTS / 'driving'
         sources.extend([lab / 'Runner.cpp', lab / 'Planner.cpp'])
         package = lab, 'lab'
@@ -197,6 +199,20 @@ def select(catalog, query):
     raise ValueError(f"No native suite or case matches {query!r}; use --list-native")
 
 
+def blood_selection(pattern, seed, trials):
+    """Leave filtering, execution and reproduction to Blood's test runner."""
+    from . import blood_tests
+    args = ['-k', pattern] if pattern else []
+    if seed is not None or trials is not None:
+        first = 0 if seed is None else seed
+        count = 1 if trials is None else trials
+        if not (1 <= count <= 10000 and 0 <= first <= 2**32 - count):
+            raise ValueError('use 1..10000 trials and a non-wrapping unsigned 32-bit seed range')
+        args += ['--seeds', f'{first}:{count}']
+    binary('self_driving', suites()['self_driving'])
+    blood_tests.planner_tests(*args)
+
+
 def run_suite(name, case="", *, catalog=None):
     catalog = catalog or suites()
     if name == "replay":
@@ -223,7 +239,8 @@ def affected(catalog, files):
         prefixes += tuple(p.parent.relative_to(ROOT).as_posix() + "/" for p in suite.sources
                           if not p.is_relative_to(suite.directory))
         if name == 'self_driving':
-            prefixes += ('modpack/tests/driving/', 'tools/blood_driver.py')
+            prefixes += ('modpack/tests/driving/', 'modpack/tests/driving_host/', 'tools/blood_driver.py',
+                         'tools/gameplay_tests/blood_tests.py')
         if suite.fixture:
             prefixes += (suite.fixture.relative_to(ROOT).as_posix(),)
         if suite.named:
@@ -244,7 +261,8 @@ def changed(catalog):
         return subprocess.check_output(["git", *args, "-z"], cwd=ROOT).decode().split("\0")
     files = paths("diff", "--name-only", "--no-renames", "HEAD") + paths("ls-files", "--others", "--exclude-standard")
     selected = affected(catalog, files)
-    blood = ('tools/blood_driver.py', 'modpack/mods/self-driving/blood/', 'modpack/tests/driving/',
+    blood = ('tools/blood_driver.py', 'tools/blood_mingw.c', 'tools/gameplay_tests/blood_tests.py',
+             'modpack/mods/self-driving/blood/', 'modpack/tests/driving/', 'modpack/tests/driving_host/',
              'modpack/tests/test_blood.py', 'tools/gameplay_tests/simulator/', 'tools/gameplay_tests/ride_sim.',
              'tools/gameplay_tests/ride_planner.', 'modpack/tests/test_ride_trajectories.py')
     if any(path.startswith(blood) for path in files):

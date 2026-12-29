@@ -41,20 +41,30 @@ struct Box2D {
     Vec2 center, right, forward, half;
     float bottom{}, top{};
     float pass{}; // a car whose bottom is higher drives over it
-
-    float Radius(Vec2 axis) const {
-        return std::abs(Dot(right, axis)) * half.x + std::abs(Dot(forward, axis)) * half.y;
-    }
-
-    float Gap(const Box2D& other) const {
-        float worst = -1e6f;
-        Vec2 d{other.center.x - center.x, other.center.y - center.y};
-        for (Vec2 axis : {right, forward, other.right, other.forward}) {
-            worst = std::max(worst, std::abs(Dot(d, axis)) - Radius(axis) - other.Radius(axis));
-        }
-        return worst;
-    }
 };
+
+// Flat views of the recorded schedule for simulator/clock.blood. The native
+// side keeps ownership of the full routes, handling data and planner state.
+struct RouteEvent { uint32_t index, revision; Vec2 target; };
+struct Options { float fixed, radius; uint32_t live, incident, last; };
+struct Cursor {
+    uint32_t next{}, route{}, settings{}, interval{}, elapsed{};
+    float time{}, dt{};
+    uint32_t hi{}, lo{};
+    float fraction{};
+    uint32_t arrived{};
+    float arrival{-1.f};
+    uint32_t done{};
+};
+static_assert(sizeof(Box2D) == 44 && sizeof(RouteEvent) == 16 && sizeof(Options) == 20 && sizeof(Cursor) == 52);
+extern "C" {
+void ride_tick(const Options*, const uint32_t*, size_t, const float*, size_t, const RouteEvent*, size_t,
+               const uint32_t*, size_t, uint32_t, float, float, double, Cursor*);
+float ride_gap(const Box2D*, const Box2D*);
+float ride_static(const Box2D*, const Box2D*, size_t, float);
+uint32_t ride_queued(const Box2D*, const Box2D*);
+float ride_yield(const Box2D*, const Box2D*, double, float, float, uint32_t, float, float);
+}
 
 Bounds DefaultEgoBounds() { return {{-1.14f, -2.93f, -0.99f}, {1.15f, 2.61f, 0.87f}}; }
 
@@ -237,10 +247,6 @@ struct VehicleTrack {
     }
 };
 
-// How other drivers follow the simulated car. Independent of our own tuning.
-constexpr float kTrafficGapM = .3f, kTrafficBrakeMps2 = 6.f, kTrafficHeadwaySec = .9f,
-                kTrafficStandstillM = 3.f, kTrafficAccelMps2 = 6.f, kTrafficSeesAcrossMps = 7.f;
-
 struct ReactiveState {
     float trackTimeSec{};
     float speedScale = 1.f;
@@ -281,8 +287,9 @@ void RunSimulation(RideReader in) {
     float brakeScale = in.Get<float>();
     const auto clockMs = in.List<uint32_t>([&] { return in.Get<uint32_t>(); }, 3600001);
     const auto schedule = selfdrive::ReadSchedule(in, static_cast<PredictionModel>(predModelRaw));
-    auto settings = schedule.begin();
-    const auto liveInterval = replanMs ? replanMs : settings->config.replanIntervalMs;
+    const auto liveInterval = replanMs ? replanMs : schedule.front().config.replanIntervalMs;
+    std::vector<uint32_t> changes;
+    for (const auto& item : schedule) changes.push_back(item.index);
 
     Vehicle egoTemplate = in.Car();
     const auto routes = in.List<RecordedRoute>([&] {
@@ -290,7 +297,8 @@ void RunSimulation(RideReader in) {
     });
     if (routes.empty() || routes.front().index != 0 || routes.front().nodes.size() < 2)
         throw std::runtime_error("missing initial route");
-    size_t routeIndex = 0;
+    std::vector<RouteEvent> events;
+    for (const auto& r : routes) events.push_back({r.index, r.revision, r.target});
 
     std::vector<PrebuiltStatic> staticIndex;
     {
@@ -370,8 +378,7 @@ void RunSimulation(RideReader in) {
     selfdrive::PlannerRuntimeState planner;
     float lastSteer = egoTemplate.steerRad;
     float lastGas = egoTemplate.gas;
-    bool arrived = false;
-    float arrivalSec = -1.f;
+    Cursor cursor;
 
     const int maxSteps = clockMs.empty()
         ? std::max(1, static_cast<int>(incident ? std::floor(maxSimSec / fixedDt + .0001f)
@@ -379,35 +386,16 @@ void RunSimulation(RideReader in) {
         : static_cast<int>(clockMs.size()) - 1;
     std::vector<StepOutput> outputs;
     uint32_t deferredSpawns = 0;
-    size_t nextRecordedPlan = 0;
     outputs.reserve(static_cast<size_t>(maxSteps + 1));
-
+    const Options options{fixedDt, arrivalRadiusM, liveInterval, incident, uint32_t(maxSteps)};
     for (int step = 0; step <= maxSteps; ++step) {
-        const uint32_t elapsedMs = clockMs.empty() ? static_cast<uint32_t>(std::round(step * fixedDt * 1000.f))
-                                                   : clockMs[step];
-        const float tSec = clockMs.empty() ? step * fixedDt : elapsedMs * .001f;
-        const float simDtSec = !clockMs.empty() && step < maxSteps
-            ? (clockMs[step + 1] - elapsedMs) * .001f : fixedDt;
-        uint32_t gameMs = baseGameMs + elapsedMs;
-
-        // A fixed-step override maps observations to the nearest tick. On the recorded
-        // clock each observation already has an exact slot, even across a hitch.
-        const float through = tSec + (clockMs.empty() ? .5f * fixedDt : 0.f);
-        bool due = false;
-        while (nextRecordedPlan < recTimes.size() && recTimes[nextRecordedPlan] <= through) {
-            if (settings + 1 != schedule.end() && (settings + 1)->index == nextRecordedPlan) ++settings;
-            if (routeIndex + 1 < routes.size() && routes[routeIndex + 1].index == nextRecordedPlan) {
-                ++routeIndex;
-                if (routes[routeIndex].revision != routes[routeIndex - 1].revision) {
-                    arrived = false;
-                    arrivalSec = -1.f;
-                }
-            }
-            ++nextRecordedPlan;
-            due = true;
-        }
-        const auto& route = routes[routeIndex];
-        const Vec2 goalPt = route.target;
+        ride_tick(&options, clockMs.data(), clockMs.size(), recTimes.data(), recTimes.size(), events.data(), events.size(),
+                  changes.data(), changes.size(), step, float(st.x), float(st.y), st.speedMps, &cursor);
+        const uint32_t elapsedMs = cursor.elapsed, gameMs = baseGameMs + elapsedMs;
+        const float tSec = cursor.time, simDtSec = cursor.dt;
+        const auto* settings = &schedule[cursor.settings];
+        const bool arrived = cursor.arrived != 0;
+        const auto& route = routes[cursor.route];
         auto rp = ProjectFullRoute(route, {static_cast<float>(st.x), static_cast<float>(st.y), curZ},
                                    incident ? 95 : 20);
         if (rp.road.match) {
@@ -422,13 +410,8 @@ void RunSimulation(RideReader in) {
         std::vector<Vehicle> curTraffic;
         std::vector<Pedestrian> curPeds;
 
-        // Bracket recorded frame for pedestrians (and raw traffic)
-        auto itRec = std::lower_bound(recTimes.begin(), recTimes.end(), tSec);
-        size_t rHi = (itRec == recTimes.end()) ? recTimes.size() - 1 : static_cast<size_t>(itRec - recTimes.begin());
-        size_t rLo = (rHi > 0) ? rHi - 1 : 0;
-        float recF = (rHi > rLo && recTimes[rHi] > recTimes[rLo])
-                         ? std::clamp((tSec - recTimes[rLo]) / (recTimes[rHi] - recTimes[rLo]), 0.f, 1.f)
-                         : 0.f;
+        const auto rHi = cursor.hi, rLo = cursor.lo;
+        const float recF = cursor.fraction;
         bool withinTimeline = (tSec <= recTimes.back());
         Box2D egoBox = MakeFootprint(egoPart, {static_cast<float>(st.x), static_cast<float>(st.y)},
                                      static_cast<float>(st.headingRad), curZ);
@@ -455,8 +438,7 @@ void RunSimulation(RideReader in) {
                                                  XY(pose.position), pose.headingRad, pose.position.z);
                         // GTA spawned this car relative to the original driver. If
                         // its spawn is occupied in this run, queue it at track t0.
-                        if (step && box.bottom <= egoBox.top && box.top >= egoBox.bottom &&
-                            egoBox.Gap(box) < kTrafficGapM) {
+                        if (step && ride_queued(&egoBox, &box)) {
                             rs.trackTimeSec = track.times.front();
                             rs.queued = true;
                             rs.speedScale = 0.f;
@@ -472,41 +454,13 @@ void RunSimulation(RideReader in) {
                     }
                     Vehicle v = *optV;
                     Vec2 cPos = XY(v.motion.pose.position);
-                    Vec2 cFwd = HeadingDir(v.motion.pose.headingRad);
-                    Vec2 cRight = RightOf(cFwd);
                     float cSpd = Length(XY(v.motion.velocityMps));
                     auto carBox = MakeFootprint(BoundsToPart(v.profile.bounds.value_or(DefaultEgoBounds())),
                                                 cPos, v.motion.pose.headingRad, v.motion.pose.position.z);
-                    if (rs.queued &&
-                        carBox.bottom <= egoBox.top && carBox.top >= egoBox.bottom &&
-                        egoBox.Gap(carBox) < kTrafficGapM) continue;
+                    if (rs.queued && ride_queued(&egoBox, &carBox)) continue;
                     rs.queued = false;
-                    Vec2 rel{egoBox.center.x - carBox.center.x, egoBox.center.y - carBox.center.y};
-                    float fwdD = Dot(rel, cFwd);
-                    float latD = std::abs(Dot(rel, cRight));
-                    float dz = std::abs(curZ - v.motion.pose.position.z);
-
-                    float wantScale = 1.f;
-                    // This is a following model. Cross traffic and oncoming
-                    // cars retain their recorded timing and right of way.
-                    float alignment = Dot(egoBox.forward,cFwd);
-                    // In GTA they brake for whatever is in their way, whichever way it faces
-                    // (SlowCarDownForOtherCar, 1.0 US 0x42D0E0). Here only at the speed
-                    // of a manoeuvre, so that crossing traffic does not save us from other mistakes.
-                    const bool inTheWay = std::abs(st.speedMps) < kTrafficSeesAcrossMps;
-                    if (v.hasDriver && cSpd > 0.f && dz < 3.f && fwdD > 0.f &&
-                        (inTheWay || alignment > std::abs(Dot(egoBox.forward,cRight))) &&
-                        latD < carBox.half.x + egoBox.Radius(cRight) + kTrafficGapM) {
-                        // v*T + v²/(2b) <= usable gap + lead stopping distance.
-                        float gap = fwdD - carBox.half.y - egoBox.Radius(cFwd);
-                        float b = kTrafficBrakeMps2, bt = b * kTrafficHeadwaySec;
-                        float lead = std::max(0.f, static_cast<float>(st.speedMps) * alignment);
-                        float usable = std::max(0.f, gap - kTrafficStandstillM);
-                        float cap = std::sqrt(bt*bt + 2*b*usable + lead*lead) - bt;
-                        wantScale = std::clamp(cap / cSpd, 0.f, 1.f);
-                    }
-                    float maxUp = kTrafficAccelMps2 * simDtSec / std::max(cSpd, .1f);
-                    rs.speedScale = std::min(wantScale, rs.speedScale + maxUp);
+                    rs.speedScale = ride_yield(&egoBox, &carBox, st.speedMps, cSpd, curZ - v.motion.pose.position.z,
+                                               v.hasDriver, simDtSec, rs.speedScale);
 
                     v.motion.velocityMps.x *= rs.speedScale;
                     v.motion.velocityMps.y *= rs.speedScale;
@@ -545,22 +499,18 @@ void RunSimulation(RideReader in) {
         w.vehicles = std::move(curTraffic);
         w.pedestrians = std::move(curPeds);
 
-        // Query nearby static objects from global index (75 m radius around simulated ego)
-        for (const auto& ps : staticIndex) {
-            float dx = ps.obj.pose.position.x - static_cast<float>(st.x);
-            float dy = ps.obj.pose.position.y - static_cast<float>(st.y);
-            float r = 75.f + ps.boundR;
-            if (dx * dx + dy * dy <= r * r) {
-                w.objects.push_back(ps.obj);
+        // Only replans request a snapshot. Avoid building and then copying the
+        // entire nearby solid set for follower-only ticks. The audit still runs.
+        auto sample = [&] {
+            auto snapshot = w;
+            for (const auto& ps : staticIndex) {
+                const float dx = ps.obj.pose.position.x - float(st.x);
+                const float dy = ps.obj.pose.position.y - float(st.y);
+                const float r = 75.f + ps.boundR;
+                if (dx * dx + dy * dy <= r * r) snapshot.objects.push_back(ps.obj);
             }
-        }
-
-        // Check arrival
-        float distGoal = std::hypot(static_cast<float>(st.x) - goalPt.x, static_cast<float>(st.y) - goalPt.y);
-        if (!arrived && distGoal <= arrivalRadiusM) {
-            arrived = true;
-            arrivalSec = tSec;
-        }
+            return snapshot;
+        };
 
         // Ground-truth OBB SAT collision & clearance audit
         float minStaticGap = 999.f;
@@ -569,10 +519,7 @@ void RunSimulation(RideReader in) {
             float dy = ps.obj.pose.position.y - static_cast<float>(st.y);
             float r = 12.f + ps.boundR;
             if (dx * dx + dy * dy > r * r) continue;
-            for (const auto& sb : ps.worldBoxes) {
-                if (sb.bottom > egoBox.top || egoBox.bottom > sb.pass) continue;
-                minStaticGap = std::min(minStaticGap, egoBox.Gap(sb));
-            }
+            minStaticGap = ride_static(&egoBox, ps.worldBoxes.data(), ps.worldBoxes.size(), minStaticGap);
         }
 
         float minDynGap = 999.f;
@@ -587,7 +534,7 @@ void RunSimulation(RideReader in) {
             if (dx * dx + dy * dy > 225.f) continue;
             SolidPart vp = BoundsToPart(v.profile.bounds.value_or(DefaultEgoBounds()));
             Box2D vb = MakeFootprint(vp, XY(v.motion.pose.position), v.motion.pose.headingRad, v.motion.pose.position.z);
-            float g = egoBox.Gap(vb);
+            float g = ride_gap(&egoBox, &vb);
             minDynGap = std::min(minDynGap, g);
             if (g < -0.05f) {
                 float along = Dot({dx, dy}, egoFwd);
@@ -607,16 +554,12 @@ void RunSimulation(RideReader in) {
             if (dx * dx + dy * dy > 100.f) continue;
             SolidPart pp = BoundsToPart(p.model.bounds.value_or(Bounds{{-0.35f, -0.35f, -1.f}, {0.35f, 0.35f, 1.f}}));
             Box2D pb = MakeFootprint(pp, XY(p.motion.pose.position), p.motion.pose.headingRad, p.motion.pose.position.z);
-            float g = egoBox.Gap(pb);
+            float g = ride_gap(&egoBox, &pb);
             minDynGap = std::min(minDynGap, g);
             if (g < -0.05f) colFlags |= 2u;
         }
 
         // Plan & Follow
-        auto interval = liveInterval;
-        if (incident && (due || tSec <= recTimes.back())) {
-            interval = due ? 0 : UINT32_MAX;
-        }
         float planUs = 0.f, followUs = 0.f;
         selfdrive::PlannerRuntimeOutput fol{};
         if (arrived) {
@@ -624,9 +567,9 @@ void RunSimulation(RideReader in) {
             fol.control = {0.f, 0.f, 1.f, std::abs(st.speedMps) < .25, smoothGrade};
         } else {
             auto config = settings->config;
-            config.replanIntervalMs = interval;
+            config.replanIntervalMs = cursor.interval;
             auto t0 = std::chrono::steady_clock::now();
-            fol = selfdrive::StepPlanner(w.ego, [&] { return w; }, route.revision, settings->hurry,
+            fol = selfdrive::StepPlanner(w.ego, sample, route.revision, settings->hurry,
                                          config, planner, gameMs, false, false);
             float us = std::chrono::duration<float, std::micro>(std::chrono::steady_clock::now() - t0).count();
             (fol.replanned ? planUs : followUs) = us;
@@ -650,7 +593,7 @@ void RunSimulation(RideReader in) {
         so.gas = fol.control.gas;
         so.brake = fol.control.brake;
         so.handbrake = fol.control.handbrake ? 1 : 0;
-        so.routeIndex = static_cast<uint32_t>(routeIndex);
+        so.routeIndex = cursor.route;
         so.roadMatched = w.road.match.has_value();
         if (so.roadMatched) so.segment = w.road.match->segmentIndex;
         if (const auto lanes = geometry::Corridor(w.road, w.ego.motion.pose.position, 10.f); !lanes.empty()) {
@@ -681,7 +624,7 @@ void RunSimulation(RideReader in) {
         outputs.push_back(std::move(so));
 
         // The last reported pose and distance must be for the same tick.
-        if (step == maxSteps || (arrived && std::abs(st.speedMps) < 0.2 && routeIndex + 1 == routes.size())) break;
+        if (cursor.done) break;
         const auto next = SimulateAxles(st, applied, plantPhys, simDtSec);
         // Integrate travel along the slope from the actual starting height. A
         // replacement route on another deck must never teleport the vehicle.
@@ -689,13 +632,13 @@ void RunSimulation(RideReader in) {
         st = next;
     }
 
-    const auto goalPt = routes[routeIndex].target;
+    const auto goalPt = routes[cursor.route].target;
     float finalDistGoal = std::hypot(static_cast<float>(st.x) - goalPt.x, static_cast<float>(st.y) - goalPt.y);
 
     // Emit binary output
     Write(static_cast<uint32_t>(outputs.size()));
-    Write(static_cast<uint8_t>(arrived ? 1 : 0));
-    Write(arrivalSec);
+    Write(static_cast<uint8_t>(cursor.arrived));
+    Write(cursor.arrival);
     Write(totalRouteDistM);
     Write(finalDistGoal);
     for (const auto& so : outputs) {

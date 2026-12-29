@@ -17,8 +17,9 @@ def build_planner(name):
         "actor_tracker", "scenery", "arbiter_sensors", "driving_arbiter", "thread_planner", "push_planner", "manoeuvre_search", "manoeuvre_planner",
         "world_prediction", "local_paths", "path_generation", "vehicle_physics",
     )
+    package = (native.HERE / 'simulator', 'simulator') if name == 'ride_sim' else None
     return native.compile_cached(name, [native.HERE / f"{name}.cpp", *(mod / f"{s}.cpp" for s in sources)],
-                                 [mod], optimized=True)
+                                 native.suite_includes(mod), optimized=True, blood_package=package)
 
 
 def _config_fields():

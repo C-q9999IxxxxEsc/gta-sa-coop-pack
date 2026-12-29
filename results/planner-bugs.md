@@ -1,6 +1,6 @@
 # Planner bugs found with generated worlds
 
-Failures in seeds 0-399 of each case in `modpack/tests/SelfDrivingProperties.h`, in the simulator. Nothing here was
+Failures in seeds 0-399 of each case in the original `SelfDrivingProperties.h` simulator (now [Blood drive checks](../modpack/tests/driving/cases.blood)). Nothing here was
 driven in the game. *Before* is the planner of `c88b010`, *after* is `da1e7cd` on `fix/self-driving-planner-bugs`.
 Both ran the same tests.
 

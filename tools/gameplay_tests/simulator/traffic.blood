@@ -1,0 +1,80 @@
+// Replay uses measured footprints and pass heights. Keep its contact oracle
+// independent of the planner and of the generated-world Admiral geometry.
+@repr(C)
+@derive(Copy, Default)
+pub struct Box {
+    pub x: f32, pub y: f32, pub rx: f32, pub ry: f32, pub fx: f32, pub fy: f32
+    pub hx: f32, pub hy: f32, pub bottom: f32, pub top: f32, pub pass: f32
+}
+
+pub fn unit(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+priv fn positive(x: f32) -> f32 { if x > 0.0 { x } else { 0.0 } }
+priv fn radius(a: Box, x: f32, y: f32) -> f32 {
+    (a.rx * x + a.ry * y).abs() * a.hx + (a.fx * x + a.fy * y).abs() * a.hy
+}
+priv fn axis(a: Box, b: Box, x: f32, y: f32) -> f32 {
+    ((b.x - a.x) * x + (b.y - a.y) * y).abs() - radius(a, x, y) - radius(b, x, y)
+}
+@export("ride_gap")
+pub fn gap(a: Box, b: Box) -> f32 {
+    let best = axis(a, b, a.rx, a.ry)
+    let d = axis(a, b, a.fx, a.fy)
+    if d > best { best = d }
+    d = axis(a, b, b.rx, b.ry)
+    if d > best { best = d }
+    d = axis(a, b, b.fx, b.fy)
+    if d > best { d } else { best }
+}
+
+@export("ride_static")
+pub fn scenery(ego: Box, parts: [Box], previous: f32) -> f32 {
+    let best = previous
+    for part in parts {
+        if part.bottom > ego.top || ego.bottom > part.pass { continue }
+        let d = gap(ego, part)
+        if d < best { best = d }
+    }
+    best
+}
+
+@export("ride_queued")
+pub fn queued(ego: Box, car: Box) -> u32 {
+    if car.bottom <= ego.top && car.top >= ego.bottom && gap(ego, car) < 0.3 { 1 } else { 0 }
+}
+
+// Change only the rate along the recorded track. Cross traffic keeps its
+// right of way except at manoeuvring speed (GTA 1.0 US 0x42D0E0).
+@export("ride_yield")
+pub fn rate(ego: Box, car: Box, speed: f64, other: f32, dz: f32, driver: u32, dt: f32, current: f32) -> f32 {
+    let dx = ego.x - car.x
+    let dy = ego.y - car.y
+    let forward = dx * car.fx + dy * car.fy
+    let lateral = (dx * car.rx + dy * car.ry).abs()
+    let alignment = ego.fx * car.fx + ego.fy * car.fy
+    let crossing = (ego.fx * car.rx + ego.fy * car.ry).abs()
+    let want: f32 = 1.0
+    if driver != 0 && other > 0.0 && dz.abs() < 3.0 && forward > 0.0 &&
+       (speed.abs() < 7.0 || alignment > crossing) && lateral < car.hx + radius(ego, car.rx, car.ry) + 0.3 {
+        // v*T + v²/(2b) <= usable gap + lead stopping distance.
+        let usable = positive(forward - car.hy - radius(ego, car.fx, car.fy) - 3.0)
+        let lead = positive(speed.to_f32() * alignment)
+        let bt: f32 = 6.0 * 0.9
+        want = unit(((bt * bt + 12.0 * usable + lead * lead).sqrt() - bt) / other)
+    }
+    let up = current + 6.0 * dt / (if other < 0.1 { 0.1 } else { other })
+    if up < want { up } else { want }
+}
+
+test "a stopped leader holds a follower but an occupied overpass does not" {
+    let a = Box.default()
+    a.rx = 1.0
+    a.fy = 1.0
+    a.hx = 1.0
+    a.hy = 2.0
+    let b = a
+    b.y = -4.1
+    assert queued(a, b) == 1 && rate(a, b, 0.0, 8.0, 0.0, 1, 0.04, 1.0) == 0.0
+    b.bottom = 5.0
+    assert queued(a, b) == 0 && rate(a, b, 0.0, 8.0, 5.0, 1, 0.04, 1.0) == 1.0
+    assert scenery(a, [b], 99.0) == 99.0
+}

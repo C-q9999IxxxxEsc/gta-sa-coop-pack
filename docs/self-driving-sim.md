@@ -1,5 +1,10 @@
 # Self-driving simulator architecture
 
+[Run the tests](blood-testing.md) with `python tools/test.py --blood`. There are two ways to supply a world:
+
+- **Generated:** [cases.blood](../modpack/tests/driving/cases.blood) assigns a fresh MT19937 stream to each seed. [Generators](../modpack/tests/driving/generate.blood) build roads and actors; [sim.blood](../modpack/tests/driving/sim.blood) advances traffic every 40 ms, audits the resulting pose in double precision and applies the case's stopping rules. [Planner.cpp](../modpack/tests/driving/Planner.cpp) adapts the real planner, route projection and axle physics. The [runner](../modpack/tests/driving/Runner.cpp) runs independent seeds in parallel and joins before reporting the earliest failure. Single decisions use the same generator and borrow planner samples without copying them.
+- **Recorded:** [clock.blood](../tools/gameplay_tests/simulator/clock.blood) selects the tick, route, settings, observation interval, arrival and last pose. [traffic.blood](../tools/gameplay_tests/simulator/traffic.blood) computes yielding, spawn clearance and box gaps using the recorded dimensions. The C++ adapter reads the packet, interpolates the tracks, builds snapshots, calls the planner and axle model and writes the result. The remaining sections describe this path.
+
 The recording supplies the starting car and its surroundings. From the first tick
 onward, the [shared planner](self-driving-planner.md) drives the car and the
 [two-axle model](self-driving-physics.md) computes its next state. No running game
@@ -16,6 +21,7 @@ flowchart TD
     Options["Mode, predictor and overrides"] --> Run
     Run --> Packet["RidePacket · binary stdin<br/>Initial car, goal, route, solids,<br/>traffic timeline and settings"]
     Packet --> Native["ride_sim.cpp · RunSimulation<br/>Run one mode to completion"]
+    Native <--> Blood["clock.blood · traffic.blood<br/>Tick, arrival, yielding and clearance"]
     Native -->|Binary stdout| Result["Python · SimResult<br/>Steps, geometry and metrics"]
     Result --> Report["ride_sim CLI<br/>Summary and optional JSON"]
     Result --> Viewer["sim_overlay → ride_world<br/>Standalone HTML playback"]

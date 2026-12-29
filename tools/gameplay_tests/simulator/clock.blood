@@ -1,0 +1,84 @@
+// An observation can change the route and settings at once. Consume all due
+// observations before choosing the command, even when a fixed tick spans two.
+@repr(C)
+@derive(Copy)
+pub struct Route { pub index: u32, pub revision: u32, pub x: f32, pub y: f32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Options {
+    pub fixed: f32, pub radius: f32, pub live: u32, pub incident: u32, pub last: u32
+}
+
+@repr(C)
+@derive(Default)
+pub struct Cursor {
+    pub next: u32, pub route: u32, pub settings: u32, pub interval: u32
+    pub elapsed: u32, pub time: f32, pub dt: f32
+    pub hi: u32, pub lo: u32, pub fraction: f32
+    pub arrived: u32, pub arrival: f32, pub done: u32
+}
+
+@export("ride_tick")
+pub fn tick(o: Options, clock: [u32], times: [f32], routes: [Route], settings: [u32],
+            step: u32, x: f32, y: f32, speed: f64, mut c: Cursor) {
+    c.dt = o.fixed
+    if clock.len() == 0 {
+        c.time = step.to_f32() * o.fixed
+        let ms = c.time * 1000.0
+        c.elapsed = ms.floor().to_u32()
+        if ms - ms.floor() >= 0.5 { c.elapsed += 1 }
+    } else {
+        c.elapsed = clock[step.to_u64()]
+        c.time = c.elapsed.to_f32() * 0.001
+        if step < o.last { c.dt = (clock[step.to_u64() + 1] - c.elapsed).to_f32() * 0.001 }
+    }
+    let through = if clock.len() == 0 { c.time + 0.5 * o.fixed } else { c.time }
+    let before = c.next
+    while c.next.to_u64() < times.len() && times[c.next.to_u64()] <= through {
+        let si = c.settings.to_u64() + 1
+        if si < settings.len() && settings[si] == c.next { c.settings += 1 }
+        let ri = c.route.to_u64() + 1
+        if ri < routes.len() && routes[ri].index == c.next {
+            if routes[ri].revision != routes[ri - 1].revision {
+                c.arrived = 0
+                c.arrival = -1.0
+            }
+            c.route += 1
+        }
+        c.next += 1
+    }
+    c.interval = o.live
+    if o.incident != 0 {
+        if c.next != before { c.interval = 0 }
+        else if c.time <= times[times.len() - 1] { c.interval = 0xffffffff }
+    }
+    // Monotone sweep rather than a binary search at every control tick.
+    while c.hi.to_u64() + 1 < times.len() && times[c.hi.to_u64()] < c.time { c.hi += 1 }
+    c.lo = if c.hi == 0 { 0 } else { c.hi - 1 }
+    let lo = times[c.lo.to_u64()]
+    let span = times[c.hi.to_u64()] - lo
+    c.fraction = if span > 0.0 { unit((c.time - lo) / span) } else { 0.0 }
+    let target = routes[c.route.to_u64()]
+    let dx = (x - target.x).to_f64()
+    let dy = (y - target.y).to_f64()
+    if c.arrived == 0 && (dx * dx + dy * dy).sqrt().to_f32() <= o.radius {
+        c.arrived = 1
+        c.arrival = c.time
+    }
+    if step == o.last || (c.arrived != 0 && speed.abs() < 0.2 && c.route.to_u64() + 1 == routes.len()) { c.done = 1 }
+}
+
+test "a later revision releases arrival, the final pose is never advanced" {
+    let o = Options { fixed: 0.04, radius: 2.0, live: 75, incident: 1, last: 2 }
+    let times: [f32; 2] = [0.0, 0.08]
+    let clock: [u32; 3] = [0, 25, 80]
+    let routes = [Route { index: 0, revision: 1, x: 0.0, y: 0.0 }, Route { index: 1, revision: 2, x: 10.0, y: 0.0 }]
+    let c = Cursor.default()
+    tick(o, clock, times, routes, [0, 1], 0, 0.0, 0.0, 0.0, mut c)
+    assert c.arrived == 1 && c.done == 0 && c.interval == 0
+    tick(o, clock, times, routes, [0, 1], 1, 0.0, 0.0, 0.0, mut c)
+    assert c.interval == 0xffffffff && c.hi == 1 && c.lo == 0 && (c.dt - 0.055).abs() < 0.00001
+    tick(o, clock, times, routes, [0, 1], 2, 0.0, 0.0, 0.0, mut c)
+    assert c.arrived == 0 && c.arrival == -1.0 && c.done == 1 && c.route == 1 && c.settings == 1
+}

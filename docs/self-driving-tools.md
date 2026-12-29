@@ -106,7 +106,7 @@ temporarily; the message names the start, the time and the car. The measurements
 
 ### Generated worlds
 
-`modpack/tests/SelfDrivingProperties.h` generates roads, traffic and scenery from a seed and checks rules that
+Start with the [Blood testing guide](blood-testing.md). The [Blood lab](../modpack/tests/driving/cases.blood) generates roads, traffic and scenery from a seed and checks rules that
 must hold in all of them. Some rules judge a single decision, such as "one more obstacle cannot make a motion
 more acceptable". `journey` drives the shipped `StepPlanner` in the simulator and must arrive without contact,
 judged with its own collision geometry. The route is fixed: there is no GPS to plan a new one.

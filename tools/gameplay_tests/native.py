@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 from . import manifests
@@ -53,7 +54,7 @@ def cached_object(source, flags, stamps, hashes):
         return target, files
 
 
-def compile_cached(name, sources, includes, *, dll=False, optimized=False, extra_objects=()):
+def compile_cached(name, sources, includes, *, dll=False, optimized=False, blood_package=None):
     """Track content, including transitive project headers, even across git checkouts."""
     compiler = build.CXX
     directory = OUT / name
@@ -64,23 +65,34 @@ def compile_cached(name, sources, includes, *, dll=False, optimized=False, extra
     # llvm-mingw's named compiler is a tiny wrapper around the versioned clang and DLL.
     tools = [compiler, *compiler.parent.glob("clang-*.exe"), compiler.with_name("libclang-cpp.dll")]
     stamps = [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in sorted(tools) if p.exists()]
-    driver = [*build.blood_driver.objects(sources, build.CC), *extra_objects]
-    signature = [stamps, flags, link, *map(str, sources), *map(str, driver)]
+    signature = [stamps, flags, link, *map(str, sources)]
     manifest = directory / "inputs.json"
     previous = json.loads(manifest.read_text()) if manifest.exists() else {}
-    hashes = {p: digest(Path(p)) for p in previous.get('files', {}) if Path(p).is_file()}
-    if binary.exists() and previous.get('command') == signature and hashes == previous['files']:
+    with ThreadPoolExecutor() as pool:
+        # No generated headers: the planner, test package and C++ units can all
+        # start independently. On a Blood-only edit, go straight to the linker.
+        packages = [pool.submit(build.blood_driver.objects, sources, build.CC)]
+        if blood_package:
+            packages.append(pool.submit(build.blood_driver.compile_package, *blood_package, build.CC))
+        hashes = {p: digest(Path(p)) for p in previous.get('files', {}) if Path(p).is_file()}
+        objects = [Path(p) for p in previous.get('objects', [])]
+        if (previous.get('command') == signature and hashes == previous['files']
+                and len(objects) == len(sources) and all(obj.is_file() for obj in objects)):
+            inputs = hashes
+        else:
+            objects, inputs = [], {}
+            jobs = [pool.submit(cached_object, src, flags, stamps, hashes) for src in sources]
+            for job in jobs:
+                obj, files = job.result()
+                objects.append(obj)
+                inputs.update(files)
+        driver = [obj for job in packages for obj in job.result()]
+    record = dict(command=signature, files=inputs, objects=list(map(str, objects)), blood=list(map(str, driver)))
+    if binary.exists() and previous == record:
         return binary
     manifest.unlink(missing_ok=True)
-    objects, inputs = [], {}
-    with ThreadPoolExecutor() as pool:
-        jobs = [pool.submit(cached_object, src, flags, stamps, hashes) for src in sources]
-        for job in jobs:
-            obj, files = job.result()
-            objects.append(obj)
-            inputs.update(files)
     subprocess.run([compiler, *objects, *driver, *link, "-o", binary], cwd=ROOT, check=True)
-    manifest.write_text(json.dumps(dict(command=signature, files=inputs)))
+    manifest.write_text(json.dumps(record))
     return binary
 
 
@@ -88,22 +100,27 @@ def suites():
     return manifests.discover().native
 
 
-def binary(name, suite, *, replay=False, source=None):
-    includes = [suite.directory, ROOT / "modpack/hot-reload", ROOT / "src/client/shared/api", ROOT / "src/client"]
-    if suite.directory.is_relative_to(ROOT / "src"):
+def suite_includes(directory):
+    includes = [directory, ROOT / "modpack/hot-reload", ROOT / "src/client/shared/api", ROOT / "src/client"]
+    if directory.is_relative_to(ROOT / "src"):
         includes.append(ROOT / "src")
+    return includes
+
+
+def binary(name, suite, *, replay=False, source=None):
+    includes = suite_includes(suite.directory)
     if replay:
         spec = suite.replay
         sources = [source.resolve() if source and path == spec.source else path for path in suite.sources]
         key = f"replay_{name}" + ("_comparison" if source else "")
         return compile_cached(key, [spec.adapter, *sources], includes)
     sources = [suite.entry, *suite.sources]
-    extra = []
+    package = None
     if suite.entry == TESTS / 'test_self_driving.cpp':
         lab = TESTS / 'driving'
         sources.extend([lab / 'Runner.cpp', lab / 'Planner.cpp'])
-        extra = build.blood_driver.compile_package(lab, 'lab', build.CC)
-    return compile_cached(name, sources, includes, optimized=suite.optimized, extra_objects=extra)
+        package = lab, 'lab'
+    return compile_cached(name, sources, includes, optimized=suite.optimized, blood_package=package)
 
 
 def resolve_capture(path, catalog):
@@ -184,6 +201,9 @@ def run_suite(name, case="", *, catalog=None):
     catalog = catalog or suites()
     if name == "replay":
         return regressions(catalog)
+    if name == 'blood_checks':
+        return subprocess.run([sys.executable, '-m', 'unittest', 'modpack.tests.test_blood',
+                               'modpack.tests.test_ride_trajectories'], cwd=ROOT, timeout=180).returncode
     suite = catalog[name]
     if case and not suite.named:
         raise ValueError(f"{name} has no named cases")
@@ -223,4 +243,10 @@ def changed(catalog):
     def paths(*args):
         return subprocess.check_output(["git", *args, "-z"], cwd=ROOT).decode().split("\0")
     files = paths("diff", "--name-only", "--no-renames", "HEAD") + paths("ls-files", "--others", "--exclude-standard")
-    return affected(catalog, files)
+    selected = affected(catalog, files)
+    blood = ('tools/blood_driver.py', 'modpack/mods/self-driving/blood/', 'modpack/tests/driving/',
+             'modpack/tests/test_blood.py', 'tools/gameplay_tests/simulator/', 'tools/gameplay_tests/ride_sim.',
+             'tools/gameplay_tests/ride_planner.', 'modpack/tests/test_ride_trajectories.py')
+    if any(path.startswith(blood) for path in files):
+        selected.append('blood_checks')
+    return selected

@@ -1,4 +1,4 @@
-"""Compile the freestanding Blood planner for classic GTA's 32-bit process."""
+"""Offline Blood builds for the freestanding i686 planner and test packages."""
 import hashlib
 import os
 from pathlib import Path
@@ -32,6 +32,15 @@ def install():
         with zipfile.ZipFile(archive) as z:
             z.extractall(Path(tmp) / 'sdk')
         (Path(tmp) / 'sdk').rename(SDK)
+
+
+def executable():
+    blood = os.environ.get('BLOOD') or (SDK / 'bin/blood.exe')
+    if not Path(blood).is_file():
+        blood = shutil.which('blood')
+    if not blood or not subprocess.check_output([blood, '--version'], text=True).startswith(f'blood {VERSION} '):
+        raise RuntimeError(f'Self-driving needs Blood {VERSION}. Run python tools/blood_driver.py')
+    return Path(blood).resolve()
 
 
 def lab_ir(text):
@@ -90,11 +99,7 @@ def compile_package(package, name, compiler):
     dest = ROOT / 'build' / name / key.hexdigest()[:20]
     if dest.exists():
         return sorted(dest.glob('*.o'))
-    blood = os.environ.get('BLOOD') or (SDK / 'bin/blood.exe')
-    if not Path(blood).is_file():
-        blood = shutil.which('blood')
-    if not blood or not subprocess.check_output([blood, '--version'], text=True).startswith(f'blood {VERSION} '):
-        raise RuntimeError(f'Self-driving needs Blood {VERSION}. Run python tools/blood_driver.py')
+    blood = executable()
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         ir = Path(tmp) / 'ir'

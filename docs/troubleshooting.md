@@ -28,9 +28,17 @@ The pack's `vorbisFile.dll` uses the Windows short path for both the working dir
 
 ## No way out of a house and no yellow entrance marker (1.0 US)
 
-Search `coop.log` for `In interior` and `has no way out`. In a normal save both entrances of the Verdant Meadows house (`DESHOUS`, interior 10, near 420,2536) are open (`flags 4004`) with `link -1`, and CJ walks out of it. `OpenLockedHouse` in `src/client/features/entrances/Entrances.cpp` must treat any open entrance of the player's interior as a way out. Upstream 0.3.6.1 only accepted linked ones. It then linked the way out to the door (`... open and without its door, opened again`), which removed the marker and the exit. Repair links only for an entrance that is really shut.
+Search `coop.log` for `In interior` and `has no way out`. `OpenLockedHouse` in `src/client/features/entrances/Entrances.cpp` repairs an interior with no way out. The decision is in `WayOut.cpp` and follows the game's own rules:
 
-The decision is in `WayOut.cpp`. Check it offline with `python tools/test.py --native entrances` and `python tools/test.py --mutations entrances`, where `require-linked-way-out` restores the upstream condition. `python tools/test.py entrances/verdant-meadows-house --game` sets both entrances open and unlinked with CJ inside, checks that they stay that way for 7 s, then walks CJ out through the unlinked way out. With the upstream condition it fails at `left-alone`.
+- **Links:** `CEntryExitManager::LinkEntryExit` (`0x43F050`) links an entrance with `CREATE_LINKED_PAIR` (flag `0x4`) to the first one of its name without it. That one links back if it has no link. A house's door has the flag; its way out doesn't.
+- **Walking in:** a linked entrance takes the player to its link's exit position and area. An unlinked one takes the player to its own exit position and area. So `m_nArea` is where a linked entrance stands, but where an unlinked one leads.
+- **Markers:** `CEntryExitManager::Update` (`0x440E12`) draws the marker on an open entrance that is linked and stands in the current area, or unlinked and leads out of it.
+
+An open entrance near the player that has its marker and leads to area 0 is a way out, and then nothing is changed. Otherwise a shut way out is opened. An unlinked way out without the flag gets the one door of its name that has it, as the game would link it.
+
+The Verdant Meadows house (`DESHOUS`, interior 10, near 420,2536) is the only house where both entrances carry the flag, so the game never links them. Entrance 186 stands in the room and leads outside; 190 stands at the door upstairs and leads in. Upstream 0.3.6.1 took it for a broken house and linked the two (`... opened again`), which removed the marker and the exit. A house whose inside exit has no link and no door, for example Sweet's or Ryder's house teleported into in a save without their story doors, has no marker and loops back inside in a plain game too.
+
+Check the decision offline with `python tools/test.py --native entrances` and `python tools/test.py --mutations entrances`. In the game, `python tools/test.py entrances/verdant-meadows-house --game` covers the bought and unbought house. `python tools/test.py entrances/house-survey --game` puts CJ in ten houses without the door and walks him out. Its details list each house's link, flags, marker and result.
 
 ## NPCs standing still after a scripted task (1.0 US)
 

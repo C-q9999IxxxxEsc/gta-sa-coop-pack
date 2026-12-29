@@ -1,15 +1,24 @@
 {
   "name": "entrances",
   "native": {
-    "sources": ["WayOut.cpp"],
+    "sources": [
+      "WayOut.cpp"
+    ],
     "named": true,
     "mutations": {
-      "require-linked-way-out": {
+      "relink-pair-flag-entrance": {
         "source": "WayOut.cpp",
-        "case": "property-open-entrance-is-a-way-out",
-        "assertion": "no-repair-with-open-entrance",
-        "before": "if (d.flags & kEnableAccess) return out;",
-        "after": "if ((d.flags & kEnableAccess) && d.link >= 0) return out;"
+        "case": "property-verdant-meadows-any-state",
+        "assertion": "never-links-verdant-meadows",
+        "before": "if (!linked && !(d.flags & kLinkedPair) && d.name[0])",
+        "after": "if (!linked && d.name[0])"
+      },
+      "linked-only-way-out": {
+        "source": "WayOut.cpp",
+        "case": "property-open-way-out-means-no-repair",
+        "assertion": "no-repair-with-a-way-out",
+        "before": "if (d.used && near(d) && Marker(doors, d, area) && Leads(doors, d) == 0) return out;",
+        "after": "if (d.used && near(d) && d.area == area && (d.flags & kEnableAccess) && Linked(doors, d)) return out;"
       }
     }
   }

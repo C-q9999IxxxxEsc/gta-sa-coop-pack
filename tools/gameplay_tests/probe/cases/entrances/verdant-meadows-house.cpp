@@ -1,7 +1,8 @@
-// The Verdant Meadows house (DESHOUS) as slot 2 of 29.12 had it: both of its entrances open (flags 4004) and unlinked,
-// CJ inside interior 10. Upstream 0.3.6.1's OpenLockedHouse (features/entrances) linked them three seconds after the
-// load, and CJ lost the exit's marker and could not leave. The case checks that the entrances stay as they are and that
-// CJ then walks out through the unlinked way out.
+// The Verdant Meadows house (DESHOUS): entrance 186 stands in the room and leads outside, 190 stands at the door upstairs
+// and leads in. Both carry CREATE_LINKED_PAIR, so the game never links them. Slot 2 of 29.12 had both open, CJ in the room
+// in interior 10; a new game has the door shut until the house is bought. Upstream 0.3.6.1's OpenLockedHouse
+// (features/entrances) linked them three seconds in, and CJ lost the exit's marker and could not leave. For both states the
+// case checks that the entrances stay as they are for 7 s and that CJ then walks out through the unlinked way out.
 #include <windows.h>
 
 #include <cmath>
@@ -57,46 +58,57 @@ struct VerdantMeadowsHouse final : Scenario {
         return out.at && in.at;
     }
 
+    uint16_t doorFlags = 0;  // the state the case gave the door
     bool Untouched() const {
-        return !Link(out.at) && !Link(in.at) && (Flags(out.at) & kEnableAccess) && (Flags(in.at) & kEnableAccess);
+        return !Link(out.at) && !Link(in.at) && (Flags(out.at) & kEnableAccess) && Flags(in.at) == doorFlags;
     }
 
     void Plan() override {
         fixture.QuietStreet();
-        Setup("entrances", "both DESHOUS entrances of the Verdant Meadows house, open and unlinked as in the save", 5000, [this] {
-            if (!Expect(Find(), "the Verdant Meadows house's two DESHOUS entrances are not in the pool")) return false;
-            for (const Saved* s : {&out, &in}) {
-                Flags(s->at) |= kEnableAccess;
-                Link(s->at) = 0;
-            }
-            fixture.Teleport({kInside.x, kInside.y, kInside.z + 1.0f}, 10);
-            return true;
-        });
-        Setup("inside", "CJ stands in interior 10 in free roam with his controls", 15000, [this] {
-            auto* me = FindPlayerPed(0);
-            if (!me || me->AreaCode() != 10 || !FreeRoam() || GetPad(0)->DisablePlayerControls ||
-                Ref<int32_t>(kExitEnterState) != 0)
-                return false;
-            insideSince = GetTickCount();
-            return true;
-        });
-        // OpenLockedHouse looks after three seconds of free roam inside, then every three
-        Wait("left-alone", "the open, unlinked entrances stay as they are for 7 s", 9000, [this] {
-            if (!Expect(Untouched(), "an entrance of the house was linked or shut")) return false;
-            return GetTickCount() - insideSince >= 7000;
-        });
-        Wait("walk-out", "CJ walks through the unlinked way out to Verdant Meadows", 20000, [this] {
-            auto* me = FindPlayerPed(0);
-            if (!me) return false;
-            areaSeen = me->AreaCode();
-            if (!walking) {
-                walking = true;
-                CVector to = Middle(out.at);
-                script::Cmd(script::OP_TASK_GO_STRAIGHT_TO_COORD).I(fixture.player).F(to.x).F(to.y).F(to.z).I(4).I(15000).Run();
-                Record("walking");
-            }
-            return areaSeen == 0 && Ref<int32_t>(kExitEnterState) == 0;
-        });
+        for (bool bought : {true, false}) {
+            Setup(bought ? "bought" : "unbought",
+                  bought ? "both entrances open and unlinked, as in the save" : "door shut until bought, way out open", 5000,
+                  [this, bought] {
+                      if (!out.at && !Expect(Find(), "the Verdant Meadows house's two DESHOUS entrances are not in the pool"))
+                          return false;
+                      for (const Saved* s : {&out, &in}) Link(s->at) = 0;
+                      Flags(out.at) |= kEnableAccess;
+                      if (bought) Flags(in.at) |= kEnableAccess;
+                      else Flags(in.at) &= ~kEnableAccess;
+                      doorFlags = Flags(in.at);
+                      walking = false;
+                      Record(bought ? "bought" : "unbought");
+                      fixture.Teleport({kInside.x, kInside.y, kInside.z + 1.0f}, 10);
+                      return true;
+                  });
+            Setup("inside", "CJ stands in interior 10 in free roam with his controls", 15000, [this] {
+                auto* me = FindPlayerPed(0);
+                if (!me || me->AreaCode() != 10 || !FreeRoam() || GetPad(0)->DisablePlayerControls ||
+                    Ref<int32_t>(kExitEnterState) != 0)
+                    return false;
+                insideSince = GetTickCount();
+                return true;
+            });
+            // OpenLockedHouse looks after three seconds of free roam inside, then every three
+            Wait("left-alone", "the entrances stay as they are for 7 s", 9000, [this] {
+                if (!Expect(Untouched(), "an entrance of the house was linked, opened or shut")) return false;
+                return GetTickCount() - insideSince >= 7000;
+            });
+            Wait("walk-out", "CJ walks through the unlinked way out to Verdant Meadows", 20000, [this] {
+                auto* me = FindPlayerPed(0);
+                if (!me) return false;
+                areaSeen = me->AreaCode();
+                if (!walking) {
+                    walking = true;
+                    CVector to = Middle(out.at);
+                    script::Cmd(script::OP_TASK_GO_STRAIGHT_TO_COORD).I(fixture.player).F(to.x).F(to.y).F(to.z).I(4).I(15000).Run();
+                    Record("walking");
+                }
+                if (areaSeen != 0 || Ref<int32_t>(kExitEnterState) != 0) return false;
+                script::Cmd(script::OP_CLEAR_CHAR_TASKS_IMMEDIATELY).I(fixture.player).Run();
+                return true;
+            });
+        }
     }
 
     void Reset() override {

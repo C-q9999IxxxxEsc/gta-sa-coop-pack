@@ -62,9 +62,10 @@ void KeepWayOut(CPoolHeader* pool) {
 // keeps every entrance's flags and link. Till 18.11 a partner's game put the host's flags of that house's door (shut until
 // the house is bought) on its way out, the two having one name (the G_ENEX handler), and the co-op save made so kept it
 // shut for good: a guess by the code, no such save was seen. The game's scripts shut no house their player stands in but in
-// a mission (every SWITCH_ENTRY_EXIT of main.scm read), so with no way out open by him the shut one is opened, and a shut
-// one without a link gets the door of its name back (WayOut.cpp). An open one counts as a way out with no link: both of
-// the Verdant Meadows house's are so in a normal save, and linking them took the exit away (29.12).
+// a mission (every SWITCH_ENTRY_EXIT of main.scm read). So when no open entrance near our player has its marker and leads
+// out (WayOut.cpp, by the game's own rules), the shut way out is opened, and one without a link gets the door the game
+// would link it to. The Verdant Meadows house is never linked: both of its entrances lead on their own, and linking them
+// took the marker and the way out away (29.12).
 void OpenLockedHouse(CPoolHeader* pool) {
     static uint64_t since = 0;
     CPlayerPed* me = FindPlayerPed(0);
@@ -87,10 +88,11 @@ void OpenLockedHouse(CPoolHeader* pool) {
         std::memcpy(d.name, (const void*)Entry(pool, i), 8);
         d.area = Ref<int8_t>(Entry(pool, i) + 0x32);  // m_nArea
         Center(Entry(pool, i), d.x, d.y);
+        d.z = Ref<float>(Entry(pool, i) + 0x18);  // m_fEntranceZ
         d.flags = *Flags(pool, i);
         d.link = link(i) ? (int)((link(i) - (uintptr_t)pool->objects) / 0x3C) : -1;
     }
-    for (const entrances::Repair& r : entrances::PlanWayOut(doors, area, p.x, p.y)) {
+    for (const entrances::Repair& r : entrances::PlanWayOut(doors, area, p.x, p.y, p.z)) {
         LOGW("Interior %d has no way out: entrance %d (%.8s) %s%s, opened again", area, r.index,
              (const char*)Entry(pool, r.index), (*Flags(pool, r.index) & 0x4000) ? "open" : "shut",
              r.linkTo >= 0 ? " and without its door" : "");

@@ -26,6 +26,10 @@ If `crash.log` reports a write to `00000024` with `00823FD0` and `00538966`, `00
 
 The pack's `vorbisFile.dll` uses the Windows short path for both the working directory and ASI loading when needed. Mixing long and short names can trigger a false duplicate `modloader` warning. If no short name fits, move the pack closer to the drive root. Verify with `instance\Play-Modpack.cmd` from the actual install path and check that the menu responds.
 
+## No way out of a house and no yellow entrance marker (1.0 US)
+
+Search `coop.log` for `In interior` and `has no way out`. In a normal save both entrances of the Verdant Meadows house (`DESHOUS`, interior 10, near 420,2536) are open (`flags 4004`) with `link -1`, and CJ walks out of it. `OpenLockedHouse` in `src/client/features/entrances/Entrances.cpp` must treat any open entrance of the player's interior as a way out. Upstream 0.3.6.1 only accepted linked ones. It then linked the way out to the door (`... open and without its door, opened again`), which removed the marker and the exit. Repair links only for an entrance that is really shut.
+
 ## NPCs standing still after a scripted task (1.0 US)
 
 A scripted task can **replace** the task in its slot. GTA deletes the old task and does not restore it when the script finishes. Check all five primary slots on the owning client before assignment, during the response and after it ends. `ActivePrimaryTaskType` reports only the first occupied slot.

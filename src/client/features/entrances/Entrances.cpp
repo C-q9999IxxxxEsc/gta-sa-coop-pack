@@ -83,7 +83,10 @@ void OpenLockedHouse(CPoolHeader* pool) {
         float x, y;
         Center(Entry(pool, i), x, y);
         if (std::fabs(x - p.x) > 60.0f || std::fabs(y - p.y) > 60.0f) continue;  // another house of this interior's number
-        if ((*Flags(pool, i) & 0x4000) && link(i)) return;                       // a way out
+        // An open one is a way out, linked or not: the Verdant Meadows house (DESHOUS) has both of its entrances unlinked
+        // in a normal save, and CJ walks out of it. Linking its way out to the door took the marker and the exit away
+        // (29.12, pack merge of 0.3.6.1).
+        if (*Flags(pool, i) & 0x4000) return;
         closed.push_back(i);
     }
     for (int i : closed) {

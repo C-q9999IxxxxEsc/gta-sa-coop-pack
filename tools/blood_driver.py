@@ -34,6 +34,25 @@ def install():
         (Path(tmp) / 'sdk').rename(SDK)
 
 
+def lab_ir(text):
+    # 0.0.26 wraps exports that call foreign services in arena/TLS bookkeeping,
+    # even with only stack storage. Drop just the known entry/exit blocks of
+    # void lab exports. Keep argument checks, body and traps. native_ir below
+    # still rejects any remaining runtime dependency (including real allocation).
+    def unwrap(match):
+        block = match[0]
+        if '@__blood_export_enter' not in block:
+            return block
+        start = block.index('  %xframe = alloca')
+        body = block.index('cs_sv_done:\n') + len('cs_sv_done:\n')
+        end = block.index('  %base_out = load ptr, ptr %base_ptr')
+        if not (start < body < end and '@__blood_export_leave' in block[end:] and
+                block.endswith('cs_rs_done_n:\n  ret void\n}')):
+            raise ValueError('Unexpected Blood lab export wrapper')
+        return block[:start] + block[body:end] + '  ret void\n}'
+    return re.sub(r'^define ccc void @lab_\w+\(.*?^}', unwrap, text, flags=re.M | re.S)
+
+
 def native_ir(text):
     # Blood has no i686 backend. Its wasm32 C ABI has matching 32-bit pointers,
     # slice counts and flat f32/u32 records. Never link the wasm runtime, pass
@@ -87,7 +106,8 @@ def compile_package(package, name, compiler):
         if not shards:
             raise RuntimeError('No Blood application shards')
         for shard in shards:
-            shard.write_text(native_ir(shard.read_text()), encoding='utf-8')
+            text = shard.read_text()
+            shard.write_text(native_ir(lab_ir(text) if name == 'lab' else text), encoding='utf-8')
             subprocess.run([compiler, '-O3', '-msse2', '-Wno-override-module', '-c', shard,
                             '-o', output / (shard.stem + '.o')], check=True)
         if not dest.exists():

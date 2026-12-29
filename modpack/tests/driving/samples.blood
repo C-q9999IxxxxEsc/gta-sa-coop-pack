@@ -1,0 +1,118 @@
+// Borrow the same flat records that the production Blood kernels consume.
+@repr(C)
+@derive(Copy)
+pub struct Sample {
+    pub time: f32, pub x: f32, pub y: f32, pub z: f32, pub heading: f32, pub speed: f32
+    pub accel: f32, pub curvature: f32, pub steer: f32, pub gas: f32, pub brake: f32, pub distance: f32
+}
+@repr(C)
+@derive(Copy)
+pub struct Point {
+    pub x: f32, pub y: f32, pub z: f32, pub heading: f32, pub curvature: f32, pub distance: f32
+}
+@repr(C)
+@derive(Copy)
+pub struct Forecast {
+    pub time: f32, pub x: f32, pub y: f32, pub z: f32, pub heading: f32, pub speed: f32
+    pub along: f32, pub side: f32, pub yaw: f32
+}
+
+priv fn turn(a: f64, b: f64) -> f64 {
+    let d = a - b
+    let tau: f64 = 6.283185307179586
+    d - ((d / tau) + 0.5).floor() * tau
+}
+priv fn lerp(a: f32, b: f32, f: f64) -> f64 { a.to_f64() + (b.to_f64() - a.to_f64()) * f }
+
+// Check the spaces BETWEEN samples; a 10 cm miss still fails. Compute each
+// static box once, not once for every interpolated pose.
+@export("lab_clear")
+pub fn clear(xs: [Sample], parts: [Body]) needs { Report, Math } {
+    check(b"chosen-has-samples", xs.len() != 0)
+    if parts.len() == 0 { return }
+    let boxes = [obstacle(parts[0]); 9]
+    for i in 1..parts.len() { boxes[i] = obstacle(parts[i]) }
+    let worst: f64 = 99.0
+    for i in 1..xs.len() {
+        let a = xs[i - 1]
+        let b = xs[i]
+        let angle = turn(b.heading.to_f64(), a.heading.to_f64())
+        for k in 0..41 {
+            let f = k.to_f64() / 40.0
+            let me = admiral(lerp(a.x, b.x, f), lerp(a.y, b.y, f), lerp(a.z, b.z, f), a.heading.to_f64() + f * angle)
+            for j in 0..parts.len() {
+                if level(me, boxes[j]) {
+                    let d = gap(me, boxes[j])
+                    if d < worst { worst = d }
+                }
+            }
+        }
+    }
+    Report.input(b"gap-mm", (1000.0 * worst).to_i32())
+    check(b"clear-of-scenery", worst > 0.1)
+}
+
+@export("lab_trajectory")
+pub fn trajectory(ego: Body, profile: i32, chosen: i32, xs: [Sample]) needs { Report, Math } {
+    Report.input(b"profile", profile)
+    if xs.len() == 0 { check(b"starts-at-the-car", false); return }
+    let first = xs[0]
+    let last = xs[xs.len() - 1]
+    check(b"starts-at-the-car", Math.length(first.x - ego.x, first.y - ego.y) < 0.001 && turn(first.heading.to_f64(), ego.heading.to_f64()).abs() < 0.0001)
+    let travelled: f64 = 0.0
+    for i in 1..xs.len() {
+        let a = xs[i - 1]
+        let b = xs[i]
+        let dt = (b.time - a.time).to_f64()
+        let step = Math.length(b.x - a.x, b.y - a.y).to_f64()
+        travelled += step
+        check(b"speed-matches-travel", dt > 0.0 && (step / dt - ((b.speed + a.speed).abs() / 2.0).to_f64()).abs() < 1.5)
+        check(b"legal-controls", b.steer.to_f64().abs() < 0.5237 && b.gas.abs() <= 1.0 && b.brake >= 0.0 && b.brake <= 1.0 && (b.gas == 0.0 || b.brake == 0.0))
+    }
+    check(b"distance-is-travel", (travelled - last.distance.to_f64()).abs() < 0.05 * (1.0 + travelled))
+    if profile == 5 {
+        let initial: f32 = if first.speed > 0.0 { first.speed } else { 0.0 }
+        check(b"emergency-stop-slows", last.speed <= initial + 0.3)
+    } else if chosen != 0 && profile != 4 && Math.length(ego.vx, ego.vy) < 0.1 {
+        check(b"driving-plan-moves", last.distance > 0.1)
+    }
+}
+
+@export("lab_path")
+pub fn path(ego: Body, family: i32, xs: [Point]) needs { Report, Math } {
+    Report.input(b"family", family)
+    if xs.len() == 0 { check(b"path-from-the-car", false); return }
+    let first = xs[0]
+    check(b"path-from-the-car", Math.length(first.x - ego.x, first.y - ego.y) < 0.01 && turn(first.heading.to_f64(), ego.heading.to_f64()).abs() < 0.001)
+    if xs[xs.len() - 1].distance < 0.1 { return }
+    let limit = Math.sin64(0.523599) / Math.cos64(0.523599) / 3.47896 + 0.001
+    for i in 1..xs.len() {
+        let a = xs[i - 1]
+        let b = xs[i]
+        let ds = (b.distance - a.distance).to_f64()
+        check(b"stations-increase", ds > 0.0)
+        check(b"within-steering-lock", b.curvature.to_f64().abs() < limit)
+        if ds < 0.1 { continue }
+        let dx = (b.x - a.x).to_f64()
+        let dy = (b.y - a.y).to_f64()
+        let dz = (b.z - a.z).to_f64()
+        let delta = turn(b.heading.to_f64(), a.heading.to_f64())
+        check(b"station-length", ((dx * dx + dy * dy + dz * dz).sqrt() - ds).abs() < 0.03)
+        check(b"heading-follows-path", turn(Math.angle64(-dx, dy), a.heading.to_f64() + delta / 2.0).abs() < 0.02)
+        check(b"curvature-is-turn-rate", (delta / ds - ((b.curvature + a.curvature) / 2.0).to_f64()).abs() < 0.02)
+    }
+}
+
+@export("lab_forecast")
+pub fn forecast(flags: i32, xs: [Forecast]) needs { Report, Math } {
+    Report.input(b"flags", flags)
+    for i in 1..xs.len() {
+        let a = xs[i - 1]
+        let b = xs[i]
+        let speed = if b.speed > a.speed { b.speed } else { a.speed }
+        let dt = b.time - a.time
+        check(b"forecast-speed", dt > 0.0 && (Math.length(b.x - a.x, b.y - a.y) / dt).to_f64() <= speed.to_f64() + 0.1)
+        check(b"no-sudden-speed", b.speed <= xs[0].speed + 0.6)
+        check(b"doubt-grows", b.along >= a.along && b.side >= a.side)
+    }
+}

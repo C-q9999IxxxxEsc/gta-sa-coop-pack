@@ -1,0 +1,54 @@
+// Registration is cheap: --list never samples a world or touches the planner.
+@export("lab_catalog")
+pub fn catalog(out: u32) {
+    provide { Report } { register(out) }
+}
+
+priv fn register(out: u32) needs { Report } {
+    Report.register(out, b"property-context", 1, 128)
+    Report.register(out, b"property-clear-of-scenery", 2, 128)
+    Report.register(out, b"property-rollouts", 3, 128)
+    Report.register(out, b"property-more-obstacles", 4, 128)
+    Report.register(out, b"property-paths", 5, 128)
+    Report.register(out, b"property-forecasts", 6, 128)
+    Report.register(out, b"property-follower", 7, 128)
+    Report.register(out, b"property-journey", 8, 24)
+    Report.register(out, b"property-hill-scenery", 9, 8)
+    Report.register(out, b"property-moving-scenery", 10, 8)
+    Report.register(out, b"property-crossing-traffic", 11, 8)
+    Report.register(out, b"property-boxed-in", 12, 8)
+    Report.register(out, b"property-beside-the-route", 13, 8)
+}
+
+@export("lab_trial")
+pub fn trial(id: u32, seed: u32) {
+    provide { Driver, Report, Math, Inspect } { run(id, seed) }
+}
+
+priv fn run(id: u32, seed: u32) needs { Driver, Report, Math, Inspect } {
+    let r = stream(seed)
+    if id <= 7 {
+        decision(id, mut r)
+        return
+    }
+    let m = Motion.default()
+    if id == 8 {
+        let hurry = input(b"hurry", pick(mut r, 0, 1))
+        let w = journey(mut r, mut m)
+        let t = drive(move w, move m, hurry, 40, true)
+        check(b"no-contact", t.worst > -0.05)
+        check(b"arrives", t.arrived)
+    } else if id == 9 {
+        check(b"no-contact", drive(hills(mut r), move m, 0, 30, true).worst > -0.05)
+    } else if id == 10 {
+        let w = loose(mut r, mut m)
+        check(b"no-frontal-contact", !drive(move w, move m, 0, 30, true).frontal)
+    } else if id == 11 {
+        let w = crossing(mut r, mut m)
+        check(b"no-contact", drive(move w, move m, 0, 30, true).worst > -0.05)
+    } else if id == 12 {
+        check(b"gets-out", drive(boxed(mut r), move m, 0, 45, false).arrived)
+    } else if id == 13 {
+        check(b"arrives", drive(beside(mut r), move m, 0, 70, true).arrived)
+    } else { Report.mismatch(b"unknown-case", 1, 0) }
+}

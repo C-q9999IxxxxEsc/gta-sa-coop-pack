@@ -1,0 +1,133 @@
+// Anything goes, except objects initially touching the car. Consume the same
+// draws even when one is discarded, so later actors have stable identities.
+pub fn mixed(mut r: Stream) -> World needs { Report, Math } {
+    let turn: f32 = 0.1 * pick(mut r, 0, 8).to_f32()
+    let grade: f32 = if pick(mut r, 0, 2) != 0 { 0.0 } else { 0.12 }
+    let w = road(mut r, turn, grade, 5, 25, 55)
+    let me = footprint(w.ego)
+    let ns = input(b"solids", pick(mut r, 0, 5)).to_u64()
+    for _ in 0..ns {
+        solid(mut w, real(mut r, 0.0, 70.0), real(mut r, -7.0, 7.0), real(mut r, -3.0, 3.0),
+              real(mut r, 0.1, 2.0), real(mut r, 0.1, 2.0), real(mut r, 0.1, 1.2))
+        if gap(me, obstacle(w.solids[w.ns - 1])) < 0.3 { w.ns -= 1 }
+    }
+    let nc = input(b"cars", pick(mut r, 0, 4)).to_u64()
+    for i in 0..nc {
+        let driver = pick(mut r, 0, 2) > 0
+        car(mut w, real(mut r, 18.0, 70.0), real(mut r, -6.0, 6.0), real(mut r, -3.0, 3.0),
+            if driver { pick(mut r, 0, 12).to_f32() } else { 0.0 }, driver)
+        w.cars[w.nc - 1].handle = 10 + i.to_i32()
+        if gap(me, footprint(w.cars[w.nc - 1])) < 0.5 { w.nc -= 1 }
+    }
+    w.np = input(b"people", pick(mut r, 0, 2)).to_u64()
+    for i in 0..w.np {
+        let q = at(w, real(mut r, 20.0, 60.0), real(mut r, -6.0, 6.0))
+        q.heading = 0.0 // pedestrian heading is absolute, not relative to the road
+        w.people[i] = vehicle(q, 50 + (w.np - i - 1).to_i32(), real(mut r, -3.0, 3.0), 0.1 * pick(mut r, 0, 20).to_f32())
+    }
+    w
+}
+
+@derive(Default)
+pub struct Motion {
+    pub leader: bool, pub crossing: bool, pub loose: bool, pub slides: bool
+    pub clock: f32, pub along: f32, pub speed: f32, pub start: f32
+    pub home: Body, pub side: f32, pub out: f32, pub friction: f32
+}
+
+pub fn journey(mut r: Stream, mut motion: Motion) -> World needs { Report, Math } {
+    let kind = input(b"kind", pick(mut r, 0, 6))
+    let w = if kind == 0 { road(mut r, 1.5, 0.0, 4, 40, 60) }
+            else { road(mut r, 0.25, if kind == 1 { 0.15 } else { 0.0 }, 4, 30, 50) }
+    let d = real(mut r, 45.0, 65.0)
+    if kind == 2 {
+        solid(mut w, d, real(mut r, -1.0, 1.0), real(mut r, -0.6, 0.6), real(mut r, 0.2, 1.3), real(mut r, 0.2, 2.5), 0.8)
+    } else if kind == 3 {
+        let opening = real(mut r, 3.6, 6.0)
+        let shift = real(mut r, -2.0, 2.0)
+        solid(mut w, d, shift - (opening / 2.0 + 10.0), 0.0, 10.0, 0.2, 1.0)
+        solid(mut w, d, shift + (opening / 2.0 + 10.0), 0.0, 10.0, 0.2, 1.0)
+    } else if kind == 4 {
+        for i in 0..2 {
+            car(mut w, d + 25.0 * i.to_f32(), real(mut r, -2.0, 2.0), real(mut r, -0.5, 0.5), 0.0, false)
+        }
+    } else if kind == 5 {
+        let count = pick(mut r, 3, 9).to_u64()
+        for _ in 0..count {
+            solid(mut w, real(mut r, 32.0, 110.0), real(mut r, -9.0, 9.0), real(mut r, -1.5, 1.5),
+                  real(mut r, 0.1, 1.0), real(mut r, 0.1, 1.0), 0.8)
+        }
+    } else if kind == 6 {
+        motion.leader = true
+        motion.along = d
+        motion.speed = pick(mut r, 5, 12).to_f32()
+        motion.start = real(mut r, 0.5, 2.0)
+        car(mut w, d, 0.0, 0.0, motion.speed, true)
+    }
+    w
+}
+
+pub fn hills(mut r: Stream) -> World needs { Report, Math } {
+    let w = road(mut r, 0.25, 0.22, 6, 15, 60)
+    for i in 0..3 {
+        solid(mut w, 45.0 + 35.0 * i.to_f32() + real(mut r, 0.0, 15.0), real(mut r, -1.0, 1.0), real(mut r, -1.0, 1.0),
+              real(mut r, 0.3, 1.2), real(mut r, 0.3, 1.0), real(mut r, 0.3, 0.5))
+    }
+    w
+}
+
+pub fn loose(mut r: Stream, mut m: Motion) -> World needs { Report, Math } {
+    let w = road(mut r, 0.2, 0.0, 5, 25, 55)
+    m.loose = true
+    m.slides = input(b"slides", pick(mut r, 0, 1)) != 0
+    solid(mut w, real(mut r, 45.0, 80.0), 0.0, 0.0, real(mut r, 0.3, 1.3), real(mut r, 0.3, 2.0), 0.8)
+    m.home = w.solids[0]
+    m.speed = 0.1 * input(b"dm-per-s", if m.slides { pick(mut r, 20, 80) } else { pick(mut r, 3, 12) }).to_f32()
+    m.side = if pick(mut r, 0, 1) != 0 { 1.0 } else { -1.0 }
+    m.start = real(mut r, 0.0, 1.0)
+    m.out = real(mut r, 3.0, 12.0)
+    m.friction = real(mut r, 1.0, 4.0)
+    w
+}
+
+pub fn crossing(mut r: Stream, mut m: Motion) -> World needs { Report, Math } {
+    let w = road(mut r, 0.3, 0.0, 6, 25, 55)
+    let q = at(w, real(mut r, 40.0, 90.0), 0.0)
+    let speed = input(b"other", pick(mut r, 4, 14)).to_f32()
+    let side: f32 = if pick(mut r, 0, 1) != 0 { 1.0 } else { -1.0 }
+    let first = real(mut r, 5.0, 60.0)
+    m.crossing = true
+    for i in 0..3 {
+        let d = -side * (first + 4.0 * i.to_f32() * speed)
+        let p = q
+        p.x += Math.cos(q.heading) * d
+        p.y += Math.sin(q.heading) * d
+        w.cars[i] = vehicle(p, 10 + i.to_i32(), -side * 1.57079632679, speed)
+    }
+    w.nc = 3
+    w
+}
+
+pub fn boxed(mut r: Stream) -> World needs { Report, Math } {
+    let w = road(mut r, 0.2, 0.0, 5, 25, 55)
+    start(mut w, 0.0, 0.0, 0.0)
+    let room: f32 = 0.01 * input(b"room-cm", pick(mut r, 10, 130)).to_f32()
+    car(mut w, 12.0 + 5.54 + room, 0.0, 0.0, 0.0, false)
+    car(mut w, 12.0 - 5.54 - room, 0.0, 0.0, 0.0, false)
+    w
+}
+
+pub fn beside(mut r: Stream) -> World needs { Report, Math } {
+    let w = road(mut r, 0.1, 0.0, 7, 25, 55)
+    let right = input(b"right", pick(mut r, 32, 38)).to_f32()
+    start(mut w, right, 0.0, 0.0)
+    let q = w.ego
+    q.x -= 7.0 * Math.sin(q.heading)
+    q.y += 7.0 * Math.cos(q.heading)
+    q.hx = 0.4
+    q.hy = 0.4
+    q.hz = 0.8
+    w.solids[0] = q
+    w.ns = 1
+    w
+}

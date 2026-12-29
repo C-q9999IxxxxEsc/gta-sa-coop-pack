@@ -1,0 +1,116 @@
+// Metres, seconds, heading zero north and positive left. The fixed capacities
+// are bounds of the generators, not limits on the production planner.
+@repr(C)
+@derive(Copy, Default)
+pub struct Node { pub x: f32, pub y: f32, pub z: f32 }
+
+@repr(C)
+@derive(Copy, Default)
+pub struct Body {
+    pub x: f32, pub y: f32, pub z: f32, pub heading: f32
+    pub vx: f32, pub vy: f32, pub spin: f32
+    pub hx: f32, pub hy: f32, pub hz: f32
+    pub handle: i32, pub disabled: i32
+}
+
+@derive(Copy)
+pub struct World {
+    pub nodes: [Node; 7], pub n: u64
+    pub lanes: i32, pub opposite: i32, pub lane: i32
+    pub ego: Body
+    pub cars: [Body; 5], pub nc: u64
+    pub people: [Body; 2], pub np: u64
+    pub solids: [Body; 9], pub ns: u64
+}
+
+// Use the very same libm as the native driver: even a one-ulp change in a
+// segment heading can send a long closed-loop drive down a different path.
+pub extern service Math {
+    fn sin(x: f32) -> f32 = "sinf"
+    fn cos(x: f32) -> f32 = "cosf"
+    fn angle(y: f32, x: f32) -> f32 = "atan2f"
+    fn length(x: f32, y: f32) -> f32 = "hypotf"
+    fn sin64(x: f64) -> f64 = "sin"
+    fn cos64(x: f64) -> f64 = "cos"
+    fn angle64(y: f64, x: f64) -> f64 = "atan2"
+}
+
+pub fn at(w: World, metres: f32, right: f32) -> Body needs { Math } {
+    let along = metres
+    for i in 1..w.n {
+        let a = w.nodes[i - 1]
+        let b = w.nodes[i]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let length = Math.length(dx, dy)
+        if along > length && i + 1 < w.n {
+            along -= length
+            continue
+        }
+        let offset: f32 = if w.opposite != 0 || w.lanes % 2 == 0 { 2.7 } else { 0.0 }
+        if w.opposite == 0 { offset -= (w.lanes / 2).to_f32() * 5.4 }
+        let side = (offset + w.lane.to_f32() * 5.4 + right) / length
+        let t = along / length
+        let q = Body.default()
+        q.x = a.x + dx * t + dy * side
+        q.y = a.y + dy * t - dx * side
+        q.z = a.z + (b.z - a.z) * t
+        q.heading = Math.angle(-dx, dy)
+        return q
+    }
+    assert false
+    Body.default()
+}
+
+pub fn vehicle(point: Body, handle: i32, turn: f32, speed: f32) -> Body needs { Math } {
+    let q = point
+    q.handle = handle
+    q.z += 1.0
+    q.heading += turn
+    q.vx = -Math.sin(q.heading) * speed
+    q.vy = Math.cos(q.heading) * speed
+    q
+}
+
+pub fn start(mut w: World, right: f32, turn: f32, speed: f32) needs { Math } {
+    w.ego = vehicle(at(w, 12.0, right), 1, turn, speed)
+}
+
+pub fn car(mut w: World, along: f32, right: f32, turn: f32, speed: f32, driver: bool) needs { Math } {
+    let q = vehicle(at(w, along, right), 10 + w.nc.to_i32(), turn, speed)
+    if !driver { q.disabled = 1 }
+    w.cars[w.nc] = q
+    w.nc += 1
+}
+
+pub fn solid(mut w: World, along: f32, right: f32, turn: f32, x: f32, y: f32, z: f32) needs { Math } {
+    let q = at(w, along, right)
+    q.z += z
+    q.heading += turn
+    q.hx = x
+    q.hy = y
+    q.hz = z
+    w.solids[w.ns] = q
+    w.ns += 1
+}
+
+pub fn road(mut r: Stream, turn: f32, grade: f32, n: u64, lo: i32, hi: i32) -> World needs { Report, Math } {
+    let w = World { nodes: [Node.default(); 7], n: n, lanes: 0, opposite: 0, lane: 0,
+                    ego: Body.default(), cars: [Body.default(); 5], nc: 0,
+                    people: [Body.default(); 2], np: 0, solids: [Body.default(); 9], ns: 0 }
+    let q = Node { x: real(mut r, -2500.0, 2500.0), y: real(mut r, -2500.0, 2500.0), z: real(mut r, 0.0, 60.0) }
+    w.lanes = input(b"lanes", pick(mut r, 1, 3))
+    w.opposite = input(b"opposite", pick(mut r, 0, 2))
+    let heading = real(mut r, -3.1, 3.1)
+    for i in 0..n {
+        w.nodes[i] = q
+        let length = pick(mut r, lo, hi).to_f32()
+        q.x -= Math.sin(heading) * length
+        q.y += Math.cos(heading) * length
+        q.z += real(mut r, -grade, grade) * length
+        heading += real(mut r, -turn, turn)
+    }
+    w.lane = pick(mut r, 0, w.lanes - 1)
+    start(mut w, real(mut r, -0.8, 0.8), real(mut r, -0.15, 0.15), input(b"speed", pick(mut r, 0, 18)).to_f32())
+    w
+}

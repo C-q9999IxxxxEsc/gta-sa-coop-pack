@@ -2,17 +2,17 @@
 // A trial has no shared mutable state. Inputs are small integer diagnostics; the
 // seed, not this partial list, is the complete reproducer.
 pub extern service Report {
-    fn register(catalog: u32, name: std.ffi.CStr, id: u32, count: u32) = "lab_register"
-    fn input(key: std.ffi.CStr, value: i32) = "lab_input"
-    fn mismatch(label: std.ffi.CStr, expected: i32, actual: i32) = "lab_mismatch"
+    fn register(catalog: u32, name: [u8], id: u32, count: u32) = "lab_register"
+    fn input(key: [u8], value: i32) = "lab_input"
+    fn mismatch(label: [u8], expected: i32, actual: i32) = "lab_mismatch"
 }
 
-pub fn input(key: std.ffi.CStr, value: i32) -> i32 needs { Report } {
+pub fn input(key: [u8], value: i32) -> i32 needs { Report } {
     Report.input(key, value)
     value
 }
 
-pub fn check(label: std.ffi.CStr, ok: bool) needs { Report } {
+pub fn check(label: [u8], ok: bool) needs { Report } {
     if !ok { Report.mismatch(label, 1, 0) }
 }
 

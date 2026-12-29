@@ -97,7 +97,13 @@ def binary(name, suite, *, replay=False, source=None):
         sources = [source.resolve() if source and path == spec.source else path for path in suite.sources]
         key = f"replay_{name}" + ("_comparison" if source else "")
         return compile_cached(key, [spec.adapter, *sources], includes)
-    return compile_cached(name, [suite.entry, *suite.sources], includes, optimized=suite.optimized)
+    sources = [suite.entry, *suite.sources]
+    extra = []
+    if suite.entry == TESTS / 'test_self_driving.cpp':
+        lab = TESTS / 'driving'
+        sources.extend([lab / 'Runner.cpp', lab / 'Planner.cpp'])
+        extra = build.blood_driver.compile_package(lab, 'lab', build.CC)
+    return compile_cached(name, sources, includes, optimized=suite.optimized, extra_objects=extra)
 
 
 def resolve_capture(path, catalog):

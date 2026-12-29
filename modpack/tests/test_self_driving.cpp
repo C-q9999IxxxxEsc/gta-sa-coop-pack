@@ -26,7 +26,8 @@
 #include "../../src/client/entities/vehicle/PlayerSteering.h"
 #include "../../src/client/shared/api/VehicleDriveApi.h"
 #include "NativeCases.h"
-#include "SelfDrivingProperties.h"
+#include "route_projection.h"
+void DrivingProperties(NativeCases&);
 
 namespace {
 
@@ -3350,19 +3351,6 @@ int main(int argc, char** argv) {
     if (cases("reverse-pedals")) TestReversePedals();
     if (cases("disturbance-observer")) TestDisturbanceObserver();
     if (cases("follow-plan-and-closed-loop")) TestFollowPlanAndClosedLoop();
-    using namespace planner_properties;
-    cases.Generate("property-context", Context);
-    cases.Generate("property-clear-of-scenery", ClearOfScenery);
-    cases.Generate("property-rollouts", Rollouts);
-    cases.Generate("property-more-obstacles", MoreObstacles);
-    cases.Generate("property-paths", Paths);
-    cases.Generate("property-forecasts", Forecasts);
-    cases.Generate("property-follower", Follower);
-    cases.Generate("property-journey", Journey, 24);
-    cases.Generate("property-hill-scenery", HillScenery, 8);
-    cases.Generate("property-moving-scenery", MovingScenery, 8);
-    cases.Generate("property-crossing-traffic", CrossingTraffic, 8);
-    cases.Generate("property-boxed-in", BoxedIn, 8);
-    cases.Generate("property-beside-the-route", BesideTheRoute, 8);
+    DrivingProperties(cases);
     return cases.Result();
 }

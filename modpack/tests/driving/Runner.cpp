@@ -4,32 +4,37 @@
 #include <vector>
 
 namespace {
-struct Case { const char* name; unsigned id, count; };
+struct Case { std::string name; unsigned id, count; };
 struct Result {
-    Property::Failure failure{};
+    std::string assertion;
+    int expected{}, actual{};
     std::map<std::string, int> inputs;
 };
 thread_local Result* current;
 }
 
-extern "C" void lab_catalog(std::vector<Case>*);
+static_assert(sizeof(uintptr_t) == 4);
+extern "C" void lab_catalog(uintptr_t);
 extern "C" unsigned lab_valid(unsigned seed, unsigned trials);
-extern "C" void lab_trial(unsigned id, unsigned seed);
+void RunTrial(unsigned id, unsigned seed);
 
-extern "C" void lab_register(std::vector<Case>* cases, const char* name, unsigned id, unsigned count) {
-    cases->push_back({name, id, count});
+extern "C" void lab_register(uintptr_t catalog, const char* name, size_t len, unsigned id, unsigned count) {
+    reinterpret_cast<std::vector<Case>*>(catalog)->push_back({{name, len}, id, count});
 }
-extern "C" void lab_input(const char* key, int value) {
-    if (!current->failure.assertion) current->inputs[key] = value;
+extern "C" void lab_input(const char* key, size_t len, int value) {
+    if (current->assertion.empty()) current->inputs[{key, len}] = value;
 }
-extern "C" void lab_mismatch(const char* label, int expected, int actual) {
-    if (!current->failure.assertion) current->failure = {label, expected, actual};
+extern "C" void lab_mismatch(const char* label, size_t len, int expected, int actual) {
+    if (!current->assertion.empty()) return;
+    current->assertion.assign(label, len);
+    current->expected = expected;
+    current->actual = actual;
 }
 
 void DrivingProperties(NativeCases& cases) {
     std::vector<Case> catalog;
-    lab_catalog(&catalog);
-    for (auto c : catalog) cases.Batch(c.name, c.count, [&](unsigned seed, unsigned count) {
+    lab_catalog(reinterpret_cast<uintptr_t>(&catalog));
+    for (const auto& c : catalog) cases.Batch(c.name.c_str(), c.count, [&](unsigned seed, unsigned count) {
         if (!lab_valid(seed, count)) return false;
         // Claim in ascending order. Once a failure is found, finish all smaller
         // seeds already in flight before publishing the first counterexample.
@@ -38,9 +43,9 @@ void DrivingProperties(NativeCases& cases) {
         selfdrive::planning::batch::Run(count, 1, [&](size_t i, size_t) {
             if (i >= first.load()) return;
             current = &results[i];
-            lab_trial(c.id, seed + i);
+            RunTrial(c.id, seed + i);
             current = nullptr;
-            if (results[i].failure.assertion) {
+            if (!results[i].assertion.empty()) {
                 auto old = first.load();
                 while (i < old && !first.compare_exchange_weak(old, i)) {}
             }
@@ -49,7 +54,8 @@ void DrivingProperties(NativeCases& cases) {
         const auto i = first.load();
         Property trial(seed + i);
         for (auto& [key, value] : results[i].inputs) trial.Input(key.c_str(), value);
-        trial.Report(c.name, seed + i, results[i].failure);
+        const auto& f = results[i];
+        trial.Report(c.name.c_str(), seed + i, {f.assertion.c_str(), f.expected, f.actual});
         return false;
     });
 }

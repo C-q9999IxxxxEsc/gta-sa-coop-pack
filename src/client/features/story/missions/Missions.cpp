@@ -6219,6 +6219,7 @@ public:
         // where another plugin puts a call of its own, and the game jumped to E8xxxxxx on the first script (issue #52)
         mem::RedirectCallFn(0x46A21B, &HookScriptProcess, &g_origScriptProcess);
         mem::RedirectCallFn(0x484361, &HookScriptClearArea, &g_origClearArea);  // CLEAR_AREA (opcode 0395)
+        jobs::InstallHooks();
         mem::RedirectCallFn(0x5D1520, &HookRadarSave, &g_origRadarSave);  // CGenericGameStorage::GenericSave -> CRadar::Save
         mem::HookFn(0x609590, &HookCanPlayerStartMission, &g_origCanStart, "CPlayerPed::CanPlayerStartMission");
         mem::HookFn(0x56E580, &HookKillPlayer, &g_origKillPlayer, "CPlayerInfo::KillPlayer");

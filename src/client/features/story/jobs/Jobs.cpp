@@ -17,6 +17,7 @@
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
 #include "shared/game/Script.h"
+#include "shared/lib/memory/Memory.h"
 
 namespace coop::jobs {
 
@@ -540,6 +541,29 @@ void LogDoorByUs(CPlayerPed* me) {
     }
 }
 
+// A meter takes the noise of its own player alone. GET_SOUND_LEVEL_AT_COORDS (0855, BURGJB's meter in the owner's game
+// and Noise in the others) adds up every sound event of the world's global group near the place
+// (CEventGlobalGroup::GetSoundLevel): a player's steps, more with the balaclava, landings, and the thing it carries
+// (CPed 0x5E5BCB, CTaskSimpleHoldEntity). The other players' copies here are player peds that make the same events.
+// Their noise filled each game's meter as well as their own: with four in a house the residents woke seconds after the
+// way in, everyone got 3 stars, and the van could not be unloaded at the lockup while the police were after it
+// (BURG50). Their own games measure them, and an alarm there wakes this house too (Alarm).
+using SoundLevelFn = float(__fastcall*)(void*, void*, CEntity*, CVector*);
+SoundLevelFn g_origSoundLevel = nullptr;
+float __fastcall HookScriptSoundLevel(void* group, void* edx, CEntity* entity, CVector* at) {
+    if (entity || !(g_houses || OwnBurglary())) return g_origSoundLevel(group, edx, entity, at);
+    float level = 0.0f;
+    int n = std::clamp(Field<int32_t>(group, 0x08), 0, 16);  // CEventGroup::m_count, m_events[16] at +0x0C
+    for (int i = 0; i < n; ++i) {
+        void* e = Field<void*>(group, 0x0C + i * 4);
+        auto* by = e ? CallVirtual<10, CEntity*>(e) : nullptr;  // CEvent::GetSourceEntity
+        if (!e || (by && by->IsPed() && Players::Instance().FindByPed((CPed*)by))) continue;
+        float l = CallMethod<0x4B2850, float>(e, (CEntity*)nullptr, at);    // CEvent::GetSoundLevel
+        if (l > 0.0f) level += Call<0x4AC050, float>(level, l);            // CEvent::CalcSoundLevelIncrement
+    }
+    return level;
+}
+
 // owner: its residents woke (98@, or a resident up) while its player is in a house; told once
 bool OwnerWoke() {
     bool woke = OwnBurglary() && Local(kInHouse) == 1 && (Local(kWoke) == 1 || Global(kResidentUp) == 1);
@@ -711,6 +735,11 @@ void Alarm(float x, float y, float z) {
 }
 
 uint32_t NoiseVar() { return g_houses ? kNoiseMeter : 0; }
+
+void InstallHooks() {
+    if (!mem::RedirectCallFn(0x47123F, &HookScriptSoundLevel, &g_origSoundLevel))  // GET_SOUND_LEVEL_AT_COORDS
+        LOGW("Joint burglary: no call at 0x47123F (another mod?), the other players' noise fills the meters");
+}
 
 void WorldLoaded() {  // the entrances were made anew with hours of their own: none of ours to give back
     g_allOpen = false;

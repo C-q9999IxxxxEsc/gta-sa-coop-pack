@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Callable
 
-from . import manifests, temporal
+from . import far_owner, manifests, temporal
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,11 @@ class Suite:
     hot_reload: bool = False
     verify_pair: Callable | None = None
     deps: tuple[tuple[str, str], ...] = ()
+    without_mod: frozenset[tuple[str, str]] = frozenset()  # (scenario, role) of clients that play without the mod
+
+
+# Two-client cases of the co-op client alone, so no mod manifest names their verifier.
+CORE_PAIRS = {"ambient/far-owner": Suite("scripted far civilian", verify_pair=far_owner.verify_pair)}
 
 
 def load_suite(spec):
@@ -33,7 +38,7 @@ def load_suite(spec):
     if paired is not None and not callable(paired):
         raise ValueError(f"{spec.verifier}.verify_pair is not callable")
     return Suite(spec.trigger, spec.target, spec.plugin, verify, spec.outputs, spec.hot_reload,
-                 paired, spec.deps)
+                 paired, spec.deps, frozenset(getattr(module, "WITHOUT_MOD", ())))
 
 
 def discover(root=Path(__file__).parent / "probe/cases", *, catalog=None):
@@ -47,7 +52,7 @@ def discover(root=Path(__file__).parent / "probe/cases", *, catalog=None):
         owner = path.parent.name
         if owner in catalog.mods and owner != "core" and owner not in suites:
             raise ValueError(f"{name}: missing live settings in {owner}/gameplay-tests.json")
-        cases[name] = suites.get(owner, Suite())
+        cases[name] = CORE_PAIRS.get(name) or suites.get(owner, Suite())
     return cases
 
 

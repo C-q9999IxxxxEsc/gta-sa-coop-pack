@@ -7,7 +7,7 @@
 
 #include <cmath>
 
-#include "game/game_sa.h"
+#include "game/PlayerInput.h"
 #include "game/host.h"
 #include "gps/waypoint.h"
 #include "hud/hud.h"
@@ -136,10 +136,9 @@ void StartPlayerDrive(CPed* me) {
     EndSession();
     float x{}, y{};
     const CVector pos = vehicle->GetPosition();
-    const int type = vehicle->VehicleSubClass();
     const char* error = nullptr;
     if (!g_playerApi) error = "AI DRIVE UNAVAILABLE - CHECK SELFDRIVING.LOG";
-    else if (type != VEHICLE_TYPE_AUTOMOBILE && type != VEHICLE_TYPE_MTRUCK) error = "AI DRIVE REQUIRES A CAR";
+    else if (!drive::SupportsPlayerDrive(vehicle)) error = "AI DRIVE REQUIRES A CAR OR BIKE";
     else if (!GetMapWaypoint(x, y)) error = "SET A MAP WAYPOINT FIRST";
     else if (HasArrivedAtWaypoint(WaypointDistance(pos.x, pos.y, x, y), g_cfg.arrivalRadius)) error = "ALREADY AT WAYPOINT";
     if (error) {

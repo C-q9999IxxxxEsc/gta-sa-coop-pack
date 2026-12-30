@@ -80,8 +80,9 @@ Put `gameplay-tests.json` beside the source mod's `mod.json`. Either section can
 
 - **Live:** add `probe/cases/traffic/stop.cpp` and `traffic.py` under `tools/gameplay_tests/`. Define `verify(artifacts, result, rows)` there. The runner resolves the target, ASI name and hot-reload capability from `mod.json`, and collects the plugin log. Declare extra sandbox outputs such as `["snapshot.fpf"]` in `live.outputs` to clear and collect them per request. See [Fair Police](../modpack/mods/fair-police/gameplay-tests.json).
 - **Paired:** implement `verify_pair(artifacts, report, results, rows)` in the verifier and select the two-client plan in `Plan()` with `Paired()` and `Observer()`. The [coordinator](../tools/gameplay_tests/pair.py) checks run identity, processes, local/peer IDs, per-client evidence and cleanup. The verifier compares decisions and native results and sets the overall verdict. See the [paired fixture](#paired-live-fixture).
+- **What counts as a crash:** solo and paired runs end when a game process is gone or its `coop.log` reports an unhandled exception. `crash.log` alone does not end them: it also gets a stack when a load takes over 15 s. So a handled (`first-chance`) fault does not fail a run, and a game that hangs for good fails only at `--timeout`. Read `crash.log` in the artifacts also after a PASS.
 - **Native:** add `modpack/tests/test_traffic_sim.cpp`. `sources` lists the mod-relative C++ files to link with the test, excluding the plugin entry point. For one executable with no filters omit `named`. A test that loads a fixture DLL can specify its source filename under `modpack/tests` as `fixture`, as in [hot reload](../modpack/hot-reload/gameplay-tests.json).
-- **Built-in client feature:** put a native-only manifest in `src/client/features/<feature>/gameplay-tests.json`. Since these features share the client target, give each a unique top-level `name` matching `test_<name>.cpp`. List feature-relative files in `native.sources` and any `src/common` translation units in `native.common`. See [Discord Presence](../src/client/features/discord/gameplay-tests.json). Disposable GTA profiles disable Discord publishing; the native IPC suite uses private test pipes.
+- **Built-in client feature:** put a native-only manifest in `src/client/features/<feature>/gameplay-tests.json` or `src/client/entities/<entity>/gameplay-tests.json`. Since these features share the client target, give each a unique top-level `name` matching `test_<name>.cpp`. List feature-relative files in `native.sources` and any `src/common` translation units in `native.common`. See [Discord Presence](../src/client/features/discord/gameplay-tests.json). Disposable GTA profiles disable Discord publishing; the native IPC suite uses private test pipes.
 - **Named cases:** include [NativeCases.h](../modpack/tests/NativeCases.h), construct `NativeCases run(argc, argv);` in `main`, guard each test with `if (run("stop")) TestStop();`, then `return run.Result();`. Names stay with their tests. See [Gasoline](../modpack/tests/test_gasoline.cpp). Verify with `python tools/test.py --list-native` and `python tools/test.py --native traffic-sim/stop`. The live case is `traffic/stop`; the native name comes from the build target with underscores rendered as hyphens.
 - **Replay:** with both sections present, add `"replay": {"capture": "road.trc", "adapter": "traffic_replay.cpp", "source": "signals.cpp"}`. Choose a unique file extension. The runner collects the primary capture automatically and links the adapter under `tools/gameplay_tests/` with `native.sources`. `--replay-source` replaces just the declared source. Save regression files with that extension in `modpack/tests/`. See [Gasoline's manifest](../modpack/mods/gasoline/gameplay-tests.json).
 
@@ -241,6 +242,21 @@ sequenceDiagram
 The [fixture](../tools/gameplay_tests/probe/PolicePair.cpp) exchanges one-shot barriers through atomic files. Only `armed` is acknowledged to its sender; other barriers cross games. Player and NPC updates and nomination bytes travel through the game's own session. The [verifier](../tools/gameplay_tests/fair_police.py) reconstructs the expected packet independently, compares the owner callback, then checks the two timelines. It compares visible movement instead of requiring a mirror to run the owner's task tree. See [commands and tolerances](gameplay-testing-roadmap.md#4-reproduce-multiplayer-only-bugs).
 
 Replay `observer/` to verify the outgoing channel, tag, IDs, branch and echoed time. Replay `owner/` to feed the recorded packet into `Dispatch::Receive` before `Tick`, preserving the baseline and receipt during reduction. The live comparison checks the actual sequence; a shortened observer recording starts with a different sequence clock.
+
+### Far owner fixture
+
+[far-owner.cpp](../tools/gameplay_tests/probe/cases/ambient/far-owner.cpp) asks whether a player's street life depends on the distance to the other player. It runs with the co-op client alone, so [registry.py](../tools/gameplay_tests/registry.py) names its verifier in `CORE_PAIRS` instead of a mod manifest. It observes and changes no density, mission or AI setting.
+
+```powershell
+python tools/test.py ambient/far-owner --coop --instance PATH
+python tools/test.py ambient/far-owner --coop --observer guest --instance PATH
+```
+
+1. **Population:** the owner stays in one street. The observer visits 1000, 100, 75, 50, 75 and 100 m. The same 75 m is sampled on the way in and out, because the guest stops making people at 60 m and starts again at 90 m.
+2. **Announcement:** with the observer back at 1000 m, the owner spawns a civilian and loops a stock clip on it. The civilian has ID 0 until the observer comes within range. It must then get an ID with the same handle, and the clip must not restart.
+3. **Transfer:** the observer stands near the civilian and the owner leaves. The observer's copy must keep its handle, change its owner and get a new ID.
+
+[far_owner.py](../tools/gameplay_tests/far_owner.py) names the first contradiction, such as `actor-missing`, `actor-slot-reused`, `clip-restarted` or `far-population`. A mission, a scene or zero pedestrian density gives `SETUP_ERROR`, since each explains an empty street by itself. The summary reports whether the pose stays after the transfer but does not judge it.
 
 ## 3. Where does the bike regression diverge?
 

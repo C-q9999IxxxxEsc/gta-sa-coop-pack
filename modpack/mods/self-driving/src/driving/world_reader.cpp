@@ -112,8 +112,8 @@ planner::Vehicle ReadVehicle(sa::CVehicle* vehicle) {
     out.gas = vehicle->GasPedal();
     out.brake = vehicle->BrakePedal();
     out.gear = sa::Field<uint8_t>(vehicle, 0x4B4);
-    out.bike = vehicle->IsBike();
     const auto type = vehicle->VehicleSubClass();
+    out.bike = vehicle->IsBike() || type == sa::VEHICLE_TYPE_QUAD;  // short-wheelbase traffic
     out.automobile = type == sa::VEHICLE_TYPE_AUTOMOBILE || type == sa::VEHICLE_TYPE_MTRUCK;
     if (out.automobile) {
         // CAutomobile::m_fIntertiaValue1/2, verified in gta-reversed, used by the transmission.

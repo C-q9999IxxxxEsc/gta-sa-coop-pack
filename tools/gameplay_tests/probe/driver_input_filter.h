@@ -5,9 +5,8 @@
 #include <utility>
 
 namespace selfdrive {
-namespace {
-uint32_t g_probeKeys = 0;
-DWORD g_probeTick = 0;
+inline uint32_t g_probeKeys = 0;
+inline DWORD g_probeTick = 0;
 
 void FilterShortcuts(Shortcuts& input) {
     const auto keys = std::exchange(g_probeKeys, 0);
@@ -15,7 +14,6 @@ void FilterShortcuts(Shortcuts& input) {
         input = {true, bool(keys & probe::kAutoDrive), bool(keys & probe::kHurry)};
     }
 }
-} // namespace
 
 extern "C" {
 __declspec(dllexport) void __cdecl SelfDrivingPressKeysV1(uint32_t keys) {

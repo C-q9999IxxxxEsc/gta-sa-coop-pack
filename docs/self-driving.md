@@ -1,6 +1,6 @@
 # Self-driving (`SelfDriving.asi`)
 
-Drives a car along the GPS route to the map waypoint, using the car's real handling. It works
+Drives a car or bike along the GPS route to the map waypoint using the vehicle's handling. It works
 from the driver's seat, and [Ask for Ride](ask-for-ride.md) uses it to drive passengers.
 
 - [Planner](self-driving-planner.md): how the car decides where to go.
@@ -9,17 +9,16 @@ from the driver's seat, and [Ask for Ride](ask-for-ride.md) uses it to drive pas
 
 ## Source and setup
 
-[`modpack/mods/self-driving`](../modpack/mods/self-driving) is a tracked copy of standalone SelfDriving + GPS
+[`modpack/mods/self-driving`](../modpack/mods/self-driving) was imported from standalone SelfDriving + GPS
 (`gta-sa-self-driving` commit `defe24dff34b3409a15ee12576ffbdc43cac88d2`). No second checkout is needed.
 Use [the pack build](self-driving-planner.md#building-the-planner), not the standalone ZIP builder.
 
-The standalone mod is the source of truth for this snapshot. The ASI, generated drives and replay simulator
-all use its Rust planner crate. The co-op client compiles its `src/gps` with `COOP_CLIENT` even when the
+Bike support was added in the pack after the import. The ASI, generated drives and replay simulator
+all use the same Rust planner crate. The co-op client compiles its `src/gps` with `COOP_CLIENT` even when the
 optional ASI is disabled. See [hook ownership](../modpack/mods/self-driving/COMPATIBILITY.md).
 
-Keep pack adapters and tests outside the copied directory. For a future import, replace the whole directory
-with the tracked files from the chosen standalone commit, including deletions. Compare `git rev-parse HEAD:modpack/mods/self-driving`
-with `git rev-parse HEAD^{tree}` in the source checkout, update the revision above and run the [driving tests](driving-tests.md).
+Keep pack adapters and tests outside the mod directory. For a future import, preserve changes made here since the
+revision above and run the [driving tests](driving-tests.md).
 
 ## Player, development and test builds
 
@@ -35,11 +34,11 @@ separate from the player mod. Run `python tools/test.py --changed`,
 `--native self_driving_hooks`, `--native self_driving` or `--native waypoint_gps` from this worktree.
 Use private managed game copies under this worktree's ignored `dist/`, never under the standalone repository.
 
-## Driving your own car
+## Driving your own vehicle
 
-Set a pause-map waypoint while driving a car or monster truck. Release the driving controls
-and press **I** to start. Press **Y** to change pace, or **I** again to take over.
-Steering, pedals, handbrake, exit, losing control of the car or clearing a distant waypoint
+Set a pause-map waypoint while driving a car or monster truck, or riding a motorcycle or bicycle.
+Release the driving controls and press **I** to start. Press **Y** to change pace, or **I** again to take over.
+Steering, pedals, handbrake, exit, losing control of the vehicle or clearing a distant waypoint
 also ends the trip. At arrival the planner brakes to a stop before disengaging.
 When no open road leads to the waypoint, it drives up to the closed road, stops there and says so. The route is
 grey from there on.
@@ -131,11 +130,14 @@ Defined in [VehicleDriveApi.h](../modpack/mods/self-driving/include/drive/Vehicl
 - **`setControlOverride` / `clearControlOverride`**: for NPC drivers, installs a short-TTL (250 ms) override inside `Vehicles.cpp`'s existing hook on `CCarCtrl::SteerAICarWithPhysics` (`0x437C20`), writing `CVehicle::m_fSteerAngle` (`+0x494`), `m_fGasPedal` (`+0x49C`), `m_fBrakePedal` (`+0x4A0`), and `bIsHandbrakeOn` (`+0x428` bit 5) directly inside GTA's physics loop without fighting GTA's stock AI. The 250 ms TTL ensures hot-reloads or crashes never leave a vehicle stuck under stale controls. After a frame longer than that, the next command is accepted again; only real driver input ends the player's trip.
 
 The separate `CoopGetPlayerDriveApiV1` export uses the same API layout. GTA 1.0 US calls
-`CAutomobile::ProcessControlInputs` (`0x6AD690`) through the virtual call at `0x6B4CD4`.
-The hook lets GTA process inputs first, then applies the command only while the local player
-remains the driver of the same owned car. Manual input and forced braking take priority.
+`CAutomobile::ProcessControlInputs` (`0x6AD690`) at `0x6B4CD4`. Motorcycles and bicycles call
+`CBike::ProcessControlInputs` (`0x6BE310`) at `0x6BC9F3` and `0x6C14EE` respectively. Both hooks let GTA
+process inputs first, then apply the command only while the local player drives the same owned vehicle.
+Manual input and forced braking take priority. Motorcycles require a running engine; bicycles do not.
+GTA still controls leaning and pedalling. The planner uses a short wheelbase for bikes but its physics model
+is calibrated on cars.
 
-GTA also narrows a player driver's steering at speed, after that hook: about a third of the angle is left at 28 m/s.
+For cars, GTA also narrows a player driver's steering at speed, after that hook: about a third of the angle is left at 28 m/s.
 NPC drivers are exempt. [PlayerSteering.h](../modpack/mods/self-driving/src/game/PlayerSteering.h) replaces that one
 multiplication (`0x6B2A2E`) and skips it only on a tick where the hook applied our command, so the wheels get the
 requested angle up to the steering lock, as with an NPC driver. Manual driving keeps GTA's reduction.
@@ -148,6 +150,7 @@ If the game rejects a command mid-trip, the trip ends.
 
 `python tools/test.py self-driving/driver-seat --game` seats the player in San Fierro, starts AI driving, takes over,
 checks that the AI releases the car, starts again and checks that the car stops at the waypoint.
+`python tools/test.py self-driving/route-drive --game --routes tools/gameplay_tests/routes/bikes.json` tests a Sanchez and a BMX on the same road. Check both outcomes for `arrived`; the batch reports a completed measurement even if a trip failed.
 `self-driving/boxed-in` starts between two occupied cars, bumper to bumper, and checks that the car pushes its way out.
 `waypoint/closed-roads` checks the route to the San Fierro airfield with the gate shut and open, and round a street a
 script switches off.

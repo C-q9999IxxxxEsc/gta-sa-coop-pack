@@ -118,6 +118,7 @@ def sandbox(instance, save, *, session=None, guest=False):
         if save:
             shutil.copyfile(save, profile / SLOT)
         port, password = session or connection()
+        verbose = "\nverbose_log=1" if os.environ.get("SA_COOP_TEST_VERBOSE_LOG") == "1" else ""
         # Every sandbox is a new path to Windows Firewall, which asks about each one that listens beyond loopback.
         (game / "coop/server.ini").write_text(f"[server]\ninternet=0\nlocal_only=1\nport={port}\n")
         (game / "coop/coop.ini").write_text(f"""[player]
@@ -144,7 +145,7 @@ enabled=0
 [discord]
 enabled=0
 [debug]
-firewall_prompt=0
+firewall_prompt=0{verbose}
 """, encoding="utf-8")
         yield game
     finally:
@@ -245,6 +246,12 @@ def process(game, name=""):
         job.Close()
 
 
+def crashed(game):
+    """crash.log alone is no crash: a load over 15 s leaves a "main thread not responding" stack there too."""
+    log = game / "coop/coop.log"
+    return log.exists() and "(unhandled) - see crash.log" in log.read_text(encoding="utf-8", errors="replace")
+
+
 def wait(game, job, deadline, output="result.json", pid=None, *, guest=False, fresh=False):
     while time.monotonic() < deadline:
         log = game / "coop/coop.log"
@@ -262,7 +269,7 @@ def wait(game, job, deadline, output="result.json", pid=None, *, guest=False, fr
         if fresh and (game / "clean-save.err").exists():
             raise ValueError(f"clean save: {(game / 'clean-save.err').read_text()}")
         active = pids(job)
-        if not active or (pid and pid not in active) or "(unhandled) - see crash.log" in text:
+        if not active or (pid and pid not in active) or crashed(game):
             if pid or (game / "timeline.jsonl").exists() or (game / "coop/crash.log").exists():
                 raise ChildProcessError("game exited before result")
             raise ValueError("launcher exited without starting probe")

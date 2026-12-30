@@ -4,6 +4,7 @@
 #include <cstdio>
 #include "host.h"
 #include "hooks.h"
+#include "PlayerInput.h"
 #include "PlayerSteering.h"
 #include "gps/Gps.h"
 #include "gps/GpsLogic.h"
@@ -28,9 +29,9 @@ namespace {
 using namespace sa;
 using hooks::Patch;
 namespace gps = coop::gps;
-constexpr uintptr_t kCarInput = 0x6AD690;
+constexpr uintptr_t kCarInput = 0x6AD690, kBikeInput = 0x6BE310;
 constexpr uintptr_t kDrawBlips = 0x588050;
-constexpr uintptr_t kCarSlot = 0x871180, kMonsterSlot = 0x871838;
+constexpr uintptr_t kCarSlot = 0x871180, kMonsterSlot = 0x871838, kBikeSlot = 0x8713C0, kBmxSlot = 0x871588;
 bool radar = false;
 gps::logic::ArrivalTracker arrival;
 
@@ -45,12 +46,11 @@ struct Command {
 
 bool CanDelegate(CVehicle* car) {
     if (!car || car->Status() != 0 || !car->Driver() || car->Driver() != FindPlayerPed(0) ||
-        car != Call<0x56E0D0, CVehicle*>(0, false) || !(car->VehicleFlagsLo() & 16) ||
-        (Field<uint8_t>(car, 0x42D) & 2)) return false;
+        car != Call<0x56E0D0, CVehicle*>(0, false) || !drive::HasDrivePower(car)) return false;
     const int type = car->VehicleSubClass();
-    if (type != VEHICLE_TYPE_AUTOMOBILE && type != VEHICLE_TYPE_MTRUCK) return false;
     const auto slot = reinterpret_cast<uintptr_t>(car->vtable) + 0x60;
-    if (slot != (type == VEHICLE_TYPE_AUTOMOBILE ? kCarSlot : kMonsterSlot)) return false;
+    if (!((type == VEHICLE_TYPE_AUTOMOBILE && slot == kCarSlot) || (type == VEHICLE_TYPE_MTRUCK && slot == kMonsterSlot) ||
+          (type == VEHICLE_TYPE_BIKE && slot == kBikeSlot) || (type == VEHICLE_TYPE_BMX && slot == kBmxSlot))) return false;
     constexpr uintptr_t pad = addr::Pads;
     return PlayerControlsEnabled() && !Ref<uint8_t>(pad + 0x118) && // forced braking
            !Ref<int16_t>(pad + 0x1E) && !Ref<int16_t>(pad + 0x20) && // exit, gas
@@ -58,10 +58,11 @@ bool CanDelegate(CVehicle* car) {
            std::abs(int(Ref<int16_t>(pad))) <= 24;
 }
 
+template<uintptr_t OriginalInput>
 void __fastcall Input(CVehicle* car, void* edx, uint8_t player) {
-    CoopFullSteerCar = nullptr;
+    if constexpr (OriginalInput == kCarInput) CoopFullSteerCar = nullptr;
     using Original = void(__fastcall*)(CVehicle*, void*, uint8_t);
-    reinterpret_cast<Original>(kCarInput)(car, edx, player);
+    reinterpret_cast<Original>(OriginalInput)(car, edx, player);
     if (player || !command.active || GetVehicleRef(car) != command.handle) return;
     if (!CanDelegate(car) || (car->VehicleFlagsLo() & 0x20)) {
         command.active = false;
@@ -74,14 +75,15 @@ void __fastcall Input(CVehicle* car, void* edx, uint8_t player) {
     car->GasPedal() = std::clamp(c.gasPedal, -1.f, 1.f);
     car->BrakePedal() = std::clamp(c.brakePedal, 0.f, 1.f);
     if (c.handbrake) car->VehicleFlagsLo() |= 0x20;
-    CoopFullSteerCar = car;
+    if constexpr (OriginalInput == kCarInput) CoopFullSteerCar = car;
 }
 
 int __cdecl Submit(int handle, const drive::ControlOverride* control) {
     if (!control || handle < 0 || (!command.active && handle == command.handle)) return 0;
     auto* car = GetVehicle(handle);
-    if (!IsVehicleValid(car) || !CanDelegate(car) ||
-        Ref<uintptr_t>(reinterpret_cast<uintptr_t>(car->vtable) + 0x60) != uintptr_t(&Input)) return 0;
+    if (!IsVehicleValid(car) || !CanDelegate(car)) return 0;
+    const auto expected = car->IsBike() ? &Input<kBikeInput> : &Input<kCarInput>;
+    if (Ref<uintptr_t>(reinterpret_cast<uintptr_t>(car->vtable) + 0x60) != uintptr_t(expected)) return 0;
     command = {handle, true, GetTickCount64(), *control};
     return 1;
 }
@@ -115,12 +117,16 @@ Services Install(const Config& cfg, uintptr_t image) {
     factor.size = 6;
     std::memcpy(factor.before.data(), coop::kPlayerSteerFactorCode, 6);
     factor.after[5] = 0x90;
-    Patch controls[] = {Patch::Pointer(site(kCarSlot), kCarInput, uintptr_t(&Input)),
-                        Patch::Pointer(site(kMonsterSlot), kCarInput, uintptr_t(&Input)), factor};
+    Patch controls[] = {Patch::Pointer(site(kCarSlot), kCarInput, uintptr_t(&Input<kCarInput>)),
+                        Patch::Pointer(site(kMonsterSlot), kCarInput, uintptr_t(&Input<kCarInput>)), factor};
     if (!hooks::Install(controls)) {
         Log("Driver disabled: input or steering conflict (0x871180, 0x871838, 0x6B2A2E)");
         return {nullptr, true};
     }
+    // A bike mod owning either slot must not disable car driving.
+    Patch bikes[] = {Patch::Pointer(site(kBikeSlot), kBikeInput, uintptr_t(&Input<kBikeInput>)),
+                     Patch::Pointer(site(kBmxSlot), kBikeInput, uintptr_t(&Input<kBikeInput>))};
+    if (!hooks::Install(bikes)) Log("Bike driver disabled: input conflict (0x8713C0, 0x871588)");
     Log("Standalone: controls installed, radar=%d", int(radar));
     static const drive::Api api{sizeof(drive::Api), drive::Version, sizeof(drive::RoadPoint),
         gps::CopyWaypointRoute, gps::PlanRoadRouteNow, gps::FindNearestRoadPoint, Submit, Release};

@@ -93,6 +93,16 @@ class ModRegistryTests(unittest.TestCase):
         self.assertNotIn("gasoline", registry_mod.resolve_selection(reg, profile="default")[0])
         self.assertIn("gasoline", registry_mod.resolve_selection(reg, profile="full")[0])
 
+        self.assertIn("lively-peds", reg)
+        self.assertEqual(reg["lively-peds"]["kind"], "source")
+        self.assertFalse(reg["lively-peds"]["defaultEnabled"])
+        self.assertTrue(reg["lively-peds"]["release"])
+        self.assertIn("lively-peds", hr_ids)
+        self.assertEqual(targets["lively_peds"]["out"], "LivelyPeds.asi")
+        self.assertNotIn("lively-peds", registry_mod.resolve_selection(reg, profile="default")[0])
+        self.assertIn("lively-peds", registry_mod.resolve_selection(reg, profile="full")[0])
+        self.assertIn("lively-peds", registry_mod.resolve_selection(reg, profile="default", enable=["lively-peds"])[0])
+
     def test_resolve_selection_dependencies_and_profiles(self):
         reg = registry_mod.load_registry(ROOT)
 

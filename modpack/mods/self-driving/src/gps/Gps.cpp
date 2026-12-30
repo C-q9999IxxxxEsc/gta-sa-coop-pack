@@ -531,7 +531,7 @@ void gps::Process(bool ready, bool enabled, game::CRGBA localColour) {
     // in a car, a quad, a bike or a bicycle (no boat, plane, helicopter or train), at its wheel or beside the driver
     // (28.10: the passenger looked for the route too), outside, out of a cutscene (CCutsceneMgr::ms_running)
     bool canRoute = enabled && car &&
-                    ((type >= 0 && type <= VEHICLE_TYPE_QUAD) || type == VEHICLE_TYPE_BIKE || type == 10 /* BMX */) &&
+                    ((type >= 0 && type <= VEHICLE_TYPE_QUAD) || type == VEHICLE_TYPE_BIKE || type == VEHICLE_TYPE_BMX) &&
                     !me->AreaCode() && !Ref<int32_t>(0xB72914) && !Ref<uint8_t>(0xB5F851) && PathsInPlace();
     if (!canRoute) {
         DropAll();

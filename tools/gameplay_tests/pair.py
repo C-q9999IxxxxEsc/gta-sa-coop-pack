@@ -27,11 +27,19 @@ def launch(instance, save, suite, mod, artifacts, report, timeout):
                 proxy, session = links.enter_context(network.relay(session, artifacts, report["network"]))
             game = games[role] = stack.enter_context(host.sandbox(instance, save, session=session, guest=guest))
             stack.enter_context(host.evidence(game, folder, suite.plugin, outputs=suite.outputs))
-            installed = game / f"scripts/{suite.plugin}.asi"
-            shutil.copyfile(mod, installed)
-            if host.sha(installed) != report["sha256"]["plugin"] or host.sha(game / "coop.asi") != report["sha256"]["client"]:
+            if suite.plugin and (report["scenario"], role) not in suite.without_mod:
+                installed = game / f"scripts/{suite.plugin}.asi"
+                shutil.copyfile(mod, installed)
+                if host.sha(installed) != report["sha256"]["plugin"]:
+                    raise ValueError(f"{side}: binary changed during deployment")
+                (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
+                if suite.plugin == "LivelyPeds":
+                    ifp = host.ROOT / "modpack/mods/lively-peds/lively_peds.ifp"
+                    if ifp.exists():
+                        (game / "coop/anims").mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(ifp, game / "coop/anims/lively_peds.ifp")
+            if host.sha(game / "coop.asi") != report["sha256"]["client"]:
                 raise ValueError(f"{side}: binary changed during deployment")
-            (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
             (game / "warm.txt").touch()
             if guest:
                 (game / "guest.txt").touch()
@@ -51,7 +59,7 @@ def launch(instance, save, suite, mod, artifacts, report, timeout):
             if proxy:
                 proxy.check()
             for role, job in jobs.items():
-                if clients[role]["pid"] not in host.pids(job) or (games[role] / "coop/crash.log").exists():
+                if clients[role]["pid"] not in host.pids(job) or host.crashed(games[role]):
                     raise ChildProcessError(f"{role} exited or crashed")
                 for source in games[role].glob("*.out"):
                     if source in forwarded:

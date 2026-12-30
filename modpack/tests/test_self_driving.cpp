@@ -9,6 +9,7 @@
 #include "config.h"
 #include "drive/VehicleDriveApi.h"
 #include "driving/planner_driver.h"
+#include "game/PlayerInput.h"
 #include "game/PlayerSteering.h"
 #include "game/game_sa.h"
 #include "gps/waypoint.h"
@@ -19,6 +20,23 @@ namespace {
 
 using namespace selfdrive;
 using drive::RoadPoint;
+
+void TestPlayerDriveVehicles() {
+    struct VehicleFixture : sa::CVehicle { unsigned char fields[0x594]; } v{};
+    for (int type = 0; type <= 11; ++type) {
+        v.VehicleSubClass() = type;
+        assert(drive::SupportsPlayerDrive(&v) == (type == 0 || type == 1 || type == 9 || type == 10));
+        assert(v.IsBike() == (type == 9 || type == 10));
+    }
+    v.VehicleSubClass() = sa::VEHICLE_TYPE_BMX;
+    assert(drive::HasDrivePower(&v));
+    v.VehicleSubClass() = sa::VEHICLE_TYPE_BIKE;
+    assert(!drive::HasDrivePower(&v));
+    v.VehicleFlagsLo() = 0x10;
+    assert(drive::HasDrivePower(&v));
+    sa::Field<uint8_t>(&v, 0x42D) = 2;
+    assert(!drive::HasDrivePower(&v));
+}
 
 void TestPlayerDriveHandoff() {
     // Holding the car reads its forward speed via the 1.0 US vehicle view.
@@ -216,6 +234,7 @@ void TestRoutes() {
 
 int main(int argc, char** argv) {
     NativeCases cases(argc, argv);
+    if (cases("player-drive-vehicles")) TestPlayerDriveVehicles();
     if (cases("player-drive-handoff")) TestPlayerDriveHandoff();
     if (cases("stops-at-closed-road")) TestStopsAtClosedRoad();
     if (cases("player-steering-stub")) TestPlayerSteeringStub();

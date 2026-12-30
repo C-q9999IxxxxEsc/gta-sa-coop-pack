@@ -21,11 +21,14 @@ int main() {
     auto install = [page](Config c) { return host::Install(c, uintptr_t(page)).player; };
     auto& car = Ref<uintptr_t>(site(0x871180));
     auto& monster = Ref<uintptr_t>(site(0x871838));
+    auto& bike = Ref<uintptr_t>(site(0x8713C0));
+    auto& bmx = Ref<uintptr_t>(site(0x871588));
     auto* factor = &Ref<uint8_t>(site(0x6B2A2E));
     auto* radar = &Ref<uint8_t>(site(0x58AA2D));
     const uint8_t jump[] = {0xE9, 0x1E, 0xD6, 0xFF, 0xFF};
     auto stock = [&] {
         car = monster = 0x6AD690;
+        bike = bmx = 0x6BE310;
         std::memcpy(factor, coop::kPlayerSteerFactorCode, 6);
         std::memcpy(radar, jump, 5);
     };
@@ -45,6 +48,11 @@ int main() {
     assert(install(cfg));
     assert(!std::memcmp(radar, jump, 5) && car != 0x6AD690 && monster == car);
     assert(factor[0] == 0xE8 && factor[5] == 0x90);
+    assert(bike != 0x6BE310 && bike != car && bmx == bike);
+    stock();
+    bmx = 0x123456;
+    assert(install(cfg) && car != 0x6AD690);  // bike conflict must not disable cars
+    assert(bmx == 0x123456 && bike == 0x6BE310);
     stock();
     radar[0] = 0x90;
     assert(install({}) && radar[0] == 0x90);  // conflicting HUD stays intact

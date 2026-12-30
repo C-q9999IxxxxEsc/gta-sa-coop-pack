@@ -1,0 +1,4 @@
+{
+  "name": "peds",
+  "native": {"sources": ["PedAdopt.cpp"], "named": true}
+}

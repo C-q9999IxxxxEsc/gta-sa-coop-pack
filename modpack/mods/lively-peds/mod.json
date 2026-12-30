@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "lively-peds",
+  "name": "Lively Peds",
+  "description": "Ambient street life in co-op: shoppers, street cleaners, umbrellas in the rain, snack breaks, buskers and more.",
+  "category": "gameplay",
+  "required": false,
+  "defaultEnabled": false,
+  "dependsOn": [],
+  "release": true,
+  "build": {
+    "target": "lively_peds",
+    "kind": "dll",
+    "out": "LivelyPeds.asi",
+    "sources": ["*.cpp"],
+    "includes": [".", "repo:modpack/hot-reload", "repo:src", "repo:src/client", "repo:src/client/shared/api"],
+    "defines": [],
+    "cflags": ["-Werror"],
+    "libs": ["-lkernel32", "-luser32"],
+    "hotReload": true
+  },
+  "install": [
+    {
+      "from": "build:LivelyPeds.asi",
+      "to": "scripts/LivelyPeds.asi"
+    },
+    {
+      "from": "lively_peds.ifp",
+      "to": "coop/anims/lively_peds.ifp"
+    },
+    {
+      "from": "props/lp_umbrella.dff",
+      "to": "modloader/lively-peds/lp_umbrella.dff"
+    },
+    {
+      "from": "props/lp_umbrella.txd",
+      "to": "modloader/lively-peds/lp_umbrella.txd"
+    },
+    {
+      "from": "props/lively_peds.ide",
+      "to": "modloader/lively-peds/lively_peds.ide"
+    }
+  ],
+  "configs": [
+    {
+      "from": "LivelyPeds.ini",
+      "to": "scripts/LivelyPeds.ini",
+      "preserveExisting": true
+    }
+  ]
+}

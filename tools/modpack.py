@@ -401,6 +401,23 @@ def _run_build(targets: list[str], debug: bool = False) -> None:
     subprocess.run(cmd, cwd=ROOT, check=True)
 
 
+def stage_iso_installer(out: Path) -> None:
+    # Ship the complete upstream archive, including unshield, OpenSSL and zlib licenses.
+    name = 'unshield-1.8.0-windows-x64.zip'
+    digest = '0f9ac914281937b7b4073216708d753cc006666bb412edeca919e6bc3991994f'
+    cached = CACHE / name
+    if not cached.is_file() or sha(cached) != digest:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            download = Path(tmp) / name
+            urllib.request.urlretrieve(f'https://github.com/twogood/unshield/releases/download/1.8.0/{name}', download)
+            if sha(download) != digest:
+                raise ValueError('Unexpected unshield archive checksum')
+            download.replace(cached)
+    shutil.copyfile(cached, out / 'unshield.zip')
+    shutil.copyfile(PACK / 'launcher/IsoInstaller.ps1', out / 'IsoInstaller.ps1')
+
+
 def assemble(
     archive: Path | None = None,
     repository: str | None = None,
@@ -502,6 +519,7 @@ def _stage_pack(out: Path, registry: dict, release_ids: list[str], dep: Path, id
     write_json(out / "manifest.json", manifest)
     for name in ("Play-Coop.cmd", "Launcher.ps1", "Updater.ps1", "Instance.ps1", "Reset-Instance.cmd"):
         shutil.copyfile(PACK / "launcher" / name, out / name)
+    stage_iso_installer(out)
     shutil.copyfile(PACK / "PLAYER-README.md", out / "START-HERE.md")
     shutil.copyfile(LOCK, out / LOCK.name)
     shutil.copyfile(PACK / "dependencies.json", out / "dependencies.json")

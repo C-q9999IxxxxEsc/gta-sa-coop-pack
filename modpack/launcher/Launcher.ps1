@@ -333,7 +333,7 @@ try {
 
     $txtBase = New-Object System.Windows.Forms.TextBox
     $txtBase.Location = New-Object System.Drawing.Point(12, 22)
-    $txtBase.Size = New-Object System.Drawing.Size(496, 23)
+    $txtBase.Size = New-Object System.Drawing.Size(369, 23)
     $txtBase.ReadOnly = $true
     $txtBase.BackColor = [System.Drawing.Color]::White
     $txtBase.Text = $BaseGame
@@ -344,6 +344,12 @@ try {
     $btnBrowseBase.Size = New-Object System.Drawing.Size(80, 25)
     $btnBrowseBase.Text = 'Browse...'
     $grpBase.Controls.Add($btnBrowseBase)
+
+    $btnIso = New-Object System.Windows.Forms.Button
+    $btnIso.Location = New-Object System.Drawing.Point(387, 21)
+    $btnIso.Size = New-Object System.Drawing.Size(121, 25)
+    $btnIso.Text = 'Install from ISO...'
+    $grpBase.Controls.Add($btnIso)
 
     $lblBaseStatus = New-Object System.Windows.Forms.Label
     $lblBaseStatus.Location = New-Object System.Drawing.Point(12, 48)
@@ -855,6 +861,26 @@ try {
             & $refreshLocal
         }
     }
+
+    $btnIso.Add_Click({
+        try {
+            if (!$script:manifest) { throw 'Select a co-op pack first.' }
+            $installer = Join-Path $PSScriptRoot 'IsoInstaller.ps1'
+            if (![IO.File]::Exists($installer) -or ![IO.File]::Exists((Join-Path $PSScriptRoot 'unshield.zip'))) {
+                throw 'Extract the latest co-op pack ZIP to get the offline ISO installer.'
+            }
+            . $installer
+            $installed = Show-DiscInstaller $form $script:activePackDir $script:activeInstanceDir
+            if ($installed) {
+                $txtBase.Text = $installed
+                & $validateBase
+                & $savePreferences
+                if ($script:baseGameValid -and (& $runSync $false $false)) {
+                    $lblStatus.Text = 'Installation complete. Click Play GTA SA to start.'
+                }
+            }
+        } catch { Show-ErrorBox $_.Exception.Message }
+    })
 
     $btnPlay.Add_Click({
         $ok = & $runSync $true $false

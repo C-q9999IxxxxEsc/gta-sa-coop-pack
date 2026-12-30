@@ -191,6 +191,9 @@ function Install-PackRelease($Root, $Release, $ProgressState, $RestartArgs) {
             [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
             $next = Get-Content -LiteralPath (Join-Path $stage 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($next.version -ne $Release.Version) { throw 'Unexpected update version.' }
+            if ([IO.File]::Exists((Join-Path $stage 'IsoInstaller.ps1'))) {
+                $managed += @('IsoInstaller.ps1', 'unshield.zip')
+            }
             $managed += @('Instance.ps1', 'Updater.ps1', 'Launcher.ps1', 'Play-Coop.cmd',
                           'Reset-Instance.cmd', 'START-HERE.md', 'dependencies.json', 'dependencies.lock.json', 'manifest.json')
         } else {

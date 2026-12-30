@@ -34,7 +34,7 @@ class UpdaterTest(unittest.TestCase):
             archive.writestr("manifest.json", json.dumps(manifest))
             archive.writestr("payload/new", "new")
             for name in ("Instance.ps1", "Updater.ps1", "Launcher.ps1", "Play-Coop.cmd", "Reset-Instance.cmd",
-                         "START-HERE.md", "dependencies.json", "dependencies.lock.json"):
+                         "IsoInstaller.ps1", "unshield.zip", "START-HERE.md", "dependencies.json", "dependencies.lock.json"):
                 archive.writestr(name, "updated")
         with (self.root / "Updater.ps1").open("a") as script:
             script.write(r"""
@@ -111,6 +111,8 @@ function Start-Process {
         (self.root / "launcher-config.json").write_text('{"autoInstall":true,"closeOnLaunch":false}')
         self.run_gui()
         self.assertEqual((self.root / "payload/new").read_text(), "new")
+        self.assertEqual((self.root / "IsoInstaller.ps1").read_text(), "updated")
+        self.assertEqual((self.root / "unshield.zip").read_text(), "updated")
         self.assertFalse((self.root / "payload/obsolete").exists())
         self.assertEqual((self.root / "instance/coop.ini").read_text(), "original")
         self.assertEqual((self.root / "local-mods/custom.asi").read_text(), "original")

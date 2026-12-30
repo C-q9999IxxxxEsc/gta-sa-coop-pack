@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Windows, a complete classic GTA San Andreas installation, and no running game/server.
+- Windows, a complete classic GTA San Andreas installation or supported local DVD image, and no running game/server.
 - GTA SA 1.0 US: executable size 14,383,616 bytes; SHA-256
   `a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26`.
   The launcher requires this exact audited build because the shopping
@@ -12,6 +12,22 @@
   (even if it has old mods or Silent's ASI Loader installed). Both players should
   use the same modpack version.
 - Keep GTA's frame limiter enabled for Framerate Vigilante's configured 60 FPS limit.
+
+## Optional: install from a local ISO (Windows x64)
+
+In `Play-Coop.cmd`, choose **Install from ISO...**. Select your DVD image and the
+compatible executable above (preselected if `gta_sa.exe` sits beside the ISO).
+Read the license from the image, check the box if you agree, and click **Install**.
+The launcher creates a new `GTA-SA-Base` under the selected parent, then prepares
+`instance/` with your selected mods. Click **Play GTA SA** when ready. Keep the
+base folder; the instance links to it. Do not distribute either folder.
+
+Allow 8 GiB free including temporary files. This offline importer supports only
+one verified 4,231,110,656-byte image (SHA-256
+`2cfa6fafc3ec7b8a408a3fbc2198e21d5f55a3d0221c792dcd68444b022db848`).
+It uses the bundled unshield 1.8.0 utility (licenses in `unshield.zip`), not the
+DVD setup program. It does not install DirectX or register a Windows uninstaller.
+For other images, use an existing installation as described below.
 
 ## Quick start
 

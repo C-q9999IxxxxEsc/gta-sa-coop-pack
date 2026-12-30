@@ -79,8 +79,12 @@ Over/Resume, **X** to Stop & Get Out). Its keys are in `instance/scripts/AskForR
 **Self-driving** (`SelfDriving.asi`, enabled by default) drives those rides, and your own car too:
 in a car or monster truck, set a map waypoint, release the driving controls and press **I**.
 **Y** toggles Hurry. Press **I** again, steer, brake or accelerate to take over. The AI stops at
-the destination and hands control back. It drives aggressively around traffic, using the car's
-handling. Speeds, arrival radius and keys are in `instance/scripts/SelfDriving.ini`; set
+the destination and hands control back. The normal open-road target is 90 km/h. The driver
+slows for bends and traffic, but can still make mistakes. Be ready to take over.
+
+While the AI drives, press **F6** to cycle between the planned path, alternative paths,
+everything the driver sees, and no overlay. This replaces trip recording in earlier versions.
+Speeds, arrival radius and keys are in `instance/scripts/SelfDriving.ini`; set
 `[Keys] AutoDriveKey=OFF` to disable the shortcut. Settings you changed in an older
 `AskForRide.ini` move there by themselves.
 

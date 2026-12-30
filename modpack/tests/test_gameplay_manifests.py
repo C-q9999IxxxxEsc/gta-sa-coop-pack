@@ -123,7 +123,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(native.affected(catalog, ["modpack/tests/test_hot_mod.cpp"]), ["hot_reload"])
         self.assertCountEqual(native.affected(catalog, ["modpack/tests/NativeCases.h"]),
                               ["discord_presence", "entrances", "fair_police", "gasoline", "jobs", "lively_peds", "peds", "props",
-                               "self_driving", "waypoint_gps", "replay"])
+                               "self_driving", "traffic", "waypoint_gps", "replay"])
         self.assertEqual(native.affected(catalog, ["src/client/features/waypoint/Waypoint.cpp"]), ["waypoint_gps"])
         # a built-in feature below a group folder (story/) has its suite too
         self.assertEqual(native.affected(catalog, ["src/client/features/story/jobs/Jobs.cpp"]), ["jobs"])

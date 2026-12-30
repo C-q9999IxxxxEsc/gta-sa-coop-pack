@@ -105,6 +105,8 @@ bool ClientConfig::Load(const std::wstring& coopDirectory) {
     radioNpcChance = std::clamp(ini.GetFloat("radio", "npc_chance", radioNpcChance), 0.0f, 1.0f);
     radioParkedSeconds = std::clamp(ini.GetInt("radio", "parked_seconds", radioParkedSeconds), 0, 300);
     radioPopup = ini.GetBool("radio", "popup", radioPopup);
+    trafficDensity = std::clamp(ini.GetFloat("traffic", "density", trafficDensity), 0.25f, 4.0f);
+    rareCars = std::clamp(ini.GetFloat("traffic", "rare_cars", rareCars), 1.0f, 5.0f);
 
     chatKey = ini.GetInt("keys", "chat", chatKey);
     passengerKey = ini.GetInt("keys", "enter_as_passenger", passengerKey);

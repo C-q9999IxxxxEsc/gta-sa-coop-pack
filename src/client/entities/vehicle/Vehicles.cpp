@@ -382,6 +382,14 @@ NetVehicle* Vehicles::Find(CVehicle* v) {
 
 bool Vehicles::IsMirror(const NetVehicle& nv) const { return nv.owner != Net().MyId(); }
 
+// a copy of another game's car is a mission car here (Protect, CREATE_CAR): not one of ours that a script of this game holds
+int Vehicles::MissionCopies() {
+    int n = 0;
+    for (auto& [id, nv] : m_byId)
+        n += IsMirror(nv) && Alive(nv) && nv.veh->CreatedBy() == VEHICLE_CREATED_MISSION && !ScriptHolds(nv.veh);
+    return n;
+}
+
 NetVehicle* Vehicles::EnsureNetworked(CVehicle* v) {
     // a train is the Trains module's (CREATE_CAR made a train off its rails in the other game): a player getting into its
     // cab announced it as a car

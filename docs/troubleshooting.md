@@ -14,6 +14,12 @@ For repeatable free-roam scenarios and faster reruns, see the [gameplay testing 
 5. Run `instance\Play-Modpack.cmd` directly, repeat the repro, and confirm in `coop.log` that the fix ran for the intended entity. `Play-Coop.cmd` can rebuild the instance from an older payload. If unsure, compare `instance\coop.asi` with `build\release\bin\coop.dll` by SHA-256.
 6. Test relevant exceptions: police, mission vehicles, scripted NPCs, and multiplayer mirrors. Check that the fix skips them when appropriate, then remove temporary logging.
 
+## Aiming from a car works but left-click doesn't fire (1.0 US)
+
+GTA stores separate fire bindings for driving and walking. In co-op, try a loaded SMG in a regular car. While aiming out the window, press the key listed for **Fire** under **Options → Controller Setup → Redefine Controls → Vehicle Controls** (normally **Right Ctrl**). If that fires, bind left-click to **Fire**, not **Secondary Fire**. There's no need to reset other controls or delete `gta_sa.set`.
+
+If the key also fails, check `CPad::NewState.ButtonCircle` and `bDisablePlayerFireWeapon`. The driving input mapper (`0x52F7B0`) writes **Fire** to `ButtonCircle` (`+0x22`) and **Mouse Look** to `m_bVehicleMouseLook` (`+0x2C`). The lean-out task calls `CPad::GetWeapon` at `0x62D881` to choose between aiming and firing. If the player never leans out, check **Mouse Look**, the active weapon and ammo first.
+
 ## Device Selection appears only in a local build
 
 Check whether `SilentPatchSA.asi` is installed in the instance root. On a multi-monitor setup, the stock game can show **Device Selection** even in borderless mode. The release includes SilentPatch by default. For the same launcher and mod selection, run `python tools/modpack.py build --local`, open `dist\local\Play-Coop.cmd` and keep SilentPatch enabled. For a minimal test instance, add `--enable silentpatch` when creating it. The automated gameplay host accepts this dialog, so verify a normal launch too.

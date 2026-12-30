@@ -59,6 +59,11 @@ included in the co-op client. New configurations default to borderless mode at
 your monitor's resolution; you can pick another resolution in GTA's Display
 Setup menu (or set `width`/`height` under `[game]` in `instance/coop/coop.ini`).
 
+To shoot from a car in co-op, hold **Right Mouse Button** to aim and press
+**Left Mouse Button** to fire. If left-click only works on foot, open **Options →
+Controller Setup → Redefine Controls → Vehicle Controls**. Bind **Fire** to
+left-click and **Mouse Look** to right-click.
+
 Hold **Alt** and scroll the mouse wheel to adjust car radio volume in 10% steps
 without opening the **Tab** radio wheel. Scroll without Alt to change stations.
 

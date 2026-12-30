@@ -48,6 +48,7 @@ struct Player {
     bool follower = false;  // joined the host after a new game's prologue, in a new game of its own: wants the first save
     // plays a world that may not be the host's game now (the stored one, the host loaded another save): wants the next
     bool staleWorld = false;
+    bool profileSent = false;  // got its profile of the host's game (S_PROFILE): held until that game is known
     // world upload in progress (host only)
     std::vector<uint8_t> upload;
     uint32_t uploadCrc = 0;
@@ -141,6 +142,7 @@ private:
     uint64_t m_worldWantedTime = 0;        // when the host was asked for a fresh snapshot (0 = not asked)
     bool m_prologue = false;               // the host plays a new game's prologue: partners wait for its end
     uint32_t m_gameId = 0;                 // the host's game (C_GAME_ID): whose profiles the partners get
+    bool m_gameKnown = false;              // a host told it since this server started (m_gameId 0 is a game too)
 
     // wrong passwords by address: three in a row keep it out for a minute
     struct Guess {

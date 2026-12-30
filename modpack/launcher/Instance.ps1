@@ -41,6 +41,10 @@ Set-StrictMode -Version Latest
 $BASE_DIRS = @('anim', 'audio', 'data', 'models', 'movies', 'text')
 $REQUIRED_BASE_DIRS = @('models')
 $BASE_ROOT_FILES = @('gta_sa.exe', 'eax.dll', 'ogg.dll', 'vorbis.dll', 'stream.ini')
+# What the game and its server write inside the instance and nothing in the pack makes again: the partners' money,
+# clothes and skills on the host's server (server-data\profiles), the player's own skins, the network identities. A
+# rebuild for a new version or another choice of mods carries them over; Reset still removes them.
+$USER_DATA_DIRS = @('coop/server-data', 'coop/skins', 'coop/zerotier')
 $FORBIDDEN_LOCAL_TOP = @('anim', 'audio', 'data', 'models', 'movies', 'text', 'gta_sa.exe', 'vorbishooked.dll', 'instance.json')
 
 function Get-Sha256([string]$Path) {
@@ -65,6 +69,33 @@ function Get-StringSha256([string]$Text) {
     } finally {
         $sha.Dispose()
     }
+}
+
+function Move-UserData([string]$From, [string]$To) {
+    <# Moves the user data folders of the previous instance into the new one. Returns the ones it could not move. #>
+    $failed = [Collections.Generic.List[string]]::new()
+    foreach ($rel in $USER_DATA_DIRS) {
+        $src = Get-SafeChildPath $From $rel
+        if (!(Test-Path -LiteralPath $src -PathType Container)) { continue }
+        $dst = Get-SafeChildPath $To $rel
+        try {
+            if (!(Test-Path -LiteralPath $dst)) {
+                $parent = Split-Path -Parent $dst
+                if (!(Test-Path -LiteralPath $parent)) { $null = New-Item -ItemType Directory -Force -Path $parent }
+                [IO.Directory]::Move($src, $dst)
+            } else {
+                # the new build has the folder already: what it lacks comes from the old one, nothing is overwritten
+                foreach ($child in [IO.Directory]::GetFileSystemEntries($src)) {
+                    $target = Join-Path $dst (Split-Path -Leaf $child)
+                    if (Test-Path -LiteralPath $target) { continue }
+                    if ([IO.Directory]::Exists($child)) { [IO.Directory]::Move($child, $target) } else { [IO.File]::Move($child, $target) }
+                }
+            }
+        } catch {
+            $failed.Add($rel)
+        }
+    }
+    return ,$failed
 }
 
 function Get-SafeChildPath([string]$Root, [string]$Relative) {
@@ -655,7 +686,15 @@ try {
         if ($isManagedInstance) { [IO.Directory]::Move($previous, $InstanceDir) }
         throw
     }
-    if ($isManagedInstance) { Remove-DirectorySafely $previous }
+    if ($isManagedInstance) {
+        $notMoved = Move-UserData $previous $InstanceDir
+        if ($notMoved.Count) {
+            # never deleted with the old build: the partners' profiles would be gone for good
+            Write-Warning "Could not carry over $($notMoved -join ', '). The previous instance is kept at: $previous"
+        } else {
+            Remove-DirectorySafely $previous
+        }
+    }
     } finally {
         if ([IO.Directory]::Exists($stage)) { Remove-DirectorySafely $stage }
     }

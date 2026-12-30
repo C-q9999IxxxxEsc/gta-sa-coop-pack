@@ -15,6 +15,15 @@ import sys
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent / "src"
+# The client compiles GPS from the driver's source tree. Its headers still
+# belong to the same client layers as when they lived under src/client.
+DRIVER = SRC.parent / "modpack/mods/self-driving"
+CLIENT_HEADERS = {
+    "drive/VehicleDriveApi.h": (DRIVER / "include", "shared/api"),
+    "game/PlayerSteering.h": (DRIVER / "src", "entities/vehicle"),
+    "gps/Gps.h": (DRIVER / "src", "features/waypoint"),
+    "gps/GpsLogic.h": (DRIVER / "src", "features/waypoint"),
+}
 LAYERS = ["shared", "entities", "features", "widgets", "pages", "app"]  # bottom to top
 SLICED = {"entities", "features", "widgets", "pages"}
 INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)"', re.M)
@@ -40,10 +49,14 @@ def check():
             if app == "common":
                 errors.append(f"{rel}: src/common includes {inc} (only common/ is allowed)")
                 continue
-            if not (SRC / app / inc).exists():
+            base, logical = SRC / app, inc
+            if app == "client" and inc in CLIENT_HEADERS:
+                base, layer_path = CLIENT_HEADERS[inc]
+                logical = f"{layer_path}/{inc}"
+            if not (base / inc).is_file():
                 errors.append(f"{rel}: {inc} is not a file of src/{app}")
                 continue
-            (layer, slice_), (to_layer, to_slice) = where(inner), where(inc)
+            (layer, slice_), (to_layer, to_slice) = where(inner), where(logical)
             if layer not in LAYERS or to_layer not in LAYERS:
                 errors.append(f"{rel}: {inc} is outside the layers {LAYERS}")
                 continue

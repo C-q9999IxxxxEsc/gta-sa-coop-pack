@@ -145,7 +145,13 @@ def discover(root=mod_registry.ROOT):
 
     for mod_id, mod in sorted(mods.items()):
         directory = mod["sourceDir"]
-        if not directory or not (path := directory / "gameplay-tests.json").is_file():
+        if not directory:
+            continue
+        # Keep pack-only tests outside imported mods.
+        path = tests / mod_id / 'gameplay-tests.json'
+        if not path.is_file():
+            path = directory / 'gameplay-tests.json'
+        if not path.is_file():
             continue
         try:
             data = mod_registry.read_json(path)
@@ -177,7 +183,13 @@ def discover(root=mod_registry.ROOT):
         except ValueError as exc:
             raise ValueError(f"{path}: {exc}") from exc
     # Built-in features share the client build target, so each supplies its own suite name.
-    for path in sorted((root / "src/client/features").glob("*/gameplay-tests.json")):
+    driver = mods.get('self-driving', {}).get('sourceDir')
+    if driver:
+        gps = mod_registry.read_json(tests / 'self-driving/waypoint.json')
+        register(gps['name'], gps['native'], driver / 'src/gps')
+        register('self_driving_hooks', {'sources': ['src/config.cpp', 'src/game/host.cpp',
+                 'src/gps/Gps.cpp', 'src/gps/GpsLogic.cpp', 'src/gps/RoadTable.cpp']}, driver)
+    for path in sorted((root / 'src/client/features').glob('*/gameplay-tests.json')):
         try:
             data = mod_registry.read_json(path)
             fields(data, ("name", "native"))

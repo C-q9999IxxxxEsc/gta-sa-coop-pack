@@ -1,0 +1,5 @@
+{
+  "live": {"trigger": "driver-seat AI shortcut + map waypoint", "verifier": "self_driving"},
+  "native": {"named": true, "optimized": true,
+    "sources": ["src/config.cpp", "src/driving/planner_driver.cpp", "src/driving/world_reader.cpp"]}
+}

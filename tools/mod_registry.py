@@ -380,7 +380,7 @@ def hot_reload_mods(root: Path = ROOT) -> list[dict]:
             "pdb": Path(b["out"]).with_suffix(".pdb").name,
             "install_to": install_to,
             "watch_dirs": [rel_dir],
-            "watch_exts": {".cpp", ".h", ".hpp", ".c"},
+            "watch_exts": {".cpp", ".h", ".hpp", ".c", ".rs", "cargo.toml", "cargo.lock", "rust-toolchain.toml"},
             "ini_src": ini_src,
             "ini_dst": ini_dst,
         })

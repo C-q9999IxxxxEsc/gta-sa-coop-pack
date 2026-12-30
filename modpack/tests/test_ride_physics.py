@@ -84,7 +84,7 @@ class PhysicsReplayTests(unittest.TestCase):
         def speed():
             (self.directory/"decisions.jsonl").write_text("\n".join(map(json.dumps, timeline)))
             samples = list(ride_physics.ticks(self.directory, "sample"))
-            return next(ride_physics.replay(samples, ride_physics.simulator()))[0][0][3]
+            return next(ride_physics.replay(samples, ride_physics.rides()))[0][0][3]
         first = speed()
         self.assertAlmostEqual(first, 9.48, delta=.01)
         timeline[1]["ticks"][0]["brake"] = 0
@@ -114,7 +114,7 @@ class PhysicsReplayTests(unittest.TestCase):
                     game_ms=row["game_ms"], steer_rad=steer, gas=0, brake=0, handbrake=False,
                     override_accepted=accepted)])) for row in self.rows))
             samples = list(ride_physics.ticks(self.directory, "sample"))
-            return next(ride_physics.replay(samples, ride_physics.simulator()))[-1][0][2]
+            return next(ride_physics.replay(samples, ride_physics.rides()))[-1][0][2]
 
         full = heading(11, 0)
         self.assertLess(heading(10, 0), .6*full)

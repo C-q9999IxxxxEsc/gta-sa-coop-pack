@@ -3,6 +3,8 @@
 /dist/
 /toolchain/
 /compile_commands.json
+/modpack/tests/driving/target/
+/tools/gameplay_tests/simulator/target/
 __pycache__/
 *.pyc
 

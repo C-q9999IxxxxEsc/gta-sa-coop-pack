@@ -1,4 +1,0 @@
-Package {
-    name: "simulator",
-    ffi: Ffi { symbols: ["ride_*"] }
-}

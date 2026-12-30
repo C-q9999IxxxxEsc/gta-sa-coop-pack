@@ -40,7 +40,7 @@ def braking(samples):
 
 def windows(directory, run, samples=None):
     roads = physics.grade_routes(directory, run)
-    exe = physics.simulator()
+    exe = physics.rides()
     offset = 0
     if samples is None:
         samples = physics.ticks(directory, run)

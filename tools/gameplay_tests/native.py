@@ -19,6 +19,9 @@ ROOT = build.ROOT
 TESTS = ROOT / "modpack/tests"
 HERE = Path(__file__).parent
 OUT = ROOT / "build/gameplay-tests"
+DRIVER = build.planner_rust.MOD
+DRIVER_SRC = DRIVER / 'src'
+DRIVER_INCLUDES = [DRIVER_SRC, DRIVER / 'include']
 
 
 def digest(path):
@@ -54,7 +57,7 @@ def cached_object(source, flags, stamps, hashes):
         return target, files
 
 
-def compile_cached(name, sources, includes, *, dll=False, optimized=False, blood_package=None):
+def compile_cached(name, sources, includes, *, dll=False, optimized=False):
     """Track content, including transitive project headers, even across git checkouts."""
     compiler = build.CXX
     directory = OUT / name
@@ -69,11 +72,7 @@ def compile_cached(name, sources, includes, *, dll=False, optimized=False, blood
     manifest = directory / "inputs.json"
     previous = json.loads(manifest.read_text()) if manifest.exists() else {}
     with ThreadPoolExecutor() as pool:
-        # No generated headers: the planner, test package and C++ units can all
-        # start independently. On a Blood-only edit, go straight to the linker.
-        packages = [pool.submit(build.blood_driver.objects, sources, build.CC)]
-        if blood_package:
-            packages.append(pool.submit(build.blood_driver.compile_package, *blood_package, build.CC))
+        library = pool.submit(build.planner_rust.library) if build.planner_rust.needed(sources) else None
         hashes = {p: digest(Path(p)) for p in previous.get('files', {}) if Path(p).is_file()}
         objects = [Path(p) for p in previous.get('objects', [])]
         if (previous.get('command') == signature and hashes == previous['files']
@@ -86,12 +85,12 @@ def compile_cached(name, sources, includes, *, dll=False, optimized=False, blood
                 obj, files = job.result()
                 objects.append(obj)
                 inputs.update(files)
-        driver = [obj for job in packages for obj in job.result()]
-    record = dict(command=signature, files=inputs, objects=list(map(str, objects)), blood=list(map(str, driver)))
+        rust = [library.result()] if library else []
+    record = dict(command=signature, files=inputs, objects=list(map(str, objects)), rust=[digest(p) for p in rust])
     if binary.exists() and previous == record:
         return binary
     manifest.unlink(missing_ok=True)
-    subprocess.run([compiler, *objects, *driver, *link, "-o", binary], cwd=ROOT, check=True)
+    subprocess.run([compiler, *objects, *rust, *link, "-o", binary], cwd=ROOT, check=True)
     manifest.write_text(json.dumps(record))
     return binary
 
@@ -102,6 +101,8 @@ def suites():
 
 def suite_includes(directory):
     includes = [directory, ROOT / "modpack/hot-reload", ROOT / "src/client/shared/api", ROOT / "src/client"]
+    if directory.is_relative_to(DRIVER):
+        return [directory, *DRIVER_INCLUDES]
     if directory.is_relative_to(ROOT / "src"):
         includes.append(ROOT / "src")
     return includes
@@ -114,15 +115,22 @@ def binary(name, suite, *, replay=False, source=None):
         sources = [source.resolve() if source and path == spec.source else path for path in suite.sources]
         key = f"replay_{name}" + ("_comparison" if source else "")
         return compile_cached(key, [spec.adapter, *sources], includes)
-    sources = [suite.entry, *suite.sources]
-    package = None
-    if suite.entry == TESTS / 'test_self_driving.cpp':
-        from . import blood_tests
-        blood_tests.catalog()
-        lab = TESTS / 'driving'
-        sources.extend([lab / 'Runner.cpp', lab / 'Planner.cpp'])
-        package = lab, 'lab'
-    return compile_cached(name, sources, includes, optimized=suite.optimized, blood_package=package)
+    return compile_cached(name, [suite.entry, *suite.sources], includes, optimized=suite.optimized)
+
+
+def programs(name, suite):
+    """The generated drives of the planner are a program of their own."""
+    return [binary(name, suite), *([build.planner_rust.program(build.planner_rust.LAB)] if name == 'self_driving' else [])]
+
+
+def names_in(exe):
+    return subprocess.check_output([exe, "--list"], text=True, timeout=15).splitlines()
+
+
+def program(name, suite, case):
+    """The one with this exact case."""
+    exes = programs(name, suite)
+    return exes[0] if len(exes) == 1 else next(exe for exe in exes if case in names_in(exe))
 
 
 def resolve_capture(path, catalog):
@@ -163,8 +171,7 @@ def regressions(catalog):
 
 def case_names(name, suite):
     """The executable is the source of truth for named cases."""
-    output = subprocess.check_output([binary(name, suite), "--list"], text=True, timeout=15)
-    names = output.splitlines()
+    names = [case for exe in programs(name, suite) for case in names_in(exe)]
     if not names or len(set(names)) != len(names) or any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*", n) for n in names):
         raise ValueError(f"{name}: expected unique case names from --list, got {names!r}")
     return names
@@ -200,39 +207,25 @@ def select(catalog, query):
 
 
 def survey(case, seed, trials):
-    from . import blood_tests
-    return blood_tests.survey(binary('self_driving', suites()['self_driving']), case, seed, trials)
-
-
-def blood_selection(pattern, seed, trials):
-    """Leave filtering, execution and reproduction to Blood's test runner."""
-    from . import blood_tests
-    args = ['-k', pattern] if pattern else []
-    if seed is not None or trials is not None:
-        first = 0 if seed is None else seed
-        count = 1 if trials is None else trials
-        if not (1 <= count <= 10000 and 0 <= first <= 2**32 - count):
-            raise ValueError('use 1..10000 trials and a non-wrapping unsigned 32-bit seed range')
-        args += ['--seeds', f'{first}:{count}']
-    binary('self_driving', suites()['self_driving'])
-    blood_tests.planner_tests(*args)
+    from . import driving_lab
+    return driving_lab.survey(build.planner_rust.program(build.planner_rust.LAB), case, seed, trials)
 
 
 def run_suite(name, case="", *, catalog=None):
     catalog = catalog or suites()
     if name == "replay":
         return regressions(catalog)
-    if name == 'blood_checks':
-        return subprocess.run([sys.executable, '-m', 'unittest', 'modpack.tests.test_blood',
+    if name == 'driving_checks':
+        return subprocess.run([sys.executable, '-m', 'unittest', 'modpack.tests.test_driving_lab',
                                'modpack.tests.test_ride_trajectories'], cwd=ROOT, timeout=180).returncode
     suite = catalog[name]
     if case and not suite.named:
         raise ValueError(f"{name} has no named cases")
-    exe = binary(name, suite)
     args = [case] if case else []
     if suite.fixture:
         args.append(compile_cached(suite.fixture.stem, [suite.fixture], [suite.directory], dll=True))
-    return subprocess.run([exe, *args], timeout=30).returncode
+    found = [exe for exe in programs(name, suite) if not case or any(case in n for n in names_in(exe))]
+    return max((subprocess.run([exe, *args], timeout=60).returncode for exe in found), default=2)
 
 
 def affected(catalog, files):
@@ -243,9 +236,16 @@ def affected(catalog, files):
         prefixes = (*shared, suite.directory.relative_to(ROOT).as_posix() + "/", suite.entry.relative_to(ROOT).as_posix())
         prefixes += tuple(p.parent.relative_to(ROOT).as_posix() + "/" for p in suite.sources
                           if not p.is_relative_to(suite.directory))
+        if name in ('self_driving', 'self_driving_hooks', 'waypoint_gps'):
+            prefixes += ('modpack/tests/self-driving/',)
         if name == 'self_driving':
-            prefixes += ('modpack/tests/driving/', 'modpack/tests/driving_host/', 'tools/blood_driver.py',
-                         'tools/gameplay_tests/blood_tests.py')
+            prefixes += ('modpack/tests/driving/', 'tools/planner_rust.py')
+        if name == 'ask_for_ride':
+            prefixes += ('modpack/mods/self-driving/include/self_driving_api.h', 'modpack/mods/self-driving/src/gps/waypoint.h',
+                         'modpack/mods/self-driving/src/ini_text.h')
+        if name == 'waypoint_gps':
+            prefixes += ('src/client/features/waypoint/', 'modpack/mods/self-driving/include/drive/',
+                         'modpack/mods/self-driving/src/game/')
         if suite.fixture:
             prefixes += (suite.fixture.relative_to(ROOT).as_posix(),)
         if suite.named:
@@ -266,10 +266,9 @@ def changed(catalog):
         return subprocess.check_output(["git", *args, "-z"], cwd=ROOT).decode().split("\0")
     files = paths("diff", "--name-only", "--no-renames", "HEAD") + paths("ls-files", "--others", "--exclude-standard")
     selected = affected(catalog, files)
-    blood = ('tools/blood_driver.py', 'tools/blood_mingw.c', 'tools/gameplay_tests/blood_tests.py',
-             'modpack/mods/self-driving/blood/', 'modpack/tests/driving/', 'modpack/tests/driving_host/',
-             'modpack/tests/test_blood.py', 'tools/gameplay_tests/simulator/', 'tools/gameplay_tests/ride_sim.',
-             'tools/gameplay_tests/ride_planner.', 'modpack/tests/test_ride_trajectories.py')
-    if any(path.startswith(blood) for path in files):
-        selected.append('blood_checks')
+    driving = ('tools/planner_rust.py', 'tools/gameplay_tests/driving_lab.py', 'modpack/mods/self-driving/',
+               'modpack/tests/driving/', 'modpack/tests/test_driving_lab.py', 'tools/gameplay_tests/simulator/',
+               'tools/gameplay_tests/ride_sim.', 'tools/gameplay_tests/ride_planner.', 'modpack/tests/test_ride_trajectories.py')
+    if any(path.startswith(driving) for path in files):
+        selected.append('driving_checks')
     return selected

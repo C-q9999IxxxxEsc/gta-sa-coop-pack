@@ -15,8 +15,8 @@
 #include "features/waypoint/Waypoint.h"
 
 #include "entities/player/Players.h"
-#include "features/waypoint/Gps.h"
-#include "features/waypoint/GpsLogic.h"
+#include "gps/Gps.h"
+#include "gps/GpsLogic.h"
 #include "shared/api/VehicleFuelApi.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"

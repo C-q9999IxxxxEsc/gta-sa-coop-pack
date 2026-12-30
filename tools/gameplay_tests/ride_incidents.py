@@ -27,7 +27,7 @@ CONFIG = {
 
 
 class Reader:
-    """RIDELOG versions 1–C, written by recorder.cpp on the game thread."""
+    """Legacy RIDELOG versions 1–C from older builds."""
     def __init__(self, data, run):
         self.data = memoryview(data)
         self.pos = 0

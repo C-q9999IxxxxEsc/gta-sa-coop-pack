@@ -1,46 +1,36 @@
-"""Shared native planner build, labels and scalar overrides for both replay modes."""
+"""Shared replay program, labels and scalar overrides for both replay modes."""
 import math
 from pathlib import Path
 import re
 
+# "shift" is only in old recordings.
 FAMILIES = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")
 PROFILES = ("cruise", "moderate", "slow", "follow", "comfort_stop", "emergency_stop", "prev_tail", "reverse_escape")
 STATUSES = ("feasible", "fallback", "none")
-MODES = ("FLOW", "THREAD", "MANOEUVRE")
+MODES = ("CRUISE", "CRAWL", "MANOEUVRE")
 
 
-def build_planner(name):
+def rides():
+    """The program that replays recordings: rides.exe COMMAND."""
     from . import native
-    mod = native.ROOT / "modpack/mods/self-driving"
-    sources = (
-        "planner_config", "planner_runtime", "plan_follower", "trajectory_planning", "trajectory_rollout",
-        "actor_tracker", "scenery", "arbiter_sensors", "driving_arbiter", "thread_planner", "push_planner", "manoeuvre_search", "manoeuvre_planner",
-        "world_prediction", "local_paths", "path_generation", "vehicle_physics",
-    )
-    package = (native.HERE / 'simulator', 'simulator') if name == 'ride_sim' else None
-    return native.compile_cached(name, [native.HERE / f"{name}.cpp", *(mod / f"{s}.cpp" for s in sources)],
-                                 native.suite_includes(mod), optimized=True, blood_package=package)
+    return native.build.planner_rust.program(native.build.planner_rust.RIDES)
 
 
 def _config_fields():
     fields = {}
-    for line in Path(__file__).with_name("ride_config.inc").read_text(encoding="ascii").splitlines():
-        if not line:
-            continue
-        match = re.fullmatch(r"(BOOL|FLOAT)\((\w+)\.([\w.]+)\)", line)
-        if not match:
-            raise ValueError(f"invalid ride config declaration: {line}")
-        kind, section, key = match.groups()
-        fields.setdefault(section, {})[key] = bool if kind == "BOOL" else float
+    text = (Path(__file__).parent / "simulator/src/config.rs").read_text(encoding="utf-8")
+    for section, key, kind in re.findall(r'\("(\w+)\.(\w+)", (Number|Flag)\(', text):
+        fields.setdefault(section, {})[key] = bool if kind == "Flag" else float
     return fields
 
 
 CONFIG_FIELDS = _config_fields()
+RETIRED = {"clearanceRecoveryM", "comfortLatAccelMps2", "maxLatAccelMps2"}
 
 
 def merge_config_overrides(base, extra=None):
-    # Older imported rides still contain the retired clearance budget.
-    result = {section: {k: v for k, v in values.items() if k != "clearanceRecoveryM"}
+    # Imported rides can contain settings that no longer exist.
+    result = {section: {k: v for k, v in values.items() if k not in RETIRED}
               for section, values in base.items()}
     if extra is not None and not isinstance(extra, dict):
         raise ValueError("driving config overrides must be a JSON object")

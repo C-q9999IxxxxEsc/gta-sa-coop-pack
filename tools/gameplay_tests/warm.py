@@ -48,7 +48,7 @@ def identity(instance, save, plugin, dependencies=()):
              host.BIN / "coop.dll", host.BIN / "coop-server.exe", save]
     if plugin:
         files.append(host.BIN / dev.HOST_ASI_NAME)
-    files.extend(host.BIN / f"{dep}.asi" for dep in dependencies)
+    files.extend(host.plugin_binary(dep) for dep in dependencies)
     values = [str(instance), plugin, dependencies, *(sha(p) for p in files)]
     return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
@@ -57,7 +57,7 @@ def install_dependencies(game, dependencies):
     # Static ASIs must be present before the loader runs. Windows locks them
     # for the process lifetime, so never overwrite them on a warm repeat.
     for dep in dependencies:
-        shutil.copyfile(host.BIN / f"{dep}.asi", game / f"scripts/{dep}.asi")
+        shutil.copyfile(host.plugin_binary(dep), game / f"scripts/{dep}.asi")
         (game / f"scripts/{dep}.ini").write_text("[General]\nEnabled=1\n")
 
 

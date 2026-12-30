@@ -1,4 +1,0 @@
-Package {
-    name: "driver",
-    ffi: Ffi { symbols: ["sd_*"] }
-}

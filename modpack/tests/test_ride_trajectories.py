@@ -1,16 +1,15 @@
 import json
 from dataclasses import replace
 import math
-import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from tools.gameplay_tests import ride_trajectories as rt
-from tools.gameplay_tests import ride_sim
+from tools.gameplay_tests import ride_incidents, ride_sim
 from tools.gameplay_tests.ride_model import Model, Vec3, WorldObject
 from tools.gameplay_tests.ride_paths import generator
-from tools.gameplay_tests.ride_planner import CONFIG_FIELDS
+from tools.gameplay_tests.ride_planner import CONFIG_FIELDS, RETIRED
 from tools.gameplay_tests.ride_snapshot import Recording
 from tools.gameplay_tests.ride_world import viewer
 
@@ -84,34 +83,19 @@ class TrajectoryPlanningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ride_sim.merge_config_overrides({}, {"trajectory": {"notASetting": 1.0}})
         with self.assertRaises(ValueError):
-            ride_sim.merge_config_overrides({}, {"prediction": {"includePedestrians": 0}})
+            ride_sim.merge_config_overrides({}, {"prediction": {"includePedestrians": 1.}})
         with self.assertRaises(ValueError):
             ride_sim.merge_config_overrides({}, {"trajectory": {"hardPeople": 1}})
         with self.assertRaises(ValueError):
-            ride_sim.merge_config_overrides({}, {"path": {"avoidDegrees": True}})
+            ride_sim.merge_config_overrides({}, {"path": {"clearanceM": True}})
         with self.assertRaises(ValueError):
             ride_sim.merge_config_overrides({}, {"trajectory": {"dynamicContactPenalty": math.inf}})
 
-    def test_all_planner_scalars_have_typed_overrides(self):
-        mod = Path(__file__).resolve().parents[1] / "mods/self-driving"
-        expected = {}
-        for section, header, struct in (
-            ("path", "path_generation.h", "GenerationConfig"),
-            ("prediction", "world_prediction.h", "PredictionConfig"),
-            ("prediction.uncertainty", "world_prediction.h", "UncertaintyParams"),
-            ("trajectory", "trajectory_planning.h", "TrajectoryConfig"),
-            ("follow", "plan_follower.h", "FollowConfig"),
-        ):
-            text = (mod / header).read_text(encoding="utf-8")
-            body = text.split(f"struct {struct} {{", 1)[1].split("\n};", 1)[0]
-            # Some declarations initialize several uncertainty coefficients on one line.
-            for kind, members in re.findall(r"^\s*(float|bool)\s+([^;()]+);", body, re.M):
-                for member in members.split(","):
-                    name = re.match(r"\s*(\w+)", member)[1]
-                    expected[f"{section}.{name}"] = bool if kind == "bool" else float
-        actual = {f"{section}.{key}": kind for section, fields in CONFIG_FIELDS.items()
-                  for key, kind in fields.items()}
-        self.assertEqual(expected, actual)
+    def test_recorded_settings_can_be_replayed(self):
+        for section, keys in ride_incidents.CONFIG.items():
+            for key in keys.split():
+                self.assertTrue(key in CONFIG_FIELDS[section] or key in RETIRED)
+        self.assertIs(CONFIG_FIELDS["trajectory"]["hardPeople"], bool)
 
     def test_replay_supervisor_and_coverage_match_sim(self):
         from tools import build
@@ -125,9 +109,9 @@ class TrajectoryPlanningTests(unittest.TestCase):
                            ((0., 2.73, 0., 5., .1, 2., 0.),))
         blocked = replace(snap, vehicles=(), ego=ego, objects=(wall,))
         incomplete = replace(blocked, coverage=replace(blocked.coverage, objects_at_capacity=True))
-        overrides = {"path": {"steerRateRadS": 3.2, "avoidDegrees": 25.},
+        overrides = {"path": {"steerRateRadS": 3.2, "clearanceM": .2},
                      "trajectory": {"hardParkedVehicles": True, "hardPeople": True, "dynamicContactPenalty": 9.}}
-        for first, mode in ((blocked, "MANOEUVRE"), (incomplete, "THREAD")):
+        for first, mode in ((blocked, "MANOEUVRE"), (incomplete, "CRAWL")):
             with self.subTest(mode=mode):
                 snaps = [first, replace(first, frame=1, elapsed_ms=80, game_ms=1080)]
                 plan = rt.run_batch(snaps, config_overrides=overrides)[0]
@@ -147,8 +131,8 @@ class TrajectoryPlanningTests(unittest.TestCase):
         clear = replace(blocked, ego=moving, objects=())
         snaps = [replace(s, frame=i, game_ms=1000 + 80*i, elapsed_ms=80*i)
                  for i, s in enumerate((clear, blocked, clear, clear))]
-        self.assertEqual([p.mode for p in rt.run_batch(snaps)], ["FLOW"] + ["MANOEUVRE"] * 3)
-        self.assertEqual([p.mode for p in rt.run_batch(snaps, stride=2)], ["FLOW", "MANOEUVRE"])
+        self.assertEqual([p.mode for p in rt.run_batch(snaps)], ["CRUISE"] + ["MANOEUVRE"] * 3)
+        self.assertEqual([p.mode for p in rt.run_batch(snaps, stride=2)], ["CRUISE", "MANOEUVRE"])
         # A new route to the same place does not interrupt it.
         snaps[2] = replace(snaps[2], road=replace(clear.road, revision=2))
         self.assertEqual(rt.run_batch(snaps)[2].mode, "MANOEUVRE")

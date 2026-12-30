@@ -1,9 +1,7 @@
 from argparse import Namespace
 import json
-import os
 from pathlib import Path
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -41,31 +39,17 @@ class RouteBatchTests(unittest.TestCase):
         for path in Path(batch.__file__).with_name("routes").glob("*.json"):
             self.assertTrue(batch.load(path))
 
-    def test_only_this_drives_recordings_are_moved(self):
-        source, artifacts = self.root / "SelfDriving", self.root / "run"
-        source.mkdir()
-        artifacts.mkdir()
-        for name, size in (("1-77.ride", 1), ("2-77.ride", 5), ("3-78.ride", 9), ("4-177.ride", 9), ("0-77.ride", 9)):
-            (source / name).write_bytes(b"x" * size)
-        now = time.time()
-        os.utime(source / "0-77.ride", (now - 999, now - 999))  # an older game that had the same PID
-        moved = batch.keep_rides(artifacts, "coast", 77, now, source)
-        self.assertEqual([Path(m).name for m in moved], ["coast.ride", "coast-part2.ride"])
-        self.assertEqual((artifacts / "coast.ride").stat().st_size, 5)
-        self.assertEqual(sorted(f.name for f in source.iterdir()), ["0-77.ride", "3-78.ride", "4-177.ride"])
-        self.assertEqual(batch.keep_rides(artifacts, "coast", None, now, source), [])
-
     def run_batch(self, reports, repeat=1):
         drives = self.load([ROUTE], repeat)
-        args = Namespace(routes=self.file, fresh=False, warm=True, repeat=repeat, record_ride=False)
+        args = Namespace(routes=self.file, fresh=False, warm=True, repeat=repeat)
         seen = []
 
         def run_case(args, suite, build, index):
             seen.append(args.case_args)
-            return dict(run_id=f"run{index}", total_s=1, build={"ok": 1}, step="flush", **reports[index])
+            return dict(run_id=f"run{index}", total_s=1, build={"ok": 1}, step="route", **reports[index])
 
         with mock.patch.object(warm, "ROOT", self.root), mock.patch.object(warm, "close") as close, \
-                mock.patch.object(batch, "keep_rides", return_value=[]), mock.patch("builtins.print"):
+                mock.patch("builtins.print"):
             result = batch.run(args, None, drives, run_case)
         report = json.loads(next(self.root.glob("build/test-runs/*/batch.json")).read_text())
         return result, report, seen, close.call_count
@@ -80,7 +64,7 @@ class RouteBatchTests(unittest.TestCase):
             [end("stuck", 1), crash, end("arrived", 2), end("arrived", 2)], 2)
         self.assertEqual((status, clean, closed), (1, True, 1))
         self.assertEqual(len(set(seen)), 2)  # each request names its own car
-        self.assertTrue(all(s.endswith(" 0") for s in seen))  # recordings fill the disk: only on request
+        self.assertEqual(seen, [d["args"] for d in self.load([ROUTE], 2)])
         self.assertEqual((report["measured"], report["games"], report["complete"]), (3, 2, True))
         self.assertEqual(report["summary"]["coast-560"]["outcomes"], {"arrived": 1, "stuck": 1})
         self.assertEqual(report["summary"]["coast-507"]["outcomes"], {"arrived": 1, "no result": 1})
@@ -93,11 +77,11 @@ class RouteBatchTests(unittest.TestCase):
     def test_a_stuck_drive_is_a_clean_failure(self):
         for outcome, verdict in (("arrived", "PASS"), ("stuck", "FAIL")):
             common = dict(run_id="r", scenario=batch.CASE, world=1, outcome=outcome)
-            rows = [dict(common, step="flush", event=e) for e in ("enter", "all conditions satisfied")]
+            rows = [dict(common, step="route", event=e) for e in ("enter", "all conditions satisfied")]
             rows.append(dict(common, step="reset", event="removed"))
             (self.root / "timeline.jsonl").write_text("\n".join(json.dumps(dict(r, elapsed_ms=1)) for r in rows))
             (self.root / "result.json").write_text(json.dumps(dict(
-                common, verdict="PASS", step="flush", elapsed_ms=3, scenario_ms=1, reset_ms=1)))
+                common, verdict="PASS", step="route", elapsed_ms=3, scenario_ms=1, reset_ms=1)))
             result = registry.check(self.root, "r", batch.CASE)
             self.assertEqual((result["verdict"], result["clean"], result["outcome"]), (verdict, True, outcome))
 

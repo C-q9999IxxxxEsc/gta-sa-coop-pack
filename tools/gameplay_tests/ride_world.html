@@ -64,7 +64,6 @@
   <label id="trajShowRejLabel" hidden><input id="trajShowRej" type="checkbox" checked> Rejected</label>
   <button id="trajFallback" hidden>Fallback frame</button>
   <select id="predModel" aria-label="Prediction model" hidden>
-    <option value="road">P3 · Road-guided</option>
     <option value="ctra">P2 · Damped CTRA</option>
     <option value="cv_raw">P1a · CV (raw)</option>
   </select>
@@ -191,7 +190,7 @@ $("trajFallback").onclick=()=>{
   const fr=data.trajectories?.stats?.[trajModel.value]?.fallback_frame;
   if(fr!=null && fr>=0){selectedTraj=-1;slider.value=fr;step(0)}
 };
-if(["road","ctra","cv_raw"].includes(initial.get("pmodel"))) predModel.value=initial.get("pmodel");
+if(["ctra","cv_raw"].includes(initial.get("pmodel"))) predModel.value=initial.get("pmodel");
 if(algorithm.value==="prediction" && [...predHorizon.options].some(o=>o.value===initial.get("ms"))) predHorizon.value=initial.get("ms");
 $("predCompare").checked=initial.get("compare")==="1";
 predModel.onchange=$("predCompare").onchange=predHorizon.onchange=$("predUnc").onchange=$("predTruth").onchange=draw;
@@ -262,7 +261,6 @@ async function openRun(index,frame){
   for(const [key,m] of Object.entries(data.sim?.modes ?? {}))
     simMode.add(new Option(m.label,key,false,key===mode));
   if(calibration) algorithm.value="physics";
-  else if(!frames[0].local){algorithm.value="paths";algorithm.selectedOptions[0].text=data.generator}
   else if(algorithm.selectedOptions[0].disabled) algorithm.value="local";
   algorithm.disabled=calibration || !frames[0].local;
   $("gpsLabel").hidden=calibration;
@@ -285,8 +283,6 @@ function style(p){
     label:`${left?"Left":"Right"} ${n+1} · ${Math.abs(p.offset).toFixed(1)} m offset`};
   if(p.family==="turn") return {color:left?"#ce9aff":"#5ceaff",group:left?"Left turns":"Right turns",
     label:`Turn ${side} · ${["gentle","moderate","strong","sharp"][n]}`};
-  if(p.family==="shift") return {color:"#b9ec70",group:"S-shift",label:`Shift ${side} · ${n?"wide":"small"}`};
-  if(p.family==="avoid") return {color:"#ffb858",group:"Out and back",label:`Move ${side} and return`};
   return {color:"#f5f8ff",group:"Straighten",label:"Unwind steering"};
 }
 function comparison(f){
@@ -699,7 +695,7 @@ function draw() {
     }
 
     let selectedSummary="";
-    const flagNames=[[1,"parked"],[2,"queued"],[4,"hint"],[8,"next-link"],[16,"turn"],[32,"lane-chg"],[64,"lead-cap"],[128,"hist"]];
+    const flagNames=[[1,"parked"],[2,"queued"],[16,"turn"],[128,"hist"]];
     for(const [kind,handle,flags,pts] of items){
       const key=kind+":"+handle, cur=curMap.get(key);
       if(!cur) continue;
@@ -824,13 +820,13 @@ function draw() {
     const activeIdx=selectedTraj>=0 && selectedTraj<cands.length ? selectedTraj : cands.findIndex(q=>q[0]===1);
     trajInspect.value=selectedTraj>=0 && selectedTraj<cands.length ? String(selectedTraj) : "";
 
-    // Optional predicted traffic context (P3 road-guided at +2s/+3s)
+    // Optional predicted traffic context (at +2s/+3s)
     if($("trajShowPred").checked && (m==="live"?f.livePrediction:f.pred?.road)){
       const curMap=new Map();
       for(const v of f.vehicles) curMap.set("0:"+v[1],v);
       for(const p of f.peds) curMap.set("1:"+p[1],p);
       const pItems=m==="live"?f.livePrediction.map(([kind,id,pts])=>[kind,id,0,pts]):
-        decodePred(f.pred.road,(data.prediction?.knots_ms||[500,1000,2000,3000,4000]).length);
+        decodePred(f.pred.ctra,(data.prediction?.knots_ms||[500,1000,2000,3000,4000]).length);
       for(const [kind,handle,,pts] of pItems){
         const cur=curMap.get(kind+":"+handle);
         if(!cur || Math.abs(cur[4]-z)>3.5) continue;

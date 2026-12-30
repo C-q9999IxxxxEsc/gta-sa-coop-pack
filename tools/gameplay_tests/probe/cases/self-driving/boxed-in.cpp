@@ -56,7 +56,7 @@ struct SelfDrivingBoxedIn final : Scenario {
             }
             game::script::Cmd(game::script::OP_WARP_CHAR_INTO_CAR).I(fixture.player).I(cars[0]).Run();
             if (!Expect(pedride::SetMapWaypoint(kWaypoint), "could not set the waypoint")) return false;
-            press(kRecord | kAutoDrive);
+            press(kAutoDrive);
             startedMs = NowMs();
             return true;
         });

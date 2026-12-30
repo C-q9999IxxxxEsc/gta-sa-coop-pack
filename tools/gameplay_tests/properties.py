@@ -44,11 +44,11 @@ def execute(exe, case, seed, trials):
 def check(name, suite, case, mutation, seed, trials):
     label = name.replace("_", "-") + "/" + (mutation.name if mutation else case.removeprefix("property-"))
     command = f"python tools/test.py {'--mutations' if mutation else '--properties'} {label}"
-    entry = native.TESTS / 'driving/cases.blood' if name == 'self_driving' else suite.entry
+    entry = native.TESTS / 'driving/src/cases.rs' if name == 'self_driving' else suite.entry
     result = dict(name=label, case=case, test=entry.relative_to(native.ROOT).as_posix(),
                   rerun=f"{command} --seed {seed} --trials {trials}")
     try:
-        exe = native.binary(name, suite)
+        exe = native.program(name, suite, case)
         failure = execute(exe, case, seed, trials)
         baseline_failed = mutation and failure
         if baseline_failed:

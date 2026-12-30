@@ -1,5 +1,0 @@
-Package {
-    name: "driving_host"
-    caps: []
-    test_caps: [.Process]
-}

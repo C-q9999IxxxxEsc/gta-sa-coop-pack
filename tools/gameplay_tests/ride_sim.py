@@ -10,7 +10,7 @@ import struct
 import subprocess
 
 from .ride_packet import RidePacket
-from .ride_planner import (FAMILIES, PROFILES, STATUSES, build_planner, config_schedule,
+from .ride_planner import (FAMILIES, PROFILES, STATUSES, rides, config_schedule,
                            merge_config_overrides, write_schedule)
 from .ride_predict import MODELS as PRED_MODELS
 from .ride_snapshot import GPS_LANE_WIDTH_M, Recording
@@ -73,10 +73,6 @@ class SimResult:
     steps: tuple[SimStep, ...]
     kpis: dict
     solids: tuple
-
-
-def sim_exe():
-    return build_planner("ride_sim")
 
 
 def select_primary_route(recording, snap0):
@@ -165,7 +161,7 @@ def recorded_clock(recording, snapshots, timeout):
     return clock
 
 
-def encode_sim_packet(recording, snapshots, route, *, pred_model="road", traffic_mode="reactive",
+def encode_sim_packet(recording, snapshots, route, *, pred_model="ctra", traffic_mode="reactive",
                       hurry=False, sim_dt_sec=None, replan_ms=0, max_sim_sec=None, arrival_radius_m=ARRIVAL_RADIUS_M,
                       grip_scale=1.0, thrust_scale=1.0, brake_scale=1.0, config_overrides=None, schedule=None,
                       routes=None, steering_cut=False):
@@ -274,7 +270,7 @@ def compute_kpis(steps, arrived, arrival_sec, legacy_sec, route_dist_m, final_di
     }
 
 
-def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_model="road",
+def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_model="ctra",
                    traffic_mode=None, hurry=False, sim_dt_sec=None, replan_ms=0, max_sim_sec=None,
                    arrival_radius_m=ARRIVAL_RADIUS_M, grip_scale=None, thrust_scale=None, brake_scale=1.0,
                    config_overrides=None, exe=None, steering_cut=False):
@@ -295,7 +291,7 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
     schedule = config_schedule(recording, snapshots, config_overrides, hurry)
     routes = route_schedule(recording, snapshots, route)
 
-    exe = exe or sim_exe()
+    exe = exe or rides()
     packet = encode_sim_packet(
         recording, snapshots, route,
         pred_model=pred_model, traffic_mode=traffic_mode or traffic,
@@ -304,7 +300,7 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
         thrust_scale=thrust if thrust_scale is None else thrust_scale, brake_scale=brake_scale,
         steering_cut=steering_cut,
     )
-    raw = subprocess.check_output([exe], input=packet, timeout=240)
+    raw = subprocess.check_output([exe, "simulate"], input=packet, timeout=240)
     mv = memoryview(raw)
     pos = 0
 
@@ -402,12 +398,12 @@ def run_simulation(recording, snapshots=None, *, mode_name="reactive", pred_mode
 
 
 def sim_overlay(recording, snapshots, *, modes=tuple(SIM_MODES),
-                pred_model="road", config_overrides=None, exe=None):
+                pred_model="ctra", config_overrides=None, exe=None):
     """Keep the simulator clock, including every contact and the post-recording tail."""
     route = select_primary_route(recording, snapshots[0]) if len(snapshots) >= 2 else None
     if route is None:
         return None
-    exe = exe or sim_exe()
+    exe = exe or rides()
     base_ms = snapshots[0].elapsed_ms
     frame_times = [s.elapsed_ms - base_ms for s in snapshots]
 
@@ -473,7 +469,7 @@ def main():
     parser.add_argument("--steering-cut", action="store_true",
                         help="narrow the steering at speed, as GTA did for a player driver before recording version 11")
     parser.add_argument("--start-frame", type=int, default=0, help="start an incident replay at this recorded replan")
-    parser.add_argument("--prediction-model", choices=list(PRED_MODELS), default="road")
+    parser.add_argument("--prediction-model", choices=list(PRED_MODELS), default="ctra")
     parser.add_argument("--config-json", type=Path, help="JSON overrides for path, prediction, trajectory and follow configs")
     parser.add_argument("--output", type=Path, help="optional JSON report path")
     args = parser.parse_args()
@@ -485,7 +481,7 @@ def main():
             "trajectory": {"desiredSpeedMps": args.speed}
         })
 
-    exe = sim_exe()
+    exe = rides()
     report = {}
     for run_dir in args.runs:
         rec = Recording(run_dir)

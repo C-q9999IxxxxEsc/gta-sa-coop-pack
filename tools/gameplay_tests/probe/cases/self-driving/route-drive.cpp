@@ -9,15 +9,15 @@
 
 namespace coop::test {
 
-// The player's car drives one requested route in Hurry with live traffic: "model x y z heading pinX pinY record".
+// The player's car drives one requested route in Hurry with live traffic: "model x y z heading pinX pinY".
 // It ends on arrival, when stuck, wrecked or out of time. All of these are measurements.
 struct SelfDrivingRouteDrive final : Scenario {
-    enum Phase { Off, Passenger, Driving, Stopping, TakenOver };
+    enum Phase { Off, Passenger, Driving, Stopping };
     static constexpr uint32_t kTrafficMs = 8000, kStuckMs = 40000, kLimitMs = 180000;
     static constexpr float kStuckRadius = 8.0f;
     static constexpr int kDrivingSkill = 160;
 
-    int model = 0, carHandle = -1, record = 0;
+    int model = 0, carHandle = -1;
     game::CVector start{}, anchor{};
     game::CVector2D pin{};
     float headingDeg = 0;
@@ -51,8 +51,8 @@ struct SelfDrivingRouteDrive final : Scenario {
     }
 
     void Plan() override {
-        const bool ok = std::sscanf(Args().c_str(), "%d %f %f %f %f %f %f %d", &model, &start.x, &start.y, &start.z,
-                                    &headingDeg, &pin.x, &pin.y, &record) == 8;
+        const bool ok = std::sscanf(Args().c_str(), "%d %f %f %f %f %f %f", &model, &start.x, &start.y, &start.z,
+                                    &headingDeg, &pin.x, &pin.y) == 7;
         if (ok) {
             PrepareWorld();
             fixture.Teleport({start.x + 3.0f, start.y, start.z + 1.0f});
@@ -75,7 +75,7 @@ struct SelfDrivingRouteDrive final : Scenario {
         Setup("traffic", "8 s for traffic to fill in", 20000, [this] {
             if (!readyAt) readyAt = frame.gameTime;
             if (frame.gameTime - readyAt < kTrafficMs) return false;
-            press(selfdrive::probe::kAutoDrive | (record ? selfdrive::probe::kRecord : 0));
+            press(selfdrive::probe::kAutoDrive);
             return true;
         });
         Wait("begin", "AI in control", 5000, [this] {
@@ -86,7 +86,6 @@ struct SelfDrivingRouteDrive final : Scenario {
             return true;
         });
         Wait("route", "the drive ends", kLimitMs + 20000, [this] { return Drive(); });
-        Wait("flush", "recording closed", 3000, [this] { return !state.recording || arrived; });
     }
 
     bool Drive() {
@@ -116,7 +115,6 @@ struct SelfDrivingRouteDrive final : Scenario {
         else if (travel > kLimitMs) outcome = "time limit";
         else return false;
         Record(outcome);
-        if (state.phase != Off && state.recording) press(selfdrive::probe::kRecord);  // stop recording, keep the file
         return true;
     }
 

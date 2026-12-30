@@ -1,6 +1,20 @@
 # Planner failures in harder worlds
 
-`python tools/test.py --survey gauntlet --trials 3000`, seeds 0-2999, simulator only. Nothing here was driven in the game. See [harder worlds](../docs/blood-testing.md#harder-worlds) for what counts as a failure.
+## SelfDriving + GPS import
+
+`python tools/test.py --survey gauntlet --trials 500`, seeds 0–499, same machine:
+
+| Pack | Failed | Reference driver failed | Hit while stationary |
+| --- | ---: | ---: | ---: |
+| Previous planner (`406a54c`) | 27 (5.4%) | 11 | 3 |
+| Standalone Rust planner (`defe24d`) and Rust lab | 23 (4.6%) | 10 | 4 |
+
+12 previous failures dropped out, but 8 new seeds failed: 76, 269, 286, 359, 382, 420, 431, 470.
+Both the driver and the test implementation changed; this comparison does not isolate a cause.
+
+## Earlier 3,000-world baseline
+
+`python tools/test.py --survey gauntlet --trials 3000`, seeds 0-2999, simulator only. Nothing here was driven in the game. See [harder worlds](../docs/driving-tests.md#harder-worlds) for what counts as a failure.
 
 154 of 3000 worlds failed (5.1%). Another 54 were left out because the reference driver failed too, and 25 because another car ran into ours while it stood still.
 

@@ -1,29 +1,25 @@
 from dataclasses import replace
 import json
-import os
-import struct
 from pathlib import Path
-import subprocess
+import struct
+import sys
 import tempfile
 import unittest
 
 from tools.gameplay_tests import native, ride_clip, ride_incidents, ride_physics, ride_sim, ride_trajectories
 from tools.gameplay_tests.ride_snapshot import Recording
 
+sys.path.insert(0, str(Path(__file__).parent))  # also when run by module name
+from ride_incident_fixture import samples as incident_samples  # noqa: E402
+
 
 class IncidentTests(unittest.TestCase):
-    def test_native_logs_import_and_replay(self):
+    def test_legacy_logs_import_and_replay(self):
         if not native.build.CXX.exists():
             self.skipTest("requires repository llvm-mingw")
-        mod = native.ROOT / "modpack/mods/self-driving"
-        exe = native.compile_cached("incident_fixture", [
-            native.TESTS / "ride_incident_fixture.cpp", mod / "recorder.cpp"], [mod])
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            subprocess.run([exe], env=dict(os.environ, TEMP=temp, TMP=temp), check=True)
-            logs = list((root / "SelfDriving").glob("*.ride"))
-            self.assertEqual(len(logs), 5)
-            full, paused, first, second, capped = sorted(logs)
+            full, paused, first, second = incident_samples(root)
             out, summary = ride_incidents.import_log(full, root)
             self.assertEqual((summary["event"], summary["trigger_frame"], summary["frames"]), ("ride", 0, 46))
             self.assertEqual(summary["recording_version"], 12)
@@ -92,9 +88,6 @@ class IncidentTests(unittest.TestCase):
             self.assertEqual({t["steer_rad"] for t in ticks[4:]}, {.25})
             self.assertEqual({t["guard"] for t in ticks}, {"none"})
             self.assertEqual(rows[-1]["reason"], "player driving (took over with shortcut)")
-            self.assertLessEqual(capped.stat().st_size, 8192)
-            _, limited = ride_incidents.import_log(capped, root)
-            self.assertGreater(limited["frames"], 0)
             with self.assertRaises(ValueError):
                 ride_incidents.Reader(full.read_bytes()[:-10], "truncated").read()
 

@@ -1,13 +1,13 @@
 # Self-driving vehicle model
 
-`SimulateAxles` in `vehicle_physics.cpp` predicts how the car responds to steering, throttle and brakes.
+[`Physics::simulate`](../modpack/mods/self-driving/src/entities/vehicle/physics.rs) predicts how the car responds to steering, throttle and brakes.
 The live planner uses it for every rollout, and the offline simulator and physics replay use the same code.
-`AdmiralAxlePhysics()` holds values measured on an Admiral (model 445) at a 33–47 ms tick. The planner
+`Physics::default()` holds values measured on an Admiral (model 445) at a 33–47 ms tick. The planner
 combines them with the current vehicle's own handling data.
 
 ## Model
 
-`SimulateAxles(AxleState, ControlInput, const AxlePhysics&, dtSeconds)` returns the next state by value: model-origin
+`simulate(state, controls, seconds)` returns the next `AxleState`: model-origin
 XY in metres, heading, forward and rightward velocity, yaw rate, gear and grip per axle. Inputs are front-wheel angle,
 signed throttle, brake, handbrake and grade. Use one game tick per call. Replay initializes the state from the starting
 observation only, combining the two wheels on each axle using the higher state code. Older recordings lack gear and
@@ -16,7 +16,7 @@ wheel telemetry: speed initializes the gear, and brake demand above static grip 
 - Thrust interpolates between zero, partial and full pedal measurements in each gear, with a decaying launch boost. Above the measured 31.3 m/s the last band is extrapolated.
 - Straight coasting lost about 0.109 m/s per tick after subtracting quadratic drag (`0.001 v²` m/s²). Partial braking scaled at about 34 m/s² per unit pedal.
 - Use separate upshift and downshift bands. Only four forward gears were measured. The 2→1 point (6.4 m/s) extrapolates the spacing between upshifts and downshifts. Reverse thrust interpolates the 60% and full-pedal measurements and cuts out above 11.354 m/s before the step, allowing overshoot.
-- At axle coordinate `y`, rightward contact speed is `rightMps − y * yawRateRadS`. Rotate into the wheel frame; each axle requests cancellation of half the lateral slip per tick. The friction circle bounds the velocity change to `dt * 29.25 * axleShare`, reduced by 0.90 after sliding. The front axle receives 51% of grip, 52% of braking and all propulsion. Drive takes priority over lateral demand. Under combined braking and steering the requested vector scales to fit the circle. Locked wheels oppose contact velocity.
+- At axle coordinate `y`, rightward contact speed is `side − y * yaw_rate`. Rotate into the wheel frame; each axle requests cancellation of half the lateral slip per tick. The friction circle bounds the velocity change to `dt * 29.25 * axleShare`, reduced by 0.90 after sliding. The front axle receives 51% of grip, 52% of braking and all propulsion. Drive takes priority over lateral demand. Under combined braking and steering the requested vector scales to fit the circle. Locked wheels oppose contact velocity.
 - Apply the summed impulses to velocity. The yaw rate increment is `−0.163 * sum(y * rightImpulse)` with the effective gain in m⁻². On the first ±0.11 rad step, 14.92 m/s² lateral acceleration and 4.22 rad/s² yaw acceleration at a 1.736 m lever arm give this ratio. Translate at the resulting world velocity, then rotate velocity into the updated body frame. The response is calibrated per game tick. Longer gaps are subdivided at 60 ms.
 - The effective grade coefficient interpolates between 20 at zero pedal and 15.71 at full power. If the preceding history covers less than one wheelbase, the oldest available body pitch supplies the missing fraction of the grade estimate. This uses the resting pitch during launch when available. Suspension motion, changing slopes and GPS errors still affect predictions.
 

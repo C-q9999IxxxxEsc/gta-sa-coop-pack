@@ -1,33 +1,14 @@
 # Self-driving tools
 
-Record rides, replay them offline and inspect the planner. See the [simulator architecture](self-driving-sim.md)
+Replay existing rides offline and inspect the planner. See the [simulator architecture](self-driving-sim.md)
 for the replay loop and the [planner](self-driving-planner.md) for how decisions are made.
 
-## Capture and replay rides
+## Replay existing rides
 
-Leave `DebugLogging=0` and press **F6** in the car or on foot.
-The game confirms `DRIVE LOG ON`, and `REC` appears when the planner starts
-driving. Recording stays armed until you press **F6** again. Each trip gets its own file, ending
-at arrival or exit. Press F6 during a trip to start recording at the next replan.
-Change `[Keys] DebugLoggingKey=F6` in `SelfDriving.ini` to rebind the shortcut, or use `OFF` to disable it.
-The shortcut leaves the INI unchanged. `DebugLogging=1` arms recording at startup.
-
-When you take over your own car, the same file continues for 10 seconds. The planner keeps
-planning without steering, so each frame holds its plan next to what you did. The importer marks those
-ticks with `takeover`: `shortcut` when you pressed **I** (you disliked the driving), `manual_input` when you steered or used
-the pedals. They carry `override_accepted: false`, and calibration skips them.
-
-Each file in `%TEMP%\SelfDriving` contains every planner replan and the intervening control
-ticks, including cruising and stops in traffic. Changing the destination keeps the same file.
-While pulled over or waiting for a waypoint, the planner is idle. Recording resumes in the
-same file, and physics replay skips the gap. A size-limit or write error stops recording
-and displays a warning. Slow storage can cause a hitch. Old recordings remain until removed.
-
-For automated waypoint and Downtown tests, add `--record-ride` to `--planner` to capture
-the drive. To limit disk usage, import only the latest file:
+SelfDriving no longer writes `.ride` files. For new test data, use the modpack's separate
+[world probe](#recording-the-driving-environment). To import the last trip from an older build:
 
 ```powershell
-python tools/test.py ask-for-ride/downtown-junction --game --planner --record-ride --instance dist/ride-incidents/instance
 $log = Get-ChildItem "$env:TEMP\SelfDriving\*.ride" | Sort-Object LastWriteTime | Select-Object -Last 1
 python -m tools.gameplay_tests.ride_incidents $log.FullName --view
 ```
@@ -106,9 +87,9 @@ temporarily; the message names the start, the time and the car. The measurements
 
 ### Generated worlds
 
-Start with the [Blood testing guide](blood-testing.md). The [Blood lab](../modpack/tests/driving/cases.blood) generates roads, traffic and scenery from a seed and checks rules that
+Start with the [testing guide](driving-tests.md). The [seeded tests](../modpack/tests/driving/src/cases.rs) generates roads, traffic and scenery from a seed and checks rules that
 must hold in all of them. Some rules judge a single decision, such as "one more obstacle cannot make a motion
-more acceptable". `journey` drives the shipped `StepPlanner` in the simulator and must arrive without contact,
+more acceptable". `journey` drives the shipped planner in the simulator and must arrive without contact,
 judged with its own collision geometry. The route is fixed: there is no GPS to plan a new one.
 
 ```powershell
@@ -126,8 +107,8 @@ the unit tests noticed 48, the generated checks 12 and both together 51.
 
 `python -m tools.gameplay_tests.ride_trajectories <case> --frame 30` replays the
 observations through frame 30. Like **Trajectory planning → Offline planner** in
-the viewer, it calls `StepPlanner` once per recorded snapshot and shows the
-supervisor mode (FLOW, THREAD or MANOEUVRE). The next pose comes from the recording.
+the viewer, it runs the planner once per recorded snapshot and shows the
+supervisor mode (CRUISE, CRAWL or MANOEUVRE). The next pose comes from the recording.
 For imported rides both replay tools follow setting and pace changes in
 `decisions.jsonl`, falling back to the trigger settings if that file is missing.
 `--speed` overrides the desired speed throughout the replay.
@@ -172,8 +153,8 @@ pooled across the recording. A model with zero upright parts contributes no obst
 COL data falls back to aggregate bounds.
 
 The game and simulator run the same driving code. `MakePlannerConfig` builds the settings and
-`StepPlanner` makes each decision, including replan timing, prediction, planning, following and holding
-the brakes without a plan. The simulator supplies the world, `SimulateAxles` moves the car and
+The planner makes each decision, including replan timing, prediction, planning, following and holding
+the brakes without a plan. The simulator supplies the world, the car model moves the car and
 the game is not involved.
 
 Full-tick captures use the shipped settings. Imported rides use the settings and replan times they were
@@ -200,13 +181,10 @@ traffic. Timings depend on the machine; the simulated inputs and decisions do no
 
 ### Overriding settings
 
-The simulator accepts scalar numeric and boolean JSON overrides for `GenerationConfig` (`path`),
-`PredictionConfig` (`prediction`), `TrajectoryConfig` (`trajectory`) and `FollowConfig` (`follow`).
+The simulator accepts numeric and boolean JSON overrides in the sections `path`, `prediction`, `trajectory` and `follow`.
 Select the discrete prediction model with `--prediction-model` in the simulator CLI or
-`--sim-prediction-model` when exporting the viewer. Custom keys are checked against the C++ config fields, and effective overrides are stored
-in the benchmark JSON. The native tools and Python validator share the
-[scalar field list](../tools/gameplay_tests/ride_config.inc). Use dotted keys
-such as `uncertainty.vehParkedSigma` inside `prediction`.
+`--sim-prediction-model` when exporting the viewer. The names are those of recorded rides, listed in
+[config.rs](../tools/gameplay_tests/simulator/src/config.rs). Effective overrides are stored in the benchmark JSON.
 
 ```powershell
 python -m tools.gameplay_tests.ride_sim build/test-runs/570d7e18c56949a986ef9b1a45cc11f8 --modes reactive --config-json build/my-settings.json
@@ -279,7 +257,7 @@ The probe samples every distinct game tick and saves `dt_s` (`game::TimeStep()/5
 
 Downtown replay builds the driven route's lane centers from `gps_offset_m`, `gps_forward`
 and `gps_opposite` using the live planner's 4.2 m spacing. This works on existing captures
-with those fields. F6 previews already contain the planner's lanes. Native traffic hints
+with those fields. Legacy `.ride` previews already contain the planner's lanes. Native traffic hints
 and off-route asset links retain GTA's 5.4 m spacing (1.0 US `0x44DB00`, `0x42EA0D`–`0x42EAF9`).
 Physical road widths and speed limits remain unknown. A bounding box can include empty space,
 road surface or an overhead lamp arm. Keep the driver's `rays_m` as additional clearance observations.
@@ -324,35 +302,24 @@ python -m tools.gameplay_tests.ride_world build/test-runs/<run_id> --paths
 python tools/test.py --native self-driving
 ```
 
-The first command creates one standalone HTML file with a recording picker. Each recording is compressed separately and decompressed by the browser when selected. The picker remembers each recording's frame during the session. Use the frame number box to jump, or append `#run=a065bf2b&frame=328` to the URL to open the stopped-car example. The second command writes an individual `paths.html` next to `world.html`. Both use the repository's LLVM-MinGW toolchain to build the optimized 32-bit replay executable. Opening the finished page requires only a modern browser with `DecompressionStream` support for the combined file.
+The first command creates one standalone HTML file with a recording picker. Each recording is compressed separately and decompressed by the browser when selected. The picker remembers each recording's frame during the session. Use the frame number box to jump, or append `#run=a065bf2b&frame=328` to the URL to open the stopped-car example. The second command writes an individual `paths.html` next to `world.html`. Both build the 32-bit replay program first. Opening the finished page requires only a modern browser with `DecompressionStream` support for the combined file.
 
 The default **Local lattice** shows alternatives through the nearby scene. Click a curve or use the selector to inspect footprints, length, peak sampled absolute curvature, minimum radius and gaps. Click empty space to see all paths. **Lattice** shows cross-section samples and the connections tested between them. The dashed graph links connect sample centers; the solid candidate curves show actual spline geometry. Pink indicates current traffic occupancy, red indicates fixed obstructions and grey indicates a steering or geometry rejection. **GPS** toggles the route and match. **Recorded motion** adds the ride's velocity arrow and a dashed trace of up to 3.5 seconds of subsequent recorded positions. Playback always advances through the recording.
 
-`GenerateLocalPaths` and `BuildLattice` in `local_paths.cpp` use the same search. `BuildLattice` also returns the graph for diagnostics. They project nearby objects, vehicles and pedestrians onto up to four cross-sections along the GPS lane guide, typically 13 m apart. The search adds samples in gaps between expanded obstacles, in adjacent lanes and on the inside and outside of bends. Quintic splines connect the layers. A branch must satisfy the sampled curvature limit from the steering lock and wheelbase, and clear the fixed collision proxies. Sampling is at most 0.5 m apart. The reported gap is the minimum sampled separating-axis distance between upright boxes, capped for display at 4 m. These are geometric approximations; missing scenery, overhanging meshes, narrow gaps, vehicle tilt and contact between samples can affect results.
+[`lattice::build`](../modpack/mods/self-driving/src/entities/trajectory/lattice/mod.rs) returns the paths and the graph they come from. It projects nearby objects, vehicles and pedestrians onto up to four cross-sections along the GPS lane guide, typically 13 m apart. The search adds samples in gaps between expanded obstacles, in adjacent lanes and on the inside and outside of bends. Quintic splines connect the layers. A branch must satisfy the sampled curvature limit from the steering lock and wheelbase, and clear the fixed collision proxies. Sampling is at most 0.5 m apart. The reported gap is the minimum sampled separating-axis distance between upright boxes, capped for display at 4 m. These are geometric approximations; missing scenery, overhanging meshes, narrow gaps, vehicle tilt and contact between samples can affect results.
 
 The lattice treats driverless or abandoned vehicles moving below 0.25 m/s as fixed obstacles, using the same parked-car rule as prediction. If the normal clearance leaves no forward path, the lattice retries with a 5 cm margin and preserves the original stop option. Moving vehicles and queued drivers can still leave the center path available as a conditional follow option.
 
-The yellow stop marker is a possible endpoint before the first obstruction. A stop does not establish that braking can reach it. Lateral options avoid the current traffic footprints. The generator keeps up to three distinct paths on each side, favoring a return toward the lane with limited lateral movement. It can return an empty set if the sampled forward connections fail or the GPS clears. This view shows path generation only; speed, prediction, scoring and reverse recovery happen later. Paths can encroach on the opposing lane or leave the road; the recording does not identify safe pavement or sidewalks.
+The yellow stop marker is a possible endpoint before the first obstruction. A stop does not establish that braking can reach it. Lateral options avoid the current traffic footprints. The generator keeps up to five distinct paths on each side, favoring a return toward the lane with limited lateral movement. It can return an empty set if the sampled forward connections fail or the GPS clears. This view shows path generation only; speed, prediction, scoring and reverse recovery happen later. Paths can encroach on the opposing lane or leave the road; the recording does not identify safe pavement or sidewalks.
 
 Local JSON settings are `clearance_m` (default 0.18), `roadside_m` (default 6.5 per side beyond the outer guide; zero disables this extra search), and `local_preview_m` (default 56, capped at 60 m to match object coverage). With no `solids.json`, the replay uses the coarser object bounds. `--refresh` needs the managed instance referenced by the run summary.
 
-`world_snapshot.h` owns the native snapshot values. `path_generation.h` declares the generators in `selfdrive::planning`:
+The **Steering fan** comparison ([steering.rs](../modpack/mods/self-driving/src/entities/trajectory/steering.rs)) uses only the car and the settings, so it also works without GPS. It holds the turns that the driver tries when the lattice has no way forward: straight on, and 12°, 30°, 55° and 90° to each side. It starts with straight wheels, follows the rear axle and unwinds each turn early enough to go on in the new direction. A missing wheelbase or steering lock yields no paths. The fan neither scores nor selects paths, and its curves can cross obstacles.
 
-```cpp
-CandidatePaths GeneratePaths(const WorldSnapshot& world, const GenerationConfig& config);
-```
+The HTML stores relative XY (2 cm increments), heading and summaries.
 
-Each call returns fresh values. The function reads no game memory, clock, files, caches, previous decisions or random numbers. `ride_paths.py` and `ride_paths.cpp` handle the binary replay protocol and timing outside the generator. Timing covers one native call, excluding transport and drawing. The live planner calls `GenerateLocalPaths` in FLOW and THREAD, and `GeneratePaths` in THREAD.
-
-The **Steering fan** comparison (`GeneratePaths` in `path_generation.cpp`) uses only the ego vehicle and explicit configuration. It works with cleared GPS. It integrates a planar kinematic bicycle at the rear axle, then transforms back to the vehicle model origin to draw the footprint. The rear axle comes from the model's wheel positions, falling back to half a wheelbase behind the origin. A missing wheelbase or steering lock yields no candidates. Travel is backward if signed body speed is below −0.5 m/s, forward otherwise. The horizon is 3.5 seconds of horizontal speed clamped to 30–120 m. Samples report model XYZ at constant elevation, body heading, signed rear-axle curvature and positive rear-axle travel distance in 0.5 m increments plus the endpoint.
-
-Initial curvature is `tan(steerRad) / wheelbaseM` with steering clamped to lock. Each candidate smoothly unwinds the current steering while introducing a different curvature profile. The default set contains one unwind, four turns per side, two S-shaped shifts per side and one out-and-back maneuver per side. Opposite steering pulses restore the heading of the unwind path. The pulse angles are nominal; steering limits or the preview horizon can shorten them. `PathId` identifies the family and signed variant (+ left steering, − right). The 4.2 rad/s steering rate is an experimental setting based on the existing driver's default, assuming constant speed with a 2 m/s floor for departure. This model does not simulate grip, braking, slip, terrain or collision response.
-
-The fan neither scores nor selects paths, and its curves can cross obstacles. The HTML stores relative XY (2 cm increments), heading and summaries.
-
-For comparisons, save a JSON file such as `{"spacing_m":0.25,"steer_rate_rad_s":3,"turn_degrees":[10,25,45,80],"shift_degrees":[10,22],"avoid_degrees":25}`. Shared settings include `preview_seconds`, `min_preview_m` and `max_preview_m`. Use `--config` or `--source` independently or together. An alternate translation unit must implement the same `GeneratePaths` signature; the viewer then shows that implementation alone. Use separate output names to keep both experiments:
+For comparisons, save a JSON file such as `{"spacing_m":0.25,"steer_rate_rad_s":3}`. Other settings are `preview_seconds`, `min_preview_m` and `max_preview_m`:
 
 ```powershell
 python -m tools.gameplay_tests.ride_world build/test-runs/<run_id> --config experiment.json --output build/tuned.html
-python -m tools.gameplay_tests.ride_world build/test-runs/<run_id> --source alternative.cpp --output build/alternative.html
 ```

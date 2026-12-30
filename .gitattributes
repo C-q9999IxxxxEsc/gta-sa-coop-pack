@@ -9,7 +9,6 @@
 modpack/*.json text eol=lf
 modpack/config/** text eol=crlf
 package/** text eol=crlf
-*.blood text eol=lf
 *.png binary
 *.jpg binary
 # the animation packs: whole bytes, never line endings

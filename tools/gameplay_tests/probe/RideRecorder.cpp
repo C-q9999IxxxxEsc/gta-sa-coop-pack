@@ -4,7 +4,7 @@
 #include <iomanip>
 #include <type_traits>
 
-#include "features/waypoint/Gps.h"
+#include "gps/Gps.h"
 
 namespace coop::test {
 namespace {

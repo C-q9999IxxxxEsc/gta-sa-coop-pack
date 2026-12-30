@@ -63,6 +63,17 @@ class DevHotReloadTests(unittest.TestCase):
         self.assertIn("hot_reload", targets)
         self.assertEqual(targets["hot_reload"]["out"], "DevHotReload.asi")
 
+    def test_driver_watches_rust_but_only_shared_gps_also_rebuilds_client(self):
+        driver = ROOT / 'modpack/mods/self-driving'
+        watched = dev.snapshot_mtimes(dev.build_watch_spec('self_driving'))
+        for name in ('src/app/driver.rs', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'src/gps/Gps.cpp'):
+            with self.subTest(name=name):
+                path = driver / name
+                self.assertIn(path, watched)
+                plan = dev.classify_changed_paths([path], 'all')
+                self.assertEqual(plan['mod_targets'], ['self_driving'])
+                self.assertEqual(plan['coop_changed'], name == 'src/gps/Gps.cpp')
+
     def test_atomic_copy_replaces_without_temp_residue(self):
         src = self.root / "src.bin"
         dst = self.game / "scripts" / "hotreload" / "mod.asi"

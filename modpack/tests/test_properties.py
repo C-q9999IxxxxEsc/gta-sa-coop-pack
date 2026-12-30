@@ -62,12 +62,6 @@ class PropertyTests(unittest.TestCase):
         price = checks["gasoline/station-price"]["divergence"]
         self.assertEqual((price["assertion"], price["expected"], price["actual"]), ("station-price", -20, -200))
         self.assertIn("fair-police/cancel-patrol", checks)
-        # Every seed is shifted. Parallel workers must still publish the first
-        # seed, with the same diagnostics as a one-seed fresh process.
-        shifted = checks["self-driving/shift-start"]
-        self.assertEqual(shifted["test"], "modpack/tests/driving/cases.blood")
-        self.assertEqual(shifted["divergence"]["seed"], 0)
-        self.assertEqual(shifted["divergence"]["assertion"], "starts-at-the-car")
 
     @unittest.skipUnless(os.name == "nt" and native.build.CXX.exists(), "requires llvm-mingw")
     def test_seed_selection_and_wrong_assertion_controls(self):

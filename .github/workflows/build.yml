@@ -44,14 +44,7 @@ jobs:
       - name: Get the compiler
         if: steps.earlier.outputs.tested != 'true' || startsWith(github.ref, 'refs/tags/coop-v')
         shell: pwsh
-        run: |
-          ./tools/get-toolchain.ps1
-          python tools/blood_driver.py
-
-      - name: Test Blood planner decisions
-        if: steps.earlier.outputs.tested != 'true'
-        working-directory: modpack/mods/self-driving/blood
-        run: ../../../../build/blood/bin/blood.exe test --engine vm
+        run: ./tools/get-toolchain.ps1
 
       - name: Check the layers (Feature-Sliced Design)
         run: python tools/fsd_check.py

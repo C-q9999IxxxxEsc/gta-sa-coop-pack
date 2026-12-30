@@ -228,6 +228,10 @@ struct CVehicle : CPhysical {
     int32_t& DoorLock() { return Field<int32_t>(this, 0x4F8); }
     int32_t& VehicleSubClass() { return Field<int32_t>(this, 0x594); }
 
+    // bHasBeenOwnedByPlayer (+0x42A bit 1, verified at 0x64B677 / 0x64BB9B).
+    // Prevent a passenger boarding a ride from reporting CRIME_STEAL_CAR.
+    void MarkOwnedByPlayer() { Field<uint8_t>(this, 0x42A) |= 0x02u; }
+
     bool IsRoadRideable() {
         int32_t sc = VehicleSubClass();
         return sc == VEHICLE_TYPE_AUTOMOBILE || sc == VEHICLE_TYPE_MTRUCK ||
@@ -453,7 +457,7 @@ public:
         return *this;
     }
 
-    void Run() {
+    void Run(const char (&scriptName)[7] = "pedrob") {
         if (m_overflow) return;
         uint8_t pad[8] = {};
         Put(pad, sizeof(pad));
@@ -468,7 +472,7 @@ public:
 
         alignas(16) uint8_t script[kRunningScriptSize] = {};
         CallMethod<kRunningScriptInit>(reinterpret_cast<void*>(script));
-        std::memcpy(script + 0x08, "pedrob", 7);
+        std::memcpy(script + 0x08, scriptName, sizeof(scriptName));
         script[0xDC] = 0;  // m_bIsMission = false
         script[0xC6] = 0;  // m_bUseMissionCleanup = false
         Field<uint8_t*>(script, 0x10) = m_code;

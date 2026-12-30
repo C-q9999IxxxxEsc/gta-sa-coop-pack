@@ -309,7 +309,6 @@ struct AskForRideWaypointAndExit final : Scenario {
             << ",\"max_driven_m\":" << maxDrivenDist
             << ",\"min_dest_m\":" << minDistToDest
             << ",\"max_route_nodes\":" << maxRouteNodes
-            << ",\"planner_status\":" << int(plannerState.status)
             << ",\"planner_candidates\":" << maxPlannerCandidates
             << ",\"planner_actors\":" << maxPlannerActors
             << ",\"planner_objects\":" << maxPlannerObjects

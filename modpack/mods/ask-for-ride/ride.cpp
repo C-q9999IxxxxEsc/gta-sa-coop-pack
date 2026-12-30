@@ -11,15 +11,15 @@
 #include <cstdio>
 #include <cstring>
 
+#include "../ped-robbery/game_sa.h"
 #include "../ped-robbery/ped_robbery_api.h"
-#include "../self-driving/game_sa.h"
-#include "../self-driving/ini_text.h"
-#include "../self-driving/self_driving_api.h"
-#include "../self-driving/waypoint.h"
+#include "../self-driving/include/self_driving_api.h"
+#include "../self-driving/src/gps/waypoint.h"
+#include "../self-driving/src/ini_text.h"
 
 namespace askride {
 
-using namespace selfdrive::sa;
+using namespace pedrob::sa;
 using selfdrive::ClassifyWaypointState;
 using selfdrive::HasArrivedAtWaypoint;
 using selfdrive::WaypointDistance;
@@ -136,10 +136,6 @@ void DriveCar(Mode mode, uint32_t now, bool refreshRoute) {
 
 Mode DriveMode() { return g_ride.hurry ? Mode::Hurry : Mode::Normal; }
 
-void EndRecording() {
-    if (const auto* driving = Driving()) driving->endTrip();
-}
-
 pedrob::api::SpeechIds GetSpeechIds() {
     pedrob::api::SpeechIds sp{37, 36, 227, 214, 226, 319, 39};
     if (g_host && g_host->getHostSpeechIds) g_host->getHostSpeechIds(&sp);
@@ -157,9 +153,9 @@ void ReleaseActiveRide() {
         if (const auto* driving = Driving()) driving->release(g_ride.vehHandle);
         CVehicle* veh = GetVehicle(g_ride.vehHandle);
         if (veh && IsVehicleValid(veh) && veh->Driver() && veh->Driver() != FindPlayerPed(0)) {
-            ScriptCmd(op::CAR_WANDER_RANDOMLY).I(g_ride.vehHandle).Run();
-            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(14.0f).Run();
-            ScriptCmd(op::SET_CAR_DRIVING_STYLE).I(g_ride.vehHandle).I(0).Run();
+            ScriptCmd(op::CAR_WANDER_RANDOMLY).I(g_ride.vehHandle).Run("akride");
+            ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(g_ride.vehHandle).F(14.0f).Run("akride");
+            ScriptCmd(op::SET_CAR_DRIVING_STYLE).I(g_ride.vehHandle).I(0).Run("akride");
         }
     }
     g_ride = ActiveRide{};
@@ -199,7 +195,6 @@ void PushHudAction(pedrob::api::HudOverride& ov, int vk, const char* explicitKey
 }
 
 void TriggerArrival(CPed* driver, uint32_t now, bool roadClosed = false) {
-    EndRecording();
     g_ride.phase = RidePhase::Arrived;
     DriveCar(Mode::Hold, now, true);
 
@@ -312,9 +307,9 @@ void __cdecl ExtOnAction(const pedrob::api::TargetContext* ctx, uint32_t actionI
 
     veh->MarkOwnedByPlayer();
     g_host->setPedDisposition(ctx->targetHandle, 1);  // Friendly
-    ScriptCmd(op::TASK_LOOK_AT_CHAR).I(ctx->targetHandle).I(meHandle).I(4500).Run();
-    ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(carHandle).F(0.0f).Run();
-    ScriptCmd(op::TASK_ENTER_CAR_AS_PASSENGER).I(meHandle).I(carHandle).I(10000).I(seat).Run();
+    ScriptCmd(op::TASK_LOOK_AT_CHAR).I(ctx->targetHandle).I(meHandle).I(4500).Run("akride");
+    ScriptCmd(op::SET_CAR_CRUISE_SPEED).I(carHandle).F(0.0f).Run("akride");
+    ScriptCmd(op::TASK_ENTER_CAR_AS_PASSENGER).I(meHandle).I(carHandle).I(10000).I(seat).Run("akride");
 
     g_ride = ActiveRide{};
     g_ride.phase = RidePhase::Boarding;
@@ -426,7 +421,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
             if (controlsOk && exitPressed && now - g_ride.lastActionMs >= 450) {
                 g_ride.lastActionMs = now;
                 int meHandle = input->playerHandle >= 0 ? input->playerHandle : GetPedRef(me);
-                if (meHandle >= 0) ScriptCmd(op::CLEAR_CHAR_TASKS).I(meHandle).Run();
+                if (meHandle >= 0) ScriptCmd(op::CLEAR_CHAR_TASKS).I(meHandle).Run("akride");
                 ReleaseActiveRide();
                 g_host->showFeedback("RIDE CANCELLED", 0xD8D4C8, now, 1800);
                 return 0;
@@ -511,8 +506,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
     // Build Ride HUD panel (keeps PedRobbery's RobKey 'R' untouched so the car radio still works).
     outHud->active = 1;
     outHud->armedMode = 0;
-    const char* title = g_ride.car.recording ? "RIDE - REC" : "RIDE";
-    CopyStr(outHud->targetTitle, sizeof(outHud->targetTitle), title);
+    CopyStr(outHud->targetTitle, sizeof(outHud->targetTitle), "RIDE");
     outHud->actionCount = 0;
 
     bool flashHurry = (now < g_ride.flashUntilMs && g_ride.flashSlot == kFlashHurry);
@@ -591,7 +585,6 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
                 g_host->showFeedback("RESUMING RIDE", 0x8ED498, now, 2000);
             }
         } else if (exitPressed) {
-            EndRecording();
             g_ride.lastActionMs = now;
             g_ride.flashSlot = kFlashExit;
             g_ride.flashUntilMs = now + 200;
@@ -599,7 +592,7 @@ uint8_t __cdecl ExtOnTick(const pedrob::api::FrameInput* input, pedrob::api::Hud
             g_ride.dest = Destination{};
             DriveCar(Mode::Hold, now, true);
             int meHandle = input->playerHandle >= 0 ? input->playerHandle : GetPedRef(me);
-            if (meHandle >= 0) ScriptCmd(op::TASK_LEAVE_CAR).I(meHandle).I(g_ride.vehHandle).Run();
+            if (meHandle >= 0) ScriptCmd(op::TASK_LEAVE_CAR).I(meHandle).I(g_ride.vehHandle).Run("akride");
             g_host->saySafe(me, sp.defuse, sp.greet);
             g_host->showSubtitle("CJ", "Appreciate the lift! Catch you later.", 0x8ED498, now, 2200);
             g_host->queueNpcReply(g_ride.driverHandle, g_ride.driverPedType, sp.defuse,

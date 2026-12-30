@@ -410,15 +410,19 @@ class ModpackSyncAndCliTests(unittest.TestCase):
         self._put(self.repo, "build/release/build-info.json",
                   b'{"version":"0.1.0","buildId":"abc123-dirty","dirty":true}')
         self._put(self.repo, "modpack/PLAYER-README.md", b"welcome")
-        for name in ("Play-Coop.cmd", "Launcher.ps1", "Updater.ps1", "Instance.ps1", "Reset-Instance.cmd"):
+        for name in ("Play-Coop.cmd", "Launcher.ps1", "Updater.ps1", "Instance.ps1", "IsoInstaller.ps1", "Reset-Instance.cmd"):
             self._put(self.repo, "modpack/launcher/" + name, name.encode())
-        with self._patch_modpack_paths(), mock.patch.object(modpack_mod, "_run_build"):
+        self._put(self.repo, "unshield.zip", b"offline fixture")
+        with self._patch_modpack_paths(), mock.patch.object(modpack_mod, "_run_build"), \
+             mock.patch.object(modpack_mod, "unshield_archive", return_value=self.repo / "unshield.zip"):
             with self.assertRaisesRegex(ValueError, "Commit changes"):
                 modpack_mod.assemble()
             pack = modpack_mod.assemble(local=True)
             self.assertEqual(pack, self.repo / "dist/local")
             self.assertTrue((pack / "Play-Coop.cmd").is_file())
             self.assertTrue((pack / "Launcher.ps1").is_file())
+            self.assertTrue((pack / "IsoInstaller.ps1").is_file())
+            self.assertEqual((pack / "unshield.zip").read_bytes(), b"offline fixture")
             self.assertTrue((pack / "payload/scripts/DepMod.asi").is_file())
             release = modpack_mod.assemble(allow_dirty=True, no_zip=True)
             self.assertEqual((pack / "manifest.json").read_bytes(), (release / "manifest.json").read_bytes())

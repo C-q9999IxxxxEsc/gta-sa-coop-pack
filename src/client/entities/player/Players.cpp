@@ -399,6 +399,23 @@ bool DriveByWeaponOk(void* info, CPed* ped) {
            (ped == (CPed*)FindPlayerPed(0) || Players::Instance().FindByPed(ped));
 }
 
+// A bus's and a coach's passengers lean out of the window too (the user's wish): CVehicle::CanPedLeanOut (0x6D5CF0) says
+// no to everyone in a vehicle of handling anim group 14-18 (BUS is 16, COACH 15; the others are planes, the dozer and the
+// kart). It is asked as the lean-out starts (CTaskSimpleCarDrive::ProcessPed 0x644A47) and at each of its steps
+// (CTaskSimpleGangDriveBy::ProcessPed 0x62D3F3, which ends it on a no). Both answer yes for a player (ours or another's
+// copy) in a passenger seat of such a car. Seats 4-8 sit at the front passenger's place (CPed::GetSeatPositionInVehicle),
+// and the lean-out takes their right-hand side, the door's. A van's rear seats (group 13) stay the game's: no window.
+using LeanOutFn = bool(__fastcall*)(CVehicle*, void*, CPed*);
+LeanOutFn g_origLeanOutStart = nullptr, g_origLeanOutStep = nullptr;
+bool BusPassengerLeanOut(CVehicle* v, CPed* ped) {
+    if (!Net().Online() || !v || !ped || v->VehicleSubClass() != VEHICLE_TYPE_AUTOMOBILE || !Passenger(ped)) return false;
+    void* handling = Field<void*>(v, 0x384);  // CVehicle::m_pHandlingData
+    int group = handling ? Field<uint8_t>(handling, 0xDE) : -1;  // tHandlingData::m_nAnimGroup
+    return (group == 15 || group == 16) && (ped == (CPed*)FindPlayerPed(0) || Players::Instance().FindByPed(ped));
+}
+bool __fastcall HookLeanOutStart(CVehicle* v, void* edx, CPed* ped) { return g_origLeanOutStart(v, edx, ped) || BusPassengerLeanOut(v, ped); }
+bool __fastcall HookLeanOutStep(CVehicle* v, void* edx, CPed* ped) { return g_origLeanOutStep(v, edx, ped) || BusPassengerLeanOut(v, ped); }
+
 // CWeapon::FireProjectile fires a player's rocket only from a camera that aims it (MODE_ROCKETLAUNCHER and the other
 // first-person ones), and leaning out it is MODE_AIMWEAPON_FROMCAR: for our passenger's shot (CTaskSimpleGangDriveBy::
 // FireGun) it is MODE_ROCKETLAUNCHER, and the rocket goes where the camera looks. The other player's copy fires none
@@ -1323,6 +1340,9 @@ void Players::OnInstallHooks() {
     mem::RedirectCall(0x644A1A, (const void*)&PassengerDriveBy, &coopGame);
     mem::Nop(0x644A27, 28);  // the SMG slot holds a weapon with ammo (PassengerDriveBy checks the gun in hand)
     mem::Nop(0x644A69, 6);   // jne: the camera is MODE_TWOPLAYER_IN_CAR_AND_SHOOTING
+    if (!mem::RedirectCallFn(0x644A47, &HookLeanOutStart, &g_origLeanOutStart) ||  // CTaskSimpleCarDrive -> CanPedLeanOut
+        !mem::RedirectCallFn(0x62D3F3, &HookLeanOutStep, &g_origLeanOutStep))      // CTaskSimpleGangDriveBy -> CanPedLeanOut
+        LOGW("A bus's passengers: no call to CanPedLeanOut at 0x644A47 or 0x62D3F3 (another mod?), no lean-out there");
     // the driver's: the cheat's flag read becomes DriverDriveBy, and its SMG slot test goes (DriverDriveBy keeps it for the cheat)
     static const uint8_t kCheatRead[] = {0xA0, 0x79, 0x91, 0x96, 0x00};  // mov al, [CCheat::m_aCheatsActive + 73]
     static const uint8_t kSmgSlot[] = {0x8B, 0x86, 0x10, 0x06, 0x00, 0x00, 0x85, 0xC0, 0x0F, 0x84, 0x86, 0x00,

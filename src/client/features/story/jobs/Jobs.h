@@ -44,6 +44,8 @@ void Taken(int model, float x, float y, float z);
 void Alarm(float x, float y, float z);
 // joined: the burglary's noise meter (its variable) this game shows of its own player, not the owner's; 0 none
 uint32_t NoiseVar();
+// once: the burglary meters' sound level leaves out the other players' copies (their own games measure them)
+void InstallHooks();
 // a world was loaded: its entrances are new (their hours are their own, none of a joint burglary's to give back)
 void WorldLoaded();
 

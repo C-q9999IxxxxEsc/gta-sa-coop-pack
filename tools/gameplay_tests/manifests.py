@@ -192,7 +192,7 @@ def discover(root=mod_registry.ROOT):
         register(gps['name'], gps['native'], driver / 'src/gps')
         register('self_driving_hooks', {'sources': ['src/config.cpp', 'src/game/host.cpp',
                  'src/gps/Gps.cpp', 'src/gps/GpsLogic.cpp', 'src/gps/RoadTable.cpp']}, driver)
-    for path in sorted(p for part in ("entities", "features") for p in (root / "src/client" / part).glob("*/gameplay-tests.json")):
+    for path in sorted(p for part in ("entities", "features") for p in (root / "src/client" / part).glob("**/gameplay-tests.json")):
         try:
             data = mod_registry.read_json(path)
             fields(data, ("name", "native"))

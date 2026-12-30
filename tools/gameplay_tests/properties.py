@@ -59,8 +59,11 @@ def check(name, suite, case, mutation, seed, trials):
             result.update(source=mutation.source.relative_to(native.ROOT).as_posix(), line=line,
                           before=mutation.before, after=mutation.after, expected_assertion=mutation.assertion,
                           variant=path.relative_to(native.ROOT).as_posix(), sha256=native.digest(path))
-            sources = tuple(path if p == mutation.source else p for p in suite.sources)
-            exe = native.binary(key, replace(suite, sources=sources))
+            if mutation.source.suffix == '.rs':
+                exe = native.build.planner_rust.mutant_lab(mutation.source, path)
+            else:
+                sources = tuple(path if p == mutation.source else p for p in suite.sources)
+                exe = native.binary(key, replace(suite, sources=sources))
             failure = execute(exe, case, seed, trials)
         if not failure:
             return result | dict(status="SURVIVED" if mutation else "PASS")

@@ -62,6 +62,12 @@ class PropertyTests(unittest.TestCase):
         price = checks["gasoline/station-price"]["divergence"]
         self.assertEqual((price["assertion"], price["expected"], price["actual"]), ("station-price", -20, -200))
         self.assertIn("fair-police/cancel-patrol", checks)
+        shifted = checks["self-driving/shift-start"]
+        self.assertEqual(shifted["test"], "modpack/tests/driving/src/cases.rs")
+        self.assertEqual(shifted["divergence"]["seed"], 0)
+        self.assertEqual(shifted["divergence"]["assertion"], "starts-at-the-car")
+        self.assertIsNone(properties.execute(native.build.planner_rust.program(native.build.planner_rust.LAB),
+                                             "property-rollouts", 0, 1))
 
     @unittest.skipUnless(os.name == "nt" and native.build.CXX.exists(), "requires llvm-mingw")
     def test_seed_selection_and_wrong_assertion_controls(self):

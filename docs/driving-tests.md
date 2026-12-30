@@ -26,6 +26,7 @@ This runs the generated drives, planner tests, C++ driver and hook tests, waypoi
 | Where does the planner break? | `python tools/test.py --survey gauntlet --trials 500` |
 | Do the planner's tests pass? | `python -m unittest modpack.tests.test_driving_lab.DrivingLabTests.test_rust` |
 | Do the settings and routes in C++ work? | `python tools/test.py --native self-driving/config` |
+| Would the checks catch a one-metre error in the first planned position? | `python tools/test.py --mutations self-driving/shift-start --trials 8` (expect `DETECTED`) |
 | What about the saved incidents? | `python -m unittest modpack.tests.test_ride_encounters` |
 
 A name without a match fails. The incident suite separately tracks [known failures and missing clips](self-driving-tools.md#incident-tests).

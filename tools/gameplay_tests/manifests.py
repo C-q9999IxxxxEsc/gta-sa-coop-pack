@@ -122,9 +122,12 @@ def native_suite(data, directory, entry, replay=None, *, common=None):
     mutations = []
     for name, spec in specs.items():
         fields(spec, ("source", "before", "after", "case", "assertion"))
+        source = spec['source']
+        planner_source = (entry.stem == 'test_self_driving' and isinstance(source, str)
+                          and re.fullmatch(r'src/(?:[\w-]+/)*[\w-]+\.rs', source) and (directory / source).is_file())
         if (not all(isinstance(v, str) and v for v in spec.values())
                 or not all(re.fullmatch(r"[a-z0-9][a-z0-9-]*", v) for v in (name, spec["case"], spec["assertion"]))
-                or not spec["case"].startswith("property-") or spec["source"] not in names
+                or not spec["case"].startswith("property-") or (source not in names and not planner_source)
                 or spec["before"] == spec["after"]):
             raise ValueError(f"invalid mutation: {name}")
         mutations.append(Mutation(name, **(spec | {"source": directory / spec["source"]})))

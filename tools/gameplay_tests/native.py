@@ -104,7 +104,7 @@ def suite_includes(directory):
     if directory.is_relative_to(DRIVER):
         return [directory, *DRIVER_INCLUDES]
     if directory.is_relative_to(ROOT / "src"):
-        includes.append(ROOT / "src")
+        includes += [ROOT / "src", *DRIVER_INCLUDES]  # the client compiles the driver's headers
     return includes
 
 

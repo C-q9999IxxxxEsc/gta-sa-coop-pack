@@ -246,6 +246,22 @@ void* FindPlaying(CPed* ped, int block, uint32_t key) {
     return nullptr;
 }
 
+// The mark of an animation this file put on a copy: this delete callback, which does nothing. CAnimManager::BlendAnimation
+// uses an association of the same clip again (0x4D446A), so neither its address nor its name tells whose it is. All of the
+// game's tasks that play a clip by name on a ped set a callback of their own right after it (0x61AE39, 0x61BB65, 0x61BBA3,
+// 0x637562, 0x6930C2), and a new association has none (0x4CEFE7): the mark goes with ours and with a takeover.
+void __cdecl ReplayGone(void*, void*) {}
+bool OfReplay(void* a) { return Field<int32_t>(a, 0x30) == 2 && Field<void*>(a, 0x34) == (void*)&ReplayGone; }
+
+// CAnimManager::BlendAnimation for a copy. One that was on it before is not marked: something else may have made it.
+void* BlendReplay(CPed* ped, void* h, uint16_t flags) {
+    bool there = false;
+    for (void* a = anim::First(ped->RwObject()); a; a = anim::Next(a)) there = there || anim::Hierarchy(a) == h;
+    void* a = anim::Blend(ped->RwObject(), h, flags, 4.0f);
+    if (a && !there) CallMethod<0x4CEBC0>(a, (void*)&ReplayGone, (void*)nullptr);  // CAnimBlendAssociation::SetDeleteCallback
+    return a;
+}
+
 // Every task a script gives takes one of 128 records (CPedScriptedTaskRecord::ms_scriptedTasks) until the ped is
 // done with it. With all of them taken the game writes the new one in front of the array and crashes later. When
 // that happens, finished records are let go first; failing that, one record goes (a script may then see that ped's
@@ -371,6 +387,20 @@ bool GymOpponent(CPed* ped, CPed* me) {
     void* kill = FindTask(ped, 1000);  // TASK_COMPLEX_KILL_PED_ON_FOOT
     if (kill && Field<CPed*>(kill, 0x10) == me && ped->Health() > 100.0f) return true;  // its target
     return cam::WideScreenOn() && !IsPedDead(me) && (ped->GetPosition() - me->GetPosition()).Length() < 8.0f;
+}
+// A copy becomes this game's own: nobody says any more when its owner's action ends, so a walker went on with the rest of
+// a sip for 2.6 s in its new game (26.12). Only what the replay put on it goes, not its walk or an animation of a task here.
+void StopReplay(NetPed& np) {
+    CPed* ped = np.ped;
+    np.animBlock = np.baseBlock = kNoAnim;
+    np.animFull = false;
+    bool stopped = false;
+    for (void* a = anim::First(ped->RwObject()); a; a = anim::Next(a))
+        if (OfReplay(a) && anim::BlendDelta(a) >= 0.0f) anim::FadeOut(a), stopped = true;
+    if (!stopped) return;
+    if (!ped->InVehicle() && !HasLastingBodyAnim(ped))
+        Call<0x4D4610, void*>(ped->RwObject(), Field<int32_t>(ped, 0x4D4), 3 /* ANIM_ID_IDLE */, 4.0f);  // CAnimManager::BlendAnimation
+    LOGD("Ped %04X is ours: its last owner's animation stops", np.netId);
 }
 }  // namespace
 
@@ -1105,6 +1135,7 @@ bool Peds::Adopt(NetPed& np) {
         Cmd(0x01C2).I(cop).Run();  // MARK_CHAR_AS_NO_LONGER_NEEDED
         return true;
     }
+    StopReplay(np);
     Cmd(0x02AB).I(np.handle).I(0).I(0).I(0).I(0).I(0).Run();  // SET_CHAR_PROOFS off
     Cmd(0x087E).I(np.handle).I(1).Run();                      // SET_CHAR_DROPS_WEAPONS_WHEN_DEAD
     Cmd(0x01C2).I(np.handle).Run();                           // MARK_CHAR_AS_NO_LONGER_NEEDED
@@ -1573,7 +1604,7 @@ void Peds::ApplyMirror(NetPed& np) {
             if (a) {
                 anim::BlendDelta(a) = 4.0f;
             } else if (void* h = anim::Find(st.animBlock, st.animKey)) {  // not loaded yet: retried next frame
-                if ((a = anim::Blend(ped->RwObject(), h, st.animFlags, 4.0f))) {
+                if ((a = BlendReplay(ped, h, st.animFlags))) {
                     float total = anim::TotalTime(h), t = st.animTime + age;
                     LOGD("Mirror %04X plays %s/%08X at %.2f of %.2f s (flags %04X%s)", np.netId,
                          (const char*)anim::Block(st.animBlock), st.animKey, t, total,
@@ -1698,6 +1729,7 @@ void Peds::OnSessionEnd() {
                 if (!Adopt(np)) Cmd(0x009B).I(np.handle).Run();
                 continue;
             }
+            if (!IsPedDead(np.ped)) StopReplay(np);
             Cmd(0x02AB).I(np.handle).I(0).I(0).I(0).I(0).I(0).Run();
             Cmd(0x01C2).I(np.handle).Run();  // MARK_CHAR_AS_NO_LONGER_NEEDED (default decision maker, wander task)
         }

@@ -100,6 +100,23 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(cfg.getint("Fuel canister", "Price"), 150)
         self.assertEqual(cfg.getint("Fuel canister", "HoldMs"), 2000)
 
+    def test_default_lively_peds_ini_is_valid(self):
+        cfg = configparser.ConfigParser()
+        cfg.read(ROOT / "modpack/mods/lively-peds/LivelyPeds.ini", encoding="utf-8")
+        self.assertEqual(cfg.get("General", "Enabled"), "1")
+        self.assertEqual(cfg.get("General", "Auto"), "1")
+        self.assertEqual(cfg.get("General", "Debug"), "0")
+        self.assertEqual(cfg.getint("DrinkBreak", "ScanIntervalMs"), 500)
+        self.assertEqual(cfg.getint("DrinkBreak", "MinIntervalMs"), 5000)
+        self.assertEqual(cfg.getint("DrinkBreak", "CalmMs"), 500)
+        self.assertEqual(cfg.getint("DrinkBreak", "StandMs"), 400)
+        self.assertEqual(cfg.getint("DrinkBreak", "PedCooldownSec"), 90)
+        self.assertEqual(cfg.getint("DrinkBreak", "AreaCooldownSec"), 10)
+        self.assertEqual(cfg.getint("DrinkBreak", "AreaCellM"), 25)
+        self.assertAlmostEqual(cfg.getfloat("DrinkBreak", "MinRangeM"), 3.5)
+        self.assertAlmostEqual(cfg.getfloat("DrinkBreak", "MaxRangeM"), 28.0)
+        self.assertEqual(cfg.getint("DrinkBreak", "Clip"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

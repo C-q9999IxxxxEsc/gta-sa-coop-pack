@@ -20,6 +20,7 @@ SRC = Path(__file__).resolve().parent.parent / "src"
 DRIVER = SRC.parent / "modpack/mods/self-driving"
 CLIENT_HEADERS = {
     "drive/VehicleDriveApi.h": (DRIVER / "include", "shared/api"),
+    "game/PlayerInput.h": (DRIVER / "src", "entities/vehicle"),
     "game/PlayerSteering.h": (DRIVER / "src", "entities/vehicle"),
     "gps/Gps.h": (DRIVER / "src", "features/waypoint"),
     "gps/GpsLogic.h": (DRIVER / "src", "features/waypoint"),

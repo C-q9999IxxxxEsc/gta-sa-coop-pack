@@ -89,6 +89,10 @@ Speeds, arrival radius and keys are in `instance/scripts/SelfDriving.ini`; set
 `[Keys] AutoDriveKey=OFF` to disable the shortcut. Settings you changed in an older
 `AskForRide.ini` move there by themselves.
 
+**Lively Peds** (optional) adds shoppers, street cleaners, buskers, snack breaks and
+umbrellas in the rain. Enable it in the launcher's mod list. To switch off an individual
+activity, set `Enabled=0` in its section of `instance/scripts/LivelyPeds.ini`.
+
 Animated 3D city pigeons roam outdoors across San Andreas (`Pigeons.asi`): press
 **J** to toss bread crumbs and bond pigeons into loyal allies (they automatically
 dive-bomb attackers, obey target commands when you aim and press **K**, cycle

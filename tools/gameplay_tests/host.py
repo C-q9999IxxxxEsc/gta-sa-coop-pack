@@ -245,6 +245,12 @@ def process(game, name=""):
         job.Close()
 
 
+def crashed(game):
+    """crash.log alone is no crash: a load over 15 s leaves a "main thread not responding" stack there too."""
+    log = game / "coop/coop.log"
+    return log.exists() and "(unhandled) - see crash.log" in log.read_text(encoding="utf-8", errors="replace")
+
+
 def wait(game, job, deadline, output="result.json", pid=None, *, guest=False, fresh=False):
     while time.monotonic() < deadline:
         log = game / "coop/coop.log"
@@ -262,7 +268,7 @@ def wait(game, job, deadline, output="result.json", pid=None, *, guest=False, fr
         if fresh and (game / "clean-save.err").exists():
             raise ValueError(f"clean save: {(game / 'clean-save.err').read_text()}")
         active = pids(job)
-        if not active or (pid and pid not in active) or "(unhandled) - see crash.log" in text:
+        if not active or (pid and pid not in active) or crashed(game):
             if pid or (game / "timeline.jsonl").exists() or (game / "coop/crash.log").exists():
                 raise ChildProcessError("game exited before result")
             raise ValueError("launcher exited without starting probe")

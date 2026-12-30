@@ -112,11 +112,18 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "invalid mutation"):
                 manifests.discover(self.root)
 
+    def test_probe_headers_keep_one_state_for_all_cases(self):
+        """Each case that includes an anonymous namespace gets its own variables, but the linker keeps one copy of a class's
+        functions: in paired-sip the trigger was pulled for paired-drink, and no gun fired (2026-12-26)."""
+        for header in (native.ROOT / "tools/gameplay_tests/probe").rglob("*.h"):
+            self.assertNotRegex(header.read_text(encoding="utf-8"), r"(?m)^\s*namespace\s*\{", header.name)
+
     def test_changed_includes_shared_header_fixture_and_replay_dependencies(self):
         catalog = native.suites()
         self.assertEqual(native.affected(catalog, ["modpack/tests/test_hot_mod.cpp"]), ["hot_reload"])
         self.assertCountEqual(native.affected(catalog, ["modpack/tests/NativeCases.h"]),
-                              ["discord_presence", "entrances", "fair_police", "gasoline", "self_driving", "waypoint_gps", "replay"])
+                              ["discord_presence", "entrances", "fair_police", "gasoline", "lively_peds", "peds", "props",
+                               "self_driving", "waypoint_gps", "replay"])
         self.assertEqual(native.affected(catalog, ["src/client/features/waypoint/Waypoint.cpp"]), ["waypoint_gps"])
         for path in ("src/gps/GpsLogic.cpp", "include/drive/RoadGeometry.h"):
             self.assertCountEqual(native.affected(catalog, ["modpack/mods/self-driving/" + path]),

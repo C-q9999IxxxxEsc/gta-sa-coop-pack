@@ -75,6 +75,7 @@ struct World {
     std::map<uint16_t, Owned> owned;
     std::map<uint32_t, Copy> copies;
     bool modelLoaded = true;
+    bool school = false;  // our player at a school (OwnSchool)
 
     explicit World(uint8_t id) : id(id) {
         std::memset(pedMap, -128, sizeof(pedMap));
@@ -104,9 +105,10 @@ struct World {
         return -1;
     }
     void Free(int handle) { objectMap[handle >> 8] |= -128; }
-    int Cans() {
+    int Cans(bool shownOnly = false) {
         int n = 0;
-        for (int i = 0; i < kSlots; ++i) n += objectMap[i] >= 0 && ObjectAt(i)->ModelIndex() == kCan;
+        for (int i = 0; i < kSlots; ++i)
+            n += objectMap[i] >= 0 && ObjectAt(i)->ModelIndex() == kCan && (!shownOnly || ObjectAt(i)->IsVisible());
         return n;
     }
     void Know(int i, uint16_t netId, uint8_t owner) {
@@ -142,7 +144,10 @@ void In(World& world, const std::function<void()>& what) {
     std::swap(g_copies, world.copies);
 }
 void Show(World& world) {
-    In(world, [] { for (auto& [k, c] : g_copies) Apply(c); });
+    In(world, [] {
+        g_atSchool = OwnSchool();  // as OnPostProcess
+        for (auto& [k, c] : g_copies) Apply(c);
+    });
 }
 std::vector<Message> Look(World& world) {
     g_now += 100;
@@ -307,6 +312,29 @@ void IdComesAndGoes() {
     assert(Look(alone).empty());
 }
 
+// Both players at a school: the other lesson's cones lay on our course, drawn over ours. While our player is at a school
+// the other game's loose things are hidden; one in a hand still shows, and away from the school they all show again.
+void SchoolApart() {
+    Two t;
+    t.owner.Give(0);
+    t.Sync();
+    t.other.school = true;
+    Show(t.other);
+    assert(t.other.Cans(true) == 1);  // held: shows with its holder
+    t.owner.LetGo(0);
+    t.Sync();
+    assert(t.other.Cans() == 1 && t.other.Cans(true) == 0);
+    for (int i = 0; i < 5; ++i) t.Sync();
+    assert(t.other.Cans(true) == 0);
+    t.other.school = false;
+    Show(t.other);
+    assert(t.other.Cans(true) == 1);
+    // the owner at its school does not change what it sends: a friend away from the school still sees the course
+    t.owner.school = true;
+    t.Sync();
+    assert(t.other.Cans(true) == 1);
+}
+
 void Garbled() {
     Two t;
     t.owner.Give(0);
@@ -344,6 +372,7 @@ void RegisterModule(Module*) {}
 bool IsPlayerReady() { return true; }
 }  // namespace core
 bool HostReplicating() { return false; }
+bool OwnSchool() { return w->school; }
 bool MissionObjectCopy(void*) { return false; }
 bool PoolTableCopy(void*) { return false; }
 bool RangeTarget(void*) { return false; }
@@ -378,8 +407,8 @@ uintptr_t AnimationsTable() { return 0; }
 
 namespace script {
 Cmd::Cmd(uint16_t opcode) { std::memcpy(m_code, &opcode, 2); }
-Cmd& Cmd::I(int32_t v) {
-    if (!m_size) std::memcpy(m_code + 4, &v, 4), m_size = 1;
+Cmd& Cmd::I(int32_t v) {  // the first two integers
+    if (m_size < 2) std::memcpy(m_code + 4 + 4 * m_size, &v, 4), ++m_size;
     return *this;
 }
 Cmd& Cmd::F(float) { return *this; }
@@ -389,11 +418,16 @@ Cmd& Cmd::Out(int32_t* out) {
 }
 bool Cmd::Run() {
     uint16_t opcode;
-    int32_t first;
+    int32_t first, second;
     std::memcpy(&opcode, m_code, 2);
     std::memcpy(&first, m_code + 4, 4);
+    std::memcpy(&second, m_code + 8, 4);
     if (opcode == 0x029B) *(int32_t*)m_outs[0].ptr = w->AddObject(first);
     if (opcode == 0x0108) w->Free(first);
+    if (opcode == 0x0750 && m_size == 2 && game::GetObject(first)) {  // SET_OBJECT_VISIBLE: CEntity::m_bIsVisible
+        if (second) game::GetObject(first)->Flags() |= 0x80;
+        else game::GetObject(first)->Flags() &= ~0x80u;
+    }
     return true;
 }
 }  // namespace script
@@ -407,6 +441,7 @@ int main(int argc, char** argv) {
     if (run("wrong-owner")) WrongOwner();
     if (run("comes-late")) ComesLate();
     if (run("id-comes-and-goes")) IdComesAndGoes();
+    if (run("school-apart")) SchoolApart();
     if (run("garbled")) Garbled();
     return run.Result();
 }

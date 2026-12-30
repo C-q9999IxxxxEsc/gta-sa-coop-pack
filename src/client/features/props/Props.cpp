@@ -613,6 +613,13 @@ void FollowArms(Copy& c, CPed* holder) {
     if (body) anim::SetCurrentTime(cue, std::min(anim::CurrentTime(body), anim::TotalTime(c.animApplied)));
 }
 
+// Both players at a school: each game's lesson makes its own cones, ramps or buoys (CREATE_OBJECT_NO_OFFSET in DSKOOL,
+// BSKOOL, BOAT, in its mission's list), and each sent its lesson's to the other game as loose things. The other lesson's
+// stood on our course with no collision: on top of ours, still up where our car had knocked ours down, or across it
+// for another lesson. While our player is at a school the other game's loose things are not here, as its lesson's car
+// is not (Vehicles::SetApart). Away from a school they show: a friend watching sees the course.
+bool g_atSchool = false;
+
 void Apply(Copy& c) {
     CPed* holder = c.p.hang == HANG_LOOSE ? nullptr : HolderOf(c);
     if (c.p.hang != HANG_LOOSE && !holder) {  // its person is not here (out of range, not made yet): nor is the thing
@@ -645,7 +652,8 @@ void Apply(Copy& c) {
             c.placed = true;
         }
     }
-    bool show = c.p.visible && (!holder || holder->IsVisible());  // a held one shows with its holder, as the task does
+    bool show = c.p.visible && (!holder || holder->IsVisible()) &&  // a held one shows with its holder, as the task does
+                !(g_atSchool && c.p.hang == HANG_LOOSE);
     if (show && c.p.hang == HANG_LOOSE && GymWeight(c.p.model) && !OwnWeights(c.p.model, o->GetPosition(), false).empty())
         show = false;  // put back on the rack: ours is there
     if (c.shown != (int8_t)show) {
@@ -725,6 +733,7 @@ public:
             g_scanMs = NowMs();
             Scan();
         }
+        g_atSchool = OwnSchool();
         for (auto& [k, c] : g_copies) Apply(c);
         HideOwnWeights();
     }

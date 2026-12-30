@@ -20,10 +20,12 @@ class DrivingLabTests(unittest.TestCase):
     def test_another_seed_of_every_property(self):
         # An ordinary run covers seeds 0..127 at most.
         exe = self.lab()
-        for name in native.names_in(exe):
-            if name != 'property-gauntlet':  # expected to fail some worlds
-                with self.subTest(name):
-                    self.assertIsNone(properties.execute(exe, name, 128, 1))
+        names = native.names_in(exe)
+        self.assertNotIn('property-gauntlet', names)
+        self.assertIn('property-gauntlet', native.names_in(exe, include_surveys=True))
+        for name in names:
+            with self.subTest(name):
+                self.assertIsNone(properties.execute(exe, name, 128, 1))
 
     @staticmethod
     def lab():

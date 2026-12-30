@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 import math
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -172,6 +173,26 @@ class TrajectoryPlanningTests(unittest.TestCase):
         self.assertEqual(ride_sim.run_simulation(rec, snaps[4:]).kpis["config_overrides"], fast)
         fixed = ride_sim.run_simulation(rec, snaps, config_overrides=slow)
         self.assertGreater(replay.steps[-1].speed_mps, fixed.steps[-1].speed_mps)
+
+    def test_sim_rejects_truncated_headers_and_unordered_timelines(self):
+        from tools import build
+        if not build.CXX.exists():
+            self.skipTest('requires repository llvm-mingw')
+        rec = Recording(self.folder)
+        snaps = list(rec.snapshots())[:3]
+        route = rec.routes[1]
+        exe = ride_sim.rides()
+        for packet, expected in (
+            (b'\x08\x00', b'short packet header'),
+            (ride_sim.encode_sim_packet(rec, [snaps[1], snaps[0], snaps[2]], route), b'invalid observation timeline'),
+            (ride_sim.encode_sim_packet(rec, snaps, route, schedule=[(0, False, {}), (0, True, {})]),
+             b'out-of-order planner settings'),
+        ):
+            with self.subTest(expected=expected):
+                result = subprocess.run([exe, 'simulate'], input=packet, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(result.stdout)
 
     def test_sim_clock_traffic_and_ground(self):
         from tools import build

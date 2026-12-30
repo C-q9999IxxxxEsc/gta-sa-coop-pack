@@ -90,8 +90,8 @@ def run(catalog, selector, mutations, seed, trials):
         if mutations:
             cases = [(m.name, m.case, m) for m in suite.mutations]
         else:
-            cases = [(case.removeprefix("property-"), case, None)
-                     for case in native.case_names(name, suite) if case.startswith("property-")]
+            names = native.case_names(name, suite, include_surveys='/' in selector)
+            cases = [(case.removeprefix("property-"), case, None) for case in names if case.startswith("property-")]
         for short, case, mutation in cases:
             if selector in ("", slug, f"{slug}/{short}"):
                 checks.append(check(name, suite, case, mutation, seed, trials))

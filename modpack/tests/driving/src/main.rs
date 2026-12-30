@@ -1,6 +1,6 @@
 //! Seeded worlds for the real planner. A trial has no shared mutable state, so its seed reproduces it completely.
 //!
-//!     lab --list
+//!     lab --list                       ordinary cases (--list-all also includes survey-only worlds)
 //!     lab --property NAME SEED COUNT    stops at the first failure
 //!     lab --survey NAME SEED COUNT      reports every world
 //!     lab [NAME]                        an ordinary run of every property with NAME in it
@@ -51,10 +51,10 @@ fn run(case: &Case, seed: u32, count: usize, stop: bool) -> Vec<Report> {
             reports.push((i, report));
         }
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(count);
     let mut reports: Vec<_> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+        workers.into_iter().flat_map(|w| w.join().expect("driving trial panicked")).collect()
     });
     reports.sort_by_key(|&(i, _)| i);
     let end = if stop { first.into_inner().saturating_add(1) } else { count };
@@ -85,8 +85,10 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     };
     match args[..] {
-        ["--list"] => {
-            CASES.iter().for_each(|case| println!("{}", case.name));
+        [mode @ ("--list" | "--list-all")] => {
+            for case in CASES.iter().filter(|case| case.seeds > 0 || mode == "--list-all") {
+                println!("{}", case.name);
+            }
             ExitCode::SUCCESS
         }
         [mode @ ("--property" | "--survey"), name, seed, count] => {
@@ -119,7 +121,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: lab [--list | NAME | --property NAME SEED COUNT | --survey NAME SEED COUNT]");
+            eprintln!(
+                "usage: lab [--list | --list-all | NAME | --property NAME SEED COUNT | --survey NAME SEED COUNT]"
+            );
             ExitCode::from(2)
         }
     }

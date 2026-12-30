@@ -123,14 +123,15 @@ def programs(name, suite):
     return [binary(name, suite), *([build.planner_rust.program(build.planner_rust.LAB)] if name == 'self_driving' else [])]
 
 
-def names_in(exe):
-    return subprocess.check_output([exe, "--list"], text=True, timeout=15).splitlines()
+def names_in(exe, *, include_surveys=False):
+    flag = '--list-all' if include_surveys and exe.name == 'lab.exe' else '--list'
+    return subprocess.check_output([exe, flag], text=True, timeout=15).splitlines()
 
 
 def program(name, suite, case):
     """The one with this exact case."""
     exes = programs(name, suite)
-    return exes[0] if len(exes) == 1 else next(exe for exe in exes if case in names_in(exe))
+    return exes[0] if len(exes) == 1 else next(exe for exe in exes if case in names_in(exe, include_surveys=True))
 
 
 def resolve_capture(path, catalog):
@@ -169,9 +170,9 @@ def regressions(catalog):
     return 0
 
 
-def case_names(name, suite):
+def case_names(name, suite, *, include_surveys=False):
     """The executable is the source of truth for named cases."""
-    names = [case for exe in programs(name, suite) for case in names_in(exe)]
+    names = [case for exe in programs(name, suite) for case in names_in(exe, include_surveys=include_surveys)]
     if not names or len(set(names)) != len(names) or any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*", n) for n in names):
         raise ValueError(f"{name}: expected unique case names from --list, got {names!r}")
     return names

@@ -204,8 +204,11 @@ pub fn answer(r: &mut Reader) -> Result<Writer> {
     let (incident, steering_cut) = (flags & 1 != 0, flags & 2 != 0);
     let (model, yields) = (model(r.byte()?)?, r.byte()? == 1);
     let replan = r.count()?;
-    let fixed = r.float()?.clamp(0.01, 0.10);
+    let fixed = r.float()?;
     let (seconds, arrival_radius) = (r.float()?, r.float()?);
+    if !(0.01..=0.10).contains(&fixed) || !(seconds > 0.0 && seconds <= 3600.0) {
+        return Err("invalid simulation step or duration".into());
+    }
     let (grip, thrust, brakes) = (r.float()?, r.float()?, r.float()?);
     let ticks = r.list(Reader::count)?;
     let schedule = schedule(r, model)?;
@@ -221,8 +224,21 @@ pub fn answer(r: &mut Reader) -> Result<Writer> {
     let (Some(first), Some(&last_route)) = (recording.first(), starts.last()) else {
         return Err("no recording or route".into());
     };
-    if starts[0] != 0 || last_route >= recording.len() || routes[0].nodes.len() < 2 {
+    if starts[0] != 0
+        || !starts.is_sorted_by(|a, b| a < b)
+        || last_route >= recording.len()
+        || routes[0].nodes.len() < 2
+    {
         return Err("invalid route timeline".into());
+    }
+    // Clock::advance sweeps forward, subtracting adjacent timestamps as unsigned milliseconds.
+    if !recording.is_sorted_by(|a, b| a.elapsed < b.elapsed)
+        || schedule.last().is_some_and(|s| s.from >= recording.len())
+    {
+        return Err("invalid observation timeline".into());
+    }
+    if ticks.first().is_some_and(|&t| t != 0) || !ticks.is_sorted_by(|a, b| a < b) {
+        return Err("invalid tick timeline".into());
     }
     let last = if !ticks.is_empty() {
         ticks.len() - 1
@@ -274,7 +290,7 @@ pub fn answer(r: &mut Reader) -> Result<Writer> {
         let (lo, hi) = (&recording[now.lo], &recording[now.hi]);
         let mut world = World {
             frame: step as u32,
-            ms: first.ms + now.elapsed,
+            ms: first.ms.wrapping_add(now.elapsed),
             ego: car,
             road,
             coverage: if now.fraction < 0.5 { lo } else { hi }.coverage,

@@ -108,5 +108,8 @@ pub fn schedule(r: &mut Reader, model: Model) -> Result<Vec<Change>> {
     if changes.first().is_none_or(|first| first.from != 0) {
         return Err("missing initial planner settings".into());
     }
+    if !changes.is_sorted_by(|a, b| a.from < b.from) {
+        return Err("out-of-order planner settings".into());
+    }
     Ok(changes)
 }

@@ -13,7 +13,7 @@ mod traffic;
 mod trajectories;
 
 use packet::{Reader, Writer};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 
 /// A bad packet.
@@ -22,12 +22,10 @@ pub type Result<T> = std::result::Result<T, String>;
 /// Answers one packet after another until the input ends.
 fn serve(answer: fn(&mut Reader) -> Result<Writer>) -> Result<()> {
     let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
-    loop {
+    // EOF is clean only between packets, not partway through a length prefix.
+    while !input.fill_buf().map_err(|e| e.to_string())?.is_empty() {
         let mut size = [0; 4];
-        match input.read_exact(&mut size) {
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            result => result.map_err(|e| e.to_string())?,
-        }
+        input.read_exact(&mut size).map_err(|_| "short packet header")?;
         let size = u32::from_le_bytes(size) as usize;
         if size == 0 || size > 512 << 20 {
             return Err("bad packet size".into());
@@ -39,6 +37,7 @@ fn serve(answer: fn(&mut Reader) -> Result<Writer>) -> Result<()> {
         reader.finish()?;
         output.write_all(out.bytes()).and_then(|()| output.flush()).map_err(|e| e.to_string())?;
     }
+    Ok(())
 }
 
 fn main() -> ExitCode {

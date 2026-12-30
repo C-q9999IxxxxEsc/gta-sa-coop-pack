@@ -9,6 +9,7 @@
 #include <cmath>
 
 #include "features/population/Population.h"
+#include "features/population/Traffic.h"
 #include "common/api/protocol/Protocol.h"
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
@@ -113,7 +114,7 @@ using VoidFn = void(__cdecl*)();
 VoidFn g_origGenerateRandomCars = nullptr;
 void __cdecl HookGenerateRandomCars() {
     if (g_suppress) return;
-    g_origGenerateRandomCars();
+    traffic::Generate(g_origGenerateRandomCars);  // more of them ([traffic])
 }
 
 VoidFn g_origCarGenerators = nullptr;

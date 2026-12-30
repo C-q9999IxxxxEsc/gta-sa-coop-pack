@@ -74,6 +74,9 @@ struct ClientConfig {
     float radioNpcChance = 0.15f;     // probability (0..1) an NPC civilian car has its radio on
     int radioParkedSeconds = 45;      // seconds radio stays playing after leaving a car (0 = off)
     bool radioPopup = true;           // show compact radio popup with station icon and song title
+    // [traffic] (features/population/Traffic.h)
+    float trafficDensity = 2.0f;      // x the game's random cars about (its limits: 12 and the zone's), 0.25 to 4
+    float rareCars = 2.0f;            // x as often the models vehicles.ide makes rarer than most (frq below 10), 1 to 5
     // [steam]
     bool steamWay = true;             // enabled: invites and joins through Steam as Spacewar (features/steam-join)
     bool steamOverlay = true;         // overlay: Steam's overlay in the game; off by itself after a start it did not live

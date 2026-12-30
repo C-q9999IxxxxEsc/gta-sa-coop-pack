@@ -93,6 +93,8 @@ public:
     // Local player became the driver of `nv`: take ownership.
     void TakeOwnership(NetVehicle& nv);
     bool IsMirror(const NetVehicle& nv) const;
+    // the mission cars here that are copies of the other games' cars (no script of this game holds them)
+    int MissionCopies();
     // a mirror this game keeps when its owner deletes it: an ordinary car by this game's player (HandleRemove)
     bool KeepsWhenDeleted(const NetVehicle& nv) const;
     // a vehicle of a player who leaves stays in this game as its own (OnPeerLeave)

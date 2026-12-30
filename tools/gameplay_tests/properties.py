@@ -44,10 +44,11 @@ def execute(exe, case, seed, trials):
 def check(name, suite, case, mutation, seed, trials):
     label = name.replace("_", "-") + "/" + (mutation.name if mutation else case.removeprefix("property-"))
     command = f"python tools/test.py {'--mutations' if mutation else '--properties'} {label}"
-    result = dict(name=label, case=case, test=suite.entry.relative_to(native.ROOT).as_posix(),
+    entry = native.TESTS / 'driving/src/cases.rs' if name == 'self_driving' else suite.entry
+    result = dict(name=label, case=case, test=entry.relative_to(native.ROOT).as_posix(),
                   rerun=f"{command} --seed {seed} --trials {trials}")
     try:
-        exe = native.binary(name, suite)
+        exe = native.program(name, suite, case)
         failure = execute(exe, case, seed, trials)
         baseline_failed = mutation and failure
         if baseline_failed:
@@ -58,8 +59,11 @@ def check(name, suite, case, mutation, seed, trials):
             result.update(source=mutation.source.relative_to(native.ROOT).as_posix(), line=line,
                           before=mutation.before, after=mutation.after, expected_assertion=mutation.assertion,
                           variant=path.relative_to(native.ROOT).as_posix(), sha256=native.digest(path))
-            sources = tuple(path if p == mutation.source else p for p in suite.sources)
-            exe = native.binary(key, replace(suite, sources=sources))
+            if mutation.source.suffix == '.rs':
+                exe = native.build.planner_rust.mutant_lab(mutation.source, path)
+            else:
+                sources = tuple(path if p == mutation.source else p for p in suite.sources)
+                exe = native.binary(key, replace(suite, sources=sources))
             failure = execute(exe, case, seed, trials)
         if not failure:
             return result | dict(status="SURVIVED" if mutation else "PASS")
@@ -86,8 +90,8 @@ def run(catalog, selector, mutations, seed, trials):
         if mutations:
             cases = [(m.name, m.case, m) for m in suite.mutations]
         else:
-            cases = [(case.removeprefix("property-"), case, None)
-                     for case in native.case_names(name, suite) if case.startswith("property-")]
+            names = native.case_names(name, suite, include_surveys='/' in selector)
+            cases = [(case.removeprefix("property-"), case, None) for case in names if case.startswith("property-")]
         for short, case, mutation in cases:
             if selector in ("", slug, f"{slug}/{short}"):
                 checks.append(check(name, suite, case, mutation, seed, trials))

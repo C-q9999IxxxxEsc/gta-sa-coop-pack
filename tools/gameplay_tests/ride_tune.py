@@ -20,16 +20,16 @@ import struct
 import subprocess
 
 from .ride_packet import RidePacket
-from .ride_planner import CONFIG_FIELDS, merge_config_overrides, write_schedule
+from .ride_planner import CONFIG_FIELDS, merge_config_overrides, rides, write_schedule
 from .ride_predict import MODELS
 from .ride_sim import (SIM_MODES, collect_static_objects, recorded_clock, route_schedule,
-                       select_primary_route, sim_exe, TRAFFIC_MODES)
+                       select_primary_route, TRAFFIC_MODES)
 from .ride_snapshot import Recording
 
 STEP = struct.Struct("<9f5B6fH")
 TAIL = struct.Struct("<IIfI?")
 ACTOR = struct.Struct("<ii6f")
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 OVERLAP_M = 0.05    # same as the simulator's audit
 SOLID_M = 0.15      # shallower contacts are scrapes: the boxes are a little larger than the cars
 SWING_M = 2.0       # sideways travel that counts as a swing
@@ -55,7 +55,7 @@ def shipped():
         "prediction": dict(horizonSec=max(3.0, f("HorizonSeconds")), dtSec=0.2, maxRangeM=f("PredictionRangeMeters")),
         "trajectory": dict(
             horizonSec=f("HorizonSeconds"), dtSec=0.1, desiredSpeedMps=f("HurrySpeedMps"),
-            comfortLatAccelMps2=f("MaxLateralAccelMps2"), maxLatAccelMps2=max(11.0, f("MaxLateralAccelMps2")),
+            corneringGrip=f("CorneringGrip"),
             comfortBrakeMps2=9.5, emergencyBrakeMps2=14.0, maxAccelMps2=f("MaxAccelerationMps2"),
             hardVehicleMarginM=f("HardVehicleMarginMeters"), hardPedMarginM=f("HardPedMarginMeters"),
             hardPredictedCollisions=b("HardPredictedCollisions"), hardStaticObstacles=b("HardStaticObstacles"),
@@ -285,7 +285,7 @@ def load(directories, seconds, stride, cache):
     return out
 
 
-def run_window(window, settings, *, mode="reactive", grip=None, thrust=None, brake=1.0, predictor="road", exe=None,
+def run_window(window, settings, *, mode="reactive", grip=None, thrust=None, brake=1.0, predictor="ctra", exe=None,
                replan_ms=0, step_ms=None):
     traffic, nominal_grip, nominal_thrust, _ = SIM_MODES[mode]
     packet = RidePacket()
@@ -296,7 +296,7 @@ def run_window(window, settings, *, mode="reactive", grip=None, thrust=None, bra
     packet.put(f"I{len(clock)}I", len(clock), *clock)
     write_schedule(packet, [(0, True, settings)])
     packet.data.extend(window.body)
-    raw = subprocess.run([exe or sim_exe()], input=packet.finish(), stdout=subprocess.PIPE,
+    raw = subprocess.run([exe or rides(), "simulate"], input=packet.finish(), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, timeout=600)
     if raw.returncode:
         raise RuntimeError(f"{window.key}: {raw.stderr.decode(errors='replace')}")
@@ -421,7 +421,7 @@ class Bench:
     """Runs settings over windows, in parallel, remembering finished runs on disk."""
 
     def __init__(self, cases, cache, jobs=None):
-        self.cases, self.exe = cases, sim_exe()
+        self.cases, self.exe = cases, rides()
         self.pool = ThreadPoolExecutor(jobs or os.cpu_count() or 4)
         self.store = cache / "results"
         self.store.mkdir(parents=True, exist_ok=True)

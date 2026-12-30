@@ -1,6 +1,6 @@
 #include "../../PedRideHelpers.h"
 #include "../../Scenario.h"
-#include "features/waypoint/Gps.h"
+#include "gps/Gps.h"
 #include "shared/config/Config.h"
 
 namespace coop::test {

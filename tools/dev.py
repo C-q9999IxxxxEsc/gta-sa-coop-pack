@@ -40,7 +40,9 @@ LEGACY_CONFIG_FILE = ROOT / ".dev-config.json"
 HOST_ASI_NAME = "DevHotReload.asi"
 BACKUP_SUFFIX = ".dev-backup"
 
-COOP_WATCH_DIRS = ["src/client", "src/common"]
+DRIVER = "modpack/mods/self-driving"
+COOP_WATCH_DIRS = ["src/client", "src/common", f"{DRIVER}/src/gps", f"{DRIVER}/include/drive",
+                   f"{DRIVER}/src/game/PlayerSteering.h"]
 HOST_WATCH_DIRS = ["modpack/hot-reload"]
 CODE_EXTS = {".cpp", ".h", ".hpp", ".c", ".rc"}
 
@@ -205,7 +207,7 @@ def launch_game(game: Path):
 
 
 def run_build(targets, debug: bool):
-    cmd = [sys.executable, str(ROOT / "tools" / "build.py")]
+    cmd = [sys.executable, str(ROOT / "tools" / "build.py"), "--dev-host"]
     if debug:
         cmd.append("--debug")
     cmd.extend(targets)
@@ -250,6 +252,8 @@ def park_static_mod(game: Path, mod: dict):
 
 def deploy_hot_reload_mod(game: Path, mod: dict, debug: bool, deploy_ini: bool = False, overwrite_ini: bool = False):
     bdir = bin_dir(debug)
+    if mod.get('target') == 'self_driving':
+        bdir /= 'dev'
     src = bdir / mod["bin"]
     if not src.is_file():
         raise ValueError(f"Built mod binary missing: {src}")
@@ -438,12 +442,15 @@ def classify_changed_paths(changed_paths, watch_scope, mods: list[dict] | None =
                     if mod not in ini_mods:
                         ini_mods.append(mod)
                     continue
-            if any(under(rp, d) for d in mod["watch_dirs"]) and rp.suffix.lower() in mod.get("watch_exts", CODE_EXTS):
+            exts = mod.get("watch_exts", CODE_EXTS)
+            if (rp.suffix.lower() in exts or rp.name.lower() in exts) and any(under(rp, d) for d in mod["watch_dirs"]):
                 mod_targets.add(mod["target"])
 
         if watch_scope in ("all", "hot_reload") and any(under(rp, d) for d in HOST_WATCH_DIRS):
             if rp.suffix.lower() in CODE_EXTS:
                 host_changed = True
+                if rp.name == "driver_loader.h" and watch_scope == "all":
+                    mod_targets.add("self_driving")
                 if rp.name == "hot_reload_api.h":
                     for mod in mod_list:
                         if _mod_matches_scope(mod, watch_scope):
@@ -562,7 +569,7 @@ def watch_loop(game: Path, scope: str, debug: bool, auto_restart_coop: bool, pol
             for mod in plan["ini_mods"]:
                 deploy_mod_ini(game, mod)
 
-            # 2. Build changed C++ targets in one incremental build.py call.
+            # 2. Build changed targets in one incremental build.py call.
             mod_targets = sorted(set(plan["mod_targets"]) | set(newly_discovered_targets))
             build_targets = list(mod_targets)
             if plan["host_changed"]:

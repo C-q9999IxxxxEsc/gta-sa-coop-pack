@@ -117,6 +117,9 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(native.affected(catalog, ["modpack/tests/test_hot_mod.cpp"]), ["hot_reload"])
         self.assertCountEqual(native.affected(catalog, ["modpack/tests/NativeCases.h"]),
                               ["discord_presence", "entrances", "fair_police", "gasoline", "self_driving", "waypoint_gps", "replay"])
-        self.assertEqual(native.affected(catalog, ["src/client/features/waypoint/GpsLogic.cpp"]), ["waypoint_gps"])
+        self.assertEqual(native.affected(catalog, ["src/client/features/waypoint/Waypoint.cpp"]), ["waypoint_gps"])
+        for path in ("src/gps/GpsLogic.cpp", "include/drive/RoadGeometry.h"):
+            self.assertCountEqual(native.affected(catalog, ["modpack/mods/self-driving/" + path]),
+                                  ["self_driving", "self_driving_hooks", "waypoint_gps"])
         self.assertEqual(native.affected(catalog, ["modpack/tests/bike-055.fpf"]), ["replay"])
         self.assertEqual(native.affected(catalog, ["docs/notes.md"]), [])

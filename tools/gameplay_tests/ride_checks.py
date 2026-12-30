@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 import math
 
-from .ride_sim import run_simulation, sim_exe
+from .ride_planner import rides
+from .ride_sim import run_simulation
 from .ride_trajectories import run_batch
 from .ride_tune import OVERLAP_M, progress, separation, shipped
 
@@ -196,7 +197,7 @@ def drive(recording, starts):
     """Simulate from each start to the end of the clip, with full steering and yielding traffic."""
     snapshots = list(recording.snapshots())
     boxes, settings = footprints(snapshots), tuning()
-    exe = sim_exe()  # once: parallel drives must not build it together
+    exe = rides()  # once: parallel drives must not build it together
 
     def one(second):
         window = snapshots[nearest(snapshots, second):]

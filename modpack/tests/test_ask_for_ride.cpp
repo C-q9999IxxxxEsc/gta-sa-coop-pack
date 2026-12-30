@@ -2,7 +2,7 @@
 #include <cmath>
 #include <cstdio>
 
-#include "../mods/self-driving/game_sa.h"
+#include "../mods/ped-robbery/game_sa.h"
 #include "ride.h"
 
 using namespace askride;
@@ -30,9 +30,9 @@ int main() {
     assert(CanOfferRide(false, true, false, true, 0) == false);
     assert(CanOfferRide(false, true, true, false, 0) == false);
 
-    assert(EvaluateDriverResponse(selfdrive::sa::PED_TYPE_CIVMALE, false, false, false, false) == DriverResponse::Accept);
-    assert(EvaluateDriverResponse(selfdrive::sa::PED_TYPE_COP, false, false, false, false) == DriverResponse::RefuseCop);
-    assert(EvaluateDriverResponse(selfdrive::sa::PED_TYPE_COP, false, false, true, false) == DriverResponse::Accept);
+    assert(EvaluateDriverResponse(pedrob::sa::PED_TYPE_CIVMALE, false, false, false, false) == DriverResponse::Accept);
+    assert(EvaluateDriverResponse(pedrob::sa::PED_TYPE_COP, false, false, false, false) == DriverResponse::RefuseCop);
+    assert(EvaluateDriverResponse(pedrob::sa::PED_TYPE_COP, false, false, true, false) == DriverResponse::Accept);
     assert(EvaluateDriverResponse(7, true, false, false, false) == DriverResponse::RefuseRivalGang);
     assert(EvaluateDriverResponse(7, true, false, false, true) == DriverResponse::Accept);
     assert(EvaluateDriverResponse(8, true, true, false, false) == DriverResponse::Accept);

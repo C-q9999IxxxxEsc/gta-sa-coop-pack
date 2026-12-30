@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mod_registry
+import planner_rust
 
 
 def resolve_toolchain_bin():
@@ -45,6 +46,7 @@ BUILD = ROOT / "build"
 
 CC = TC / "i686-w64-mingw32-clang.exe"
 CXX = TC / "i686-w64-mingw32-clang++.exe"
+planner_rust.LINKER = CC
 # The exes' imports come from System32 alone (DependentLoadFlags = LOAD_LIBRARY_SEARCH_SYSTEM32, Windows 10 1607 and newer):
 # a version.dll put beside SA-COOP.exe in Downloads loaded into it (the security check of 09.12.2026). Not for coop.asi:
 # mods put their own DLLs in the game's folder on purpose.
@@ -105,13 +107,17 @@ ZEROTIER = lib("zerotier", glob(f"{ZT}/node", "*.cpp") + [f"{ZT}/osdep/OSUtils.c
 COMMON_INC = ["src", "third_party/enet/include", f"{ZT}/include", ZT]
 
 
-def targets(extra=()):
+def targets(extra=(), *, dev_host=False):
+    driver = "modpack/mods/self-driving"
+    gps = glob(driver, "src/gps/*.cpp")
+    if not gps:
+        raise RuntimeError(f"Missing GPS sources in {driver}/src/gps; the client requires them even without the ASI")
     common = lib("common", glob("src/common", "**/*.cpp"), includes=COMMON_INC)
     client = {
         "name": "client", "kind": "dll", "out": "coop.dll",
-        "sources": glob("src/client", "**/*.cpp") + list(extra),
+        "sources": glob("src/client", "**/*.cpp") + gps + list(extra),
         "rc": glob("src/client", "*.rc"),
-        "includes": COMMON_INC + ["src/client", "third_party/minhook/include"],
+        "includes": COMMON_INC + ["src/client", "third_party/minhook/include", f"{driver}/src", f"{driver}/include"],
         "defines": ["-DCOOP_CLIENT"], "cflags": [],
         "deps": [common, ENET, MINHOOK, ZEROTIER],
         "libs": ["-lws2_32", "-lwinmm", "-lgdi32", "-luser32", "-lkernel32", "-lole32", "-loleaut32", "-lshell32", "-luuid",
@@ -156,6 +162,18 @@ def targets(extra=()):
     for name, target in mod_registry.build_targets(ROOT).items():
         if name in result:
             raise ValueError(f"Mod build target collides with built-in target: {name}")
+        if name == 'self_driving':
+            probe = any(Path(src).is_relative_to(ROOT / 'tools/gameplay_tests/probe') for src in extra)
+            if probe or dev_host:
+                # Never leave an instrumented binary at the player package path.
+                variant = 'probe' if probe else 'dev'
+                target['out'] = f"{variant}/{target['out']}"
+                target['name'] += '_' + variant
+                target['includes'].append('modpack/hot-reload')
+                target['defines'].append('-DSELFDRIVING_LOADER')
+            if probe:
+                target['includes'].append('tools/gameplay_tests/probe')
+                target['defines'].append('-DSELFDRIVING_INPUT_FILTER')
         result[name] = target
     return result
 
@@ -240,7 +258,7 @@ def compile_target(t, debug, pool, compdb):
     flags_changed = not flags_file.exists() or flags_file.read_text() != signature
     if flags_changed and flags_file.exists():
         flags_file.unlink()  # a failed rebuild must not leave the old signature valid
-    jobs, objs = [], []
+    jobs, objs = [], [planner_rust.library()] if planner_rust.needed(t["sources"]) else []
     for src in t["sources"]:
         is_c = src.endswith(".c")
         obj = objdir / (re.sub(r"[\\/:\s]+", "_", src).rsplit(".", 1)[0] + ".o")
@@ -287,8 +305,8 @@ def set_pe_checksum(path: Path):
 
 def link_target(t, debug, objs, dep_objs):
     outdir = BUILD / ("debug" if debug else "release") / "bin"
-    outdir.mkdir(parents=True, exist_ok=True)
     out = outdir / t["out"]
+    out.parent.mkdir(parents=True, exist_ok=True)
     res_objs = []
     for rc in t.get("rc", []):
         res = BUILD / ("debug" if debug else "release") / "obj" / t["name"] / (Path(rc).stem + ".res.o")
@@ -378,6 +396,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("what", nargs="*", default=[])
     ap.add_argument("--debug", action="store_true")
+    ap.add_argument('--dev-host', action='store_true', help='build the dev-only SelfDriving loader adapter')
     ap.add_argument("--clean", action="store_true")
     ap.add_argument("--with", dest="extra", action="append", default=[], metavar="DIR")
     args = ap.parse_args()
@@ -391,7 +410,7 @@ def main():
         print(f"toolchain not found: {CXX}\nrun: powershell -ExecutionPolicy Bypass -File tools/get-toolchain.ps1")
         return 1
     extra = [str(p.resolve()) for d in args.extra for p in sorted(Path(d).glob("**/*.cpp"))]
-    all_t = targets(extra)
+    all_t = targets(extra, dev_host=args.dev_host)
     want = [w for w in args.what if w != "dist"] or list(all_t.keys())
     compdb = []
     ok = True

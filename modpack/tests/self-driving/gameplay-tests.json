@@ -1,0 +1,13 @@
+{
+  "live": {"trigger": "driver-seat AI shortcut + map waypoint", "verifier": "self_driving"},
+  "native": {"named": true, "optimized": true,
+    "sources": ["src/config.cpp", "src/driving/planner_driver.cpp", "src/driving/world_reader.cpp"],
+    "mutations": {
+      "shift-start": {
+        "source": "src/entities/trajectory/rollout.rs", "case": "property-rollouts", "assertion": "starts-at-the-car",
+        "before": "position: ego.position(),",
+        "after": "position: { let mut p = ego.position(); p.x += 1.0; p },"
+      }
+    }
+  }
+}

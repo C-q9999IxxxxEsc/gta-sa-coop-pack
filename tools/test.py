@@ -38,12 +38,14 @@ def main():
     action.add_argument("--native", nargs="?", const="", metavar="SUITE_OR_FILTER",
                         help="run all suites, a suite, suite/case substring, or a case substring across suites")
     action.add_argument("--list-native", action="store_true", help="list native suites and qualified cases")
-    action.add_argument("--changed", action="store_true", help="run affected native suites since HEAD")
+    action.add_argument("--changed", action="store_true", help="run affected offline suites since HEAD")
+    action.add_argument("--driving", action="store_true", help="run every self-driving check")
     action.add_argument("--diagnose", type=Path, metavar="RUN_DIR", help="print compact evidence and reruns as JSON")
     action.add_argument("--properties", nargs="?", const="", metavar="SUITE[/NAME]",
                         help="run generated native checks, optionally selecting a suite or property")
     action.add_argument("--mutations", nargs="?", const="", metavar="SUITE[/NAME]",
                         help="verify that generated checks detect isolated changes")
+    action.add_argument("--survey", metavar="TEST", help="run a self-driving property on every seed and count its failures, e.g. gauntlet")
     parser.add_argument("--seed", type=int, help="first property seed or network seed (default 0)")
     parser.add_argument("--trials", type=int, help="number of consecutive property seeds (default 128)")
     action.add_argument("--replay", type=Path, help="replay a capture file or run directory without GTA")
@@ -63,8 +65,6 @@ def main():
     parser.add_argument("--record-world", action="store_true", help="capture supported live ride worlds every game tick")
     parser.add_argument("--planner", action="store_true",
                         help="require an active AskForRide planner for waypoint or Downtown rides")
-    parser.add_argument("--record-ride", action="store_true",
-                        help="capture a continuous .ride log with --planner, or one per drive with --routes")
     parser.add_argument("--planner-settings", type=Path, metavar="FILE",
                         help="[Planner] lines to put in SelfDriving.ini, to compare settings (cold runs)")
     parser.add_argument("--instance", type=Path)
@@ -98,11 +98,11 @@ def main():
     if (args.shrink or args.dispatch_source or args.replay_source) and not args.replay:
         parser.error("--shrink and source overrides require --replay")
     generated = args.properties is not None or args.mutations is not None
-    if not generated and (args.trials is not None or (args.seed is not None and not args.network)):
+    if not generated and args.survey is None and (args.trials is not None or (args.seed is not None and not args.network)):
         parser.error("--trials requires generated checks; --seed requires generated checks or --network")
-    if args.replay or args.native is not None or args.list_native or args.changed or generated or args.diagnose:
+    if args.replay or args.native is not None or args.list_native or args.changed or args.driving or args.survey or generated or args.diagnose:
         if (args.scenario or args.keep_open or args.repeat != 1 or args.instance or args.save or args.asi or
-                args.fair_police_asi or args.planner or args.record_ride):
+                args.fair_police_asi or args.planner):
             parser.error("offline actions don't take a live case or game options")
         if args.diagnose:
             try:
@@ -112,7 +112,13 @@ def main():
             return 0
         start = time.monotonic()
         with warm.exclusive():
-            if generated:
+            if args.survey:
+                try:
+                    native.survey(args.survey, args.seed or 0, args.trials or 500)
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    parser.error(f"SETUP_ERROR: {exc}")
+                status = 0
+            elif generated:
                 try:
                     report = properties.run(native.suites(), args.properties or args.mutations or "",
                                             args.mutations is not None, args.seed if args.seed is not None else 0,
@@ -143,7 +149,9 @@ def main():
                 return 0
             else:
                 catalog = native.suites()
-                if args.changed:
+                if args.driving:
+                    selected = [(name, "") for name in ("self_driving", "self_driving_hooks", "waypoint_gps", "driving_checks")]
+                elif args.changed:
                     selected = [(name, "") for name in native.changed(catalog)]
                     print("Affected suites:", ", ".join(name for name, _ in selected) or "none", flush=True)
                 else:
@@ -195,8 +203,6 @@ def main():
         suite = cases[args.scenario]
         if args.planner and args.scenario not in RECORDABLE_WORLD:
             parser.error("--planner requires a waypoint or Downtown ride")
-        if args.record_ride and not (args.planner or args.routes):
-            parser.error("--record-ride requires --planner or --routes")
         if args.fair_police_asi and suite.plugin != "FairPolice":
             parser.error("--fair-police-asi requires a Fair Police scenario")
         args.asi = args.asi or args.fair_police_asi
@@ -295,7 +301,7 @@ def paired_case(args, suite):
         atomic(warm.LAST, json.dumps(last))
         report["step"] = "build"
         report["build"] = host.build(artifacts, [] if args.asi else [suite.target])
-        mod = args.asi or host.BIN / f"{suite.plugin}.asi"
+        mod = args.asi or host.plugin_binary(suite.plugin)
         report["sha256"] = {"game": sha(instance / "gta_sa.exe"), "loader": sha(instance / "vorbisFile.dll"),
                             "plugin": sha(mod), "save": sha(save), "client": sha(host.BIN / "coop.dll"),
                             "server": sha(host.BIN / "coop-server.exe")}
@@ -329,7 +335,7 @@ def publish_checks(report, start):
     return {"PASS": 0, "FAIL": 1, "SETUP_ERROR": 2}[report["verdict"]]
 
 
-def deploy(game, report, suite, mod, hot, planner=False):
+def deploy(game, report, suite, mod, hot):
     if report.get("record_world"):
         atomic(game / "record-world.txt", report["run_id"])
     report["save_sha256"] = sha(game / "p" / host.SLOT)
@@ -348,8 +354,7 @@ def deploy(game, report, suite, mod, hot, planner=False):
             (game / f"scripts/{suite.plugin}.ini").write_text("[General]\nEnabled=1\nDebug=1\n")
         if suite.plugin in ("AskForRide", "SelfDriving"):
             (game / "scripts/SelfDriving.ini").write_text(
-                f"ConfigVersion=1000\n[Planner]\nDebugLogging={int(planner and report.get('record_ride', False))}\n"
-                + report.get("planner_settings", ""))
+                "ConfigVersion=1000\n[Planner]\n" + report.get("planner_settings", ""))
     report["sha256"] = {name: sha(game / name) for name in binaries}
 
 
@@ -359,7 +364,7 @@ def warm_run(args, instance, save, artifacts, suite, mod, report, built):
                                      [plugin for _, plugin in suite.deps])
     try:
         with host.evidence(game, artifacts, suite.plugin, reused, outputs=suite.outputs):
-            deploy(game, report, suite, mod, True, args.planner)
+            deploy(game, report, suite, mod, True)
             launched = time.monotonic()
             report.update(reused=reused, deploy_s=round(launched - built, 3), step="launch", expected="ready game")
             deadline = launched + args.timeout
@@ -397,8 +402,6 @@ def run_case(args, suite, build, index):
     command = ["python", "tools/test.py", args.scenario, "--game"]
     if args.planner:
         command.append("--planner")
-    if args.record_ride:
-        command.append("--record-ride")
     if args.record_world:
         command.append("--record-world")
     if args.route_file:
@@ -412,7 +415,7 @@ def run_case(args, suite, build, index):
             command.extend(["--" + key.replace("_", "-"), str(getattr(args, key))])
     rerun = subprocess.list2cmdline(command)
     report = dict(run_id=run, scenario=args.scenario, trigger=suite.trigger, seed=0, rerun=rerun,
-                  record_world=args.record_world, planner=args.planner, record_ride=args.record_ride,
+                  record_world=args.record_world, planner=args.planner,
                   planner_settings=args.planner_settings.read_text(encoding="utf-8") if args.planner_settings else "",
                   iteration=index + 1, warm=args.warm, verdict="SETUP_ERROR", step="inputs",
                   expected="managed game and valid slot")
@@ -435,12 +438,12 @@ def run_case(args, suite, build, index):
         report["build"] = build or host.build(artifacts, targets)
         built = time.monotonic()
         report.update(build_s=0 if build else round(built - start, 3), step="deploy", expected="isolated game and probe")
-        mod = args.asi or host.BIN / f"{suite.plugin}.asi"
+        mod = args.asi or host.plugin_binary(suite.plugin)
         if args.warm:
             warm_run(args, instance, save, artifacts, suite, mod, report, built)
         else:
             with host.sandbox(instance, save) as game, host.evidence(game, artifacts, suite.plugin, outputs=suite.outputs):
-                deploy(game, report, suite, mod, False, args.planner)
+                deploy(game, report, suite, mod, False)
                 atomic(game / "request.txt", f"{args.scenario} {run}\n{args.case_args}\n")
                 launched = time.monotonic()
                 report.update(deploy_s=round(launched - built, 3), step="launch", expected="fresh probe result")

@@ -2,8 +2,8 @@
 #include <vector>
 
 #include "../../Scenario.h"
-#include "features/waypoint/Gps.h"
-#include "features/waypoint/GpsLogic.h"
+#include "gps/Gps.h"
+#include "gps/GpsLogic.h"
 #include "shared/config/Config.h"
 #include "shared/game/Script.h"
 

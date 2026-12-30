@@ -5,7 +5,7 @@
 #endif
 #include <windows.h>
 
-#include "../self-driving/ini_text.h"
+#include "../self-driving/src/ini_text.h"
 
 namespace askride {
 

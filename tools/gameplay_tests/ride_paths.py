@@ -3,37 +3,29 @@ from base64 import b64encode
 from contextlib import contextmanager
 from dataclasses import dataclass
 import math
-from pathlib import Path
 import struct
 import subprocess
 
 from .ride_model import WorldSnapshot
 from .ride_packet import RidePacket
+from .ride_planner import FAMILIES, rides
 
 
 @dataclass(frozen=True)
 class Overrides:
-    # Absent fields use the defaults from path_generation.h.
+    # Absent fields use the defaults of path::Settings.
     preview_seconds: float | None = None
     min_preview_m: float | None = None
     max_preview_m: float | None = None
     spacing_m: float | None = None
     steer_rate_rad_s: float | None = None
-    turn_degrees: tuple[float | None, ...] = (None,) * 4
-    shift_degrees: tuple[float | None, ...] = (None,) * 2
-    avoid_degrees: float | None = None
     clearance_m: float | None = None
     roadside_m: float | None = None
     local_preview_m: float | None = None
 
     def values(self):
-        if len(self.turn_degrees) != 4 or len(self.shift_degrees) != 2:
-            raise ValueError("expected four turn angles and two shift angles")
-        angles = (*self.turn_degrees, *self.shift_degrees, self.avoid_degrees)
-        if any(a is not None and a > 180 for a in angles):
-            raise ValueError("angles cannot exceed 180 degrees")
         values = (self.preview_seconds, self.min_preview_m, self.max_preview_m, self.spacing_m,
-                  self.steer_rate_rad_s, *angles, self.clearance_m)
+                  self.steer_rate_rad_s, self.clearance_m)
         if any(v is not None and (not math.isfinite(v) or v <= 0) for v in (*values, self.local_preview_m)):
             raise ValueError("generation parameters must be finite and positive")
         if self.roadside_m is not None and not 0 <= self.roadside_m <= 20:
@@ -47,7 +39,7 @@ class Overrides:
 
 def encode(s: WorldSnapshot, config=Overrides(), *, local=False):
     packet = RidePacket()
-    packet.put("I?", 6, local)
+    packet.put("I?", 7, local)
     for value in config.values():
         packet.optional(value, "f")
     packet.world(s, solids=local)
@@ -74,7 +66,7 @@ class Candidate:
         for x, y, _, heading, _, distance in self.points():
             xyh.extend(struct.pack("<3h", round((x-origin.x)*50), round((y-origin.y)*50), round(heading*10000)))
         common = dict(peak=self.peak, length=distance, xyh=b64encode(xyh).decode())
-        family = ("lane", "straighten", "turn", "shift", "avoid", "follow", "bypass", "stop")[self.family]
+        family = FAMILIES[self.family]
         if self.family >= 5:
             common.update(offset=self.offset, fixedGap=self.fixed_gap, trafficGap=self.traffic_gap,
                           occupied=self.occupied)
@@ -82,15 +74,8 @@ class Candidate:
 
 
 @contextmanager
-def generator(source: Path | None = None):
-    """Swap in any .cpp implementing GeneratePaths. Compile once per experiment."""
-    from . import native
-    mod = native.ROOT / "modpack/mods/self-driving"
-    implementation = source.resolve() if source else mod / "path_generation.cpp"
-    binary = native.compile_cached("ride_paths" + ("_comparison" if source else ""),
-                                   [native.HERE / "ride_paths.cpp", implementation, mod / "local_paths.cpp"],
-                                   [mod], optimized=True)
-    with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+def generator():
+    with subprocess.Popen([rides(), "paths"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         def read(fmt):
             raw = proc.stdout.read(struct.calcsize("<" + fmt))
             if len(raw) != struct.calcsize("<" + fmt):

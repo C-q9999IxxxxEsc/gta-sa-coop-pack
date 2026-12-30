@@ -1,0 +1,19 @@
+[package]
+name = "rides"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+self-driving = { path = "../../../modpack/mods/self-driving" }
+
+[lints.clippy]
+# Measured and recorded values.
+approx_constant = "allow"
+excessive_precision = "allow"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+overflow-checks = true

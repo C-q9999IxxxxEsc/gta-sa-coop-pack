@@ -88,18 +88,18 @@ class WorldPredictionTests(unittest.TestCase):
         if not build.CXX.exists():
             self.skipTest("requires repository llvm-mingw")
         snaps = list(Recording(self.folder).snapshots())
-        batch_full = rp.run_batch(snaps, ["cp", "cv_raw", "cv_hist", "cv_cal", "ctra", "road"],
+        batch_full = rp.run_batch(snaps, ["cp", "cv_raw", "cv_hist", "cv_cal", "ctra"],
                                   horizon_sec=3.0, dt_sec=0.2, stride=1)
-        batch_prefix = rp.run_batch(snaps[:10], ["cp", "cv_raw", "cv_hist", "cv_cal", "ctra", "road"],
+        batch_prefix = rp.run_batch(snaps[:10], ["cp", "cv_raw", "cv_hist", "cv_cal", "ctra"],
                                     horizon_sec=3.0, dt_sec=0.2, stride=1)
         # Strict causality: predictions at frame 9 must be bit-identical whether future frames exist or not
-        for m in ("cp", "cv_raw", "cv_hist", "cv_cal", "ctra", "road"):
+        for m in ("cp", "cv_raw", "cv_hist", "cv_cal", "ctra"):
             self.assertEqual(batch_full[9][1][m][1], batch_prefix[9][1][m][1])
 
-        # Verify road model detects the upcoming 90 deg left turn onto link 101
-        road_veh = [a for a in batch_full[5][1]["road"][1] if a.kind == 0 and a.handle == 10][0]
-        self.assertTrue(road_veh.modes[0].flags & (1 << 4))  # kPredTurning
-        self.assertLess(road_veh.modes[0].samples[-1].x, 0.0)
+        # The history corrects the reported 8.37 m/s, and the game's model keeps the car in its lane.
+        car = next(a for a in batch_full[5][1]["ctra"][1] if a.kind == 0 and a.handle == 10)
+        self.assertAlmostEqual(car.modes[0].samples[-1].x, 2.7, places=3)
+        self.assertAlmostEqual(car.modes[0].samples[-1].y, 32.5, delta=.1)
 
         # Verify viewer embeds prediction overlay cleanly alongside path generators
         with generator() as gen:

@@ -84,9 +84,6 @@ handling. Speeds, arrival radius and keys are in `instance/scripts/SelfDriving.i
 `[Keys] AutoDriveKey=OFF` to disable the shortcut. Settings you changed in an older
 `AskForRide.ini` move there by themselves.
 
-Recording is off by default. Press **F6** to record every trip until you press it again. After you
-take over, it records 10 more seconds. Recordings in `%TEMP%\SelfDriving` can be large.
-
 Animated 3D city pigeons roam outdoors across San Andreas (`Pigeons.asi`): press
 **J** to toss bread crumbs and bond pigeons into loyal allies (they automatically
 dive-bomb attackers, obey target commands when you aim and press **K**, cycle

@@ -27,6 +27,21 @@ class GameplayReloadTests(unittest.TestCase):
     def confirm(self, log):
         return confirm(self.root, log, 234, "FairPolice", 2, hashlib.sha256(b"edited").hexdigest())
 
+    def test_driver_instrumentation_is_not_a_release_input(self):
+        from tools import build
+        player = build.targets()['self_driving']
+        dev = build.targets(dev_host=True)['self_driving']
+        probe = build.targets([str(build.ROOT / 'tools/gameplay_tests/probe/example.cpp')])['self_driving']
+        self.assertEqual(player['out'], 'SelfDriving.asi')
+        self.assertFalse(any('SELFDRIVING_' in flag for flag in player['defines']))
+        self.assertEqual(dev['out'], 'dev/SelfDriving.asi')
+        self.assertIn('-DSELFDRIVING_LOADER', dev['defines'])
+        self.assertNotIn('-DSELFDRIVING_INPUT_FILTER', dev['defines'])
+        self.assertEqual(probe['out'], 'probe/SelfDriving.asi')
+        self.assertIn('-DSELFDRIVING_INPUT_FILTER', probe['defines'])
+        self.assertEqual(host.plugin_binary('SelfDriving'), host.BIN / probe['out'])
+        self.assertEqual(host.plugin_binary('AskForRide'), host.BIN / 'AskForRide.asi')
+
     def test_exact_shadow_and_generation_required(self):
         self.assertEqual(self.confirm(self.success), self.shadow.name)
         self.assertIsNone(self.confirm(self.success.replace("PID 234", "PID 235")))

@@ -153,13 +153,13 @@ class SnapshotReplayTests(unittest.TestCase):
         first, second, _ = replay.Recording(self.folder).snapshots()
         with generator() as generate:
             fan, _ = generate(first)
-            self.assertEqual(len(fan), 15)
-            self.assertEqual(len({p.samples for p in fan}), 15)
+            self.assertEqual(len(fan), 9)
+            self.assertEqual(len({p.samples for p in fan}), 9)
             empty = replace(first.road, match=None, waypoints=(), target_xy=(100, 100), available_m=None)
             other = replace(first, road=empty, vehicles=(), pedestrians=(), frame=124,
                             ego=replace(first.ego, autopilot_hints=(), gas=0, brake=1))
             self.assertEqual(generate(other)[0], fan)
-            changed, _ = generate(second, Overrides(turn_degrees=(20, 40, 60, 80)))
+            changed, _ = generate(second, Overrides(steer_rate_rad_s=1.))
             self.assertNotEqual(changed[1].samples, fan[1].samples)
             self.assertEqual(generate(first)[0], fan)
             local, _, graph = generate(first, local=True)

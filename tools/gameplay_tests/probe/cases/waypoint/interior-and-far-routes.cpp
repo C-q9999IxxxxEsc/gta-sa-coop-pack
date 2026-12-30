@@ -1,7 +1,7 @@
 #include <cmath>
 
 #include "../../Scenario.h"
-#include "features/waypoint/Gps.h"
+#include "gps/Gps.h"
 #include "shared/config/Config.h"
 #include "shared/game/Script.h"
 

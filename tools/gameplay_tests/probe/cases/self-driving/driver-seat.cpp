@@ -9,15 +9,14 @@
 
 namespace coop::test {
 
-// The player's own car: start with the shortcut, take over, keep recording for 10 s, start again, arrive.
+// The player's own car: start with the shortcut, take over, start again, arrive.
 struct SelfDrivingDriverSeat final : Scenario {
     static constexpr game::CVector kCarStart{-2006.0f, 128.0f, 27.6f};
     static constexpr game::CVector2D kWaypoint{-2151.0f, -74.0f};
-    enum Phase { Off, Passenger, Driving, Stopping, TakenOver };
+    enum Phase { Off, Passenger, Driving, Stopping };
 
     int carHandle = -1;
     bool oldGps = true, savedGps = false;
-    uint64_t takenOverMs = 0, recordedAfterMs = 0;
     float maxDrivenM = 0.0f;
     selfdrive::probe::SessionState state{};
     selfdrive::probe::GetSessionStateFn getState = nullptr;
@@ -52,25 +51,18 @@ struct SelfDrivingDriverSeat final : Scenario {
             game::script::Cmd(game::script::OP_SET_CAR_HEADING).I(carHandle).F(180.0f).Run();
             game::script::Cmd(game::script::OP_WARP_CHAR_INTO_CAR).I(fixture.player).I(carHandle).Run();
             if (!Expect(Seated() && pedride::SetMapWaypoint(kWaypoint), "could not seat the player")) return false;
-            press(kRecord | kAutoDrive);
+            press(kAutoDrive);
             return true;
         });
-        Wait("drive", "the AI drives and records", 12000, [this] {
-            if (state.phase != Driving || !state.recording || !state.inControl || maxDrivenM < 25.0f) return false;
+        Wait("drive", "the AI drives", 12000, [this] {
+            if (state.phase != Driving || !state.inControl || maxDrivenM < 25.0f) return false;
             Record("driving my car");
             press(selfdrive::probe::kAutoDrive);
             return true;
         });
-        Wait("take-over", "the player has control and the recording continues", 2000, [this] {
-            if (state.phase != TakenOver || !state.recording || state.inControl) return false;
-            takenOverMs = NowMs();
+        Wait("take-over", "the player has control and the session has ended", 2000, [this] {
+            if (state.phase != Off || state.inControl || state.vehHandle != -1 || !Seated()) return false;
             Record("took over");
-            return true;
-        });
-        Wait("recording-ends", "the recording stops after 10 seconds", 13000, [this] {
-            if (state.phase != Off) return false;
-            recordedAfterMs = NowMs() - takenOverMs;
-            Record("recording ended");
             press(selfdrive::probe::kAutoDrive);
             return true;
         });
@@ -111,7 +103,7 @@ struct SelfDrivingDriverSeat final : Scenario {
     }
 
     void Metrics(std::ostream& out) const override {
-        out << ",\"max_driven_m\":" << maxDrivenM << ",\"recorded_after_ms\":" << recordedAfterMs;
+        out << ",\"max_driven_m\":" << maxDrivenM;
     }
 };
 

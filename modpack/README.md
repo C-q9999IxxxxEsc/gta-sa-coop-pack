@@ -25,6 +25,8 @@ dist/                        Ignored release output
 
 ## Play a local build
 
+Install [Rust](https://rustup.rs) for [self-driving](../docs/self-driving-planner.md#building-the-planner), then the C++ compiler once in this worktree using the first command in [Build a release](#build-a-release).
+
 ```powershell
 python tools/modpack.py build --local
 .\dist\local\Play-Coop.cmd

@@ -168,8 +168,8 @@ def live_overlay(recording, frames, trajectories):
     trajectories["stats"]["live"] = {"fallback_frame": fallback}
 
 
-def viewer_data(directory, summary, waypoints=20, *, generate=None, config=Overrides(), source=None,
-                sim_config_overrides=None, sim_prediction_model="road"):
+def viewer_data(directory, summary, waypoints=20, *, generate=None, config=Overrides(),
+                sim_config_overrides=None, sim_prediction_model="ctra"):
     """Keep the original data on disk. Embed only the fields needed for the plan view."""
     if summary["scenario"] in CALIBRATIONS:
         return calibration_data(directory, summary)
@@ -197,35 +197,32 @@ def viewer_data(directory, summary, waypoints=20, *, generate=None, config=Overr
         if generate:
             paths, micros = generate(s, config)
             frames[-1]["paths"] = [p.overlay(s.ego.motion.pose.position) for p in paths]
-            if not source:
-                local, micros, debug = generate(s, config, local=True)
-                frames[-1]["local"] = [p.overlay(s.ego.motion.pose.position) for p in local]
-                frames[-1]["graph"] = debug
+            local, micros, debug = generate(s, config, local=True)
+            frames[-1]["local"] = [p.overlay(s.ego.motion.pose.position) for p in local]
+            frames[-1]["graph"] = debug
             timings.append(micros)
             frames[-1]["reverse"] = s.ego.motion.body_velocity_mps.y < -.5
     data = dict(scenario=summary["scenario"], run=recording.run_id, verdict=summary["verdict"], reason=summary["actual"],
                 models=models, roads=roads, frames=frames)
     if timings:
-        if not source and (recording.incident or all(f["ego"][0] == 445 for f in frames)):
+        if recording.incident or all(f["ego"][0] == 445 for f in frames):
             if not recording.incident:
                 data.update(physics_overlays(directory, summary, frames, gps=True))
             data["sim"] = ride_sim.sim_overlay(recording, list(recording.snapshots()),
                                                 pred_model=sim_prediction_model,
                                                 config_overrides=sim_config_overrides)
-        if not source:
-            data["prediction"] = ride_predict.prediction_overlay(directory, frames)
-            data["trajectories"] = ride_trajectories.trajectory_overlay(directory, frames)
-            if recording.incident:
-                live_overlay(recording, frames, data["trajectories"])
-                data["triggerFrame"] = summary["trigger_frame"]
-                data["focusFrame"] = summary.get("focus_frame", data["triggerFrame"])
-                data["schedule"] = summary["event"]
-        data["generator"] = source.name if source else "local_paths.cpp"
+        data["prediction"] = ride_predict.prediction_overlay(directory, frames)
+        data["trajectories"] = ride_trajectories.trajectory_overlay(directory, frames)
+        if recording.incident:
+            live_overlay(recording, frames, data["trajectories"])
+            data["triggerFrame"] = summary["trigger_frame"]
+            data["focusFrame"] = summary.get("focus_frame", data["triggerFrame"])
+            data["schedule"] = summary["event"]
+        data["generator"] = "Planner"
         data["detailed"] = bool(recording.solids)
         data["overrides"] = asdict(config)
         timings.sort()
-        key = "paths" if source else "local"
-        print(f"{recording.run_id[:8]}: {sum(len(f[key]) for f in frames)} {key} candidates in {len(frames)} frames; native generation "
+        print(f"{recording.run_id[:8]}: {sum(len(f['local']) for f in frames)} local candidates in {len(frames)} frames; native generation "
               f"median {statistics.median(timings):.1f} us, p95 {timings[math.ceil(.95*len(timings))-1]:.1f} us")
     return data
 
@@ -240,16 +237,16 @@ def write_page(data, output):
     return output
 
 
-def viewer(directory, summary, waypoints=20, *, generate=None, config=Overrides(), output=None, source=None,
-           sim_config_overrides=None, sim_prediction_model="road"):
-    data = viewer_data(directory, summary, waypoints, generate=generate, config=config, source=source,
+def viewer(directory, summary, waypoints=20, *, generate=None, config=Overrides(), output=None,
+           sim_config_overrides=None, sim_prediction_model="ctra"):
+    data = viewer_data(directory, summary, waypoints, generate=generate, config=config,
                        sim_config_overrides=sim_config_overrides,
                        sim_prediction_model=sim_prediction_model)
     return write_page(data, output or directory / ("paths.html" if generate else "world.html"))
 
 
 def collection(root, generate, waypoints=20, config=Overrides(), output=None, refresh=False,
-               sim_config_overrides=None, sim_prediction_model="road"):
+               sim_config_overrides=None, sim_prediction_model="ctra"):
     """Keep the other runs compressed until selected. Works on file:// with no server."""
     runs = []
     for path in [*root.glob("*/world.jsonl"), *root.glob("*/calibration.jsonl")]:
@@ -285,10 +282,9 @@ def main():
     parser.add_argument("--waypoints", type=int, default=20, help="maximum future GPS nodes in each snapshot")
     parser.add_argument("--paths", action="store_true", help="generate native path overlays in paths.html")
     parser.add_argument("--all", action="store_true", help="combine all ride recordings under this directory")
-    parser.add_argument("--source", type=Path, help="alternate C++ implementation of GeneratePaths")
     parser.add_argument("--config", type=Path, help="JSON generation overrides")
     parser.add_argument("--sim-config-json", type=Path, help="JSON algorithm overrides for the offline simulation")
-    parser.add_argument("--sim-prediction-model", choices=list(ride_predict.MODELS), default="road",
+    parser.add_argument("--sim-prediction-model", choices=list(ride_predict.MODELS), default="ctra",
                         help="discrete prediction model used by the closed-loop simulation")
     parser.add_argument("--output", type=Path, help="destination HTML file")
     args = parser.parse_args()
@@ -296,8 +292,6 @@ def main():
     config = Overrides(**json.loads(args.config.read_text(encoding="utf-8-sig"))) if args.config else Overrides()
     sim_config = json.loads(args.sim_config_json.read_text(encoding="utf-8-sig")) if args.sim_config_json else None
     if args.all:
-        if args.source:
-            parser.error("--source is for individual recordings")
         with generator() as generate:
             print(collection(directory, generate, args.waypoints, config, args.output, args.refresh,
                              sim_config, args.sim_prediction_model))
@@ -309,11 +303,11 @@ def main():
     if "trigger_frame" not in summary and (args.refresh or not all(
             (directory / f).is_file() for f in ("roads.jsonl", "profiles.json", "links.json"))):
         print(json.dumps(extract(directory, Path(summary["instance"]), summary["run_id"]), indent=2))
-    if (args.paths or args.source or args.config or args.sim_config_json or
-            args.sim_prediction_model != "road"):
-        with generator(args.source) as generate:
+    if (args.paths or args.config or args.sim_config_json or
+            args.sim_prediction_model != "ctra"):
+        with generator() as generate:
             print(viewer(directory, summary, args.waypoints, generate=generate, config=config,
-                         output=args.output, source=args.source, sim_config_overrides=sim_config,
+                         output=args.output, sim_config_overrides=sim_config,
                          sim_prediction_model=args.sim_prediction_model))
     else:
         print(viewer(directory, summary, args.waypoints, output=args.output))

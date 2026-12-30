@@ -3,10 +3,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import math
-from pathlib import Path
-import shutil
 import statistics
-import tempfile
 import time
 import uuid
 
@@ -43,20 +40,6 @@ def load(path, repeat=1):
             for n in range(1, repeat + 1) for r in routes for car in r["cars"]]
 
 
-def keep_rides(artifacts, name, pid, since, source=None):
-    """Move only the recordings this game made during this drive; other games write to the same folder."""
-    source = source or Path(tempfile.gettempdir()) / "SelfDriving"
-    # Ten seconds of slack for clock rounding; earlier drives' files have already been moved.
-    found = [f for f in source.glob(f"*-{pid}.ride") if f.stat().st_mtime >= since - 10] if pid else []
-    found.sort(key=lambda f: f.stat().st_size, reverse=True)
-    moved = []
-    for i, file in enumerate(found):
-        target = artifacts / (f"{name}.ride" if not i else f"{name}-part{i + 1}.ride")
-        shutil.move(file, target)
-        moved.append(str(target))
-    return moved
-
-
 def summarize(rows):
     groups = {}
     for row in rows:
@@ -90,22 +73,20 @@ def run(args, suite, drives, run_case):
 
     print(f"{len(drives)} drives | {output}", flush=True)
     for index, drive in enumerate(drives):
-        args.case_args = f"{drive['args']} {int(args.record_ride)}"
+        args.case_args = drive["args"]
         args.route_file = batch / f"{drive['name']}.json"
         args.route_file.write_text(json.dumps([drive["route"]]), encoding="utf-8")
-        since = time.time()
         with redirect_stdout(io.StringIO()):  # its details are in summary.json; one line per drive is enough here
             report = run_case(args, suite, build, index)
         build = report.get("build")
         clean = report.get("clean", False)
         if args.warm and not clean:
-            warm.close()  # stop its recorder before moving the file; the next drive starts a new game
+            warm.close()  # the next drive starts a new game
         artifacts = warm.ROOT / "build/test-runs" / report["run_id"]
         row = dict(name=drive["name"], group=drive["group"], **{k: report[k] for k in FIELDS if k in report})
         if not row.get("outcome"):
             row["error"] = report.get("actual")
         row.setdefault("game_pid", report.get("pid"))  # a cold run learns it from the probe's result
-        row["rides"] = keep_rides(artifacts, drive["name"], row["game_pid"], since) if args.record_ride else []
         rows.append(row)
         save(False)
         print(f"[{index + 1}/{len(drives)}] {row['name']}: {row.get('outcome') or report['verdict']}"

@@ -11,6 +11,7 @@ import struct
 import subprocess
 
 from .ride_packet import RidePacket
+from .ride_planner import rides
 from .ride_snapshot import Recording
 
 MODELS = {
@@ -18,9 +19,7 @@ MODELS = {
     "cv_raw": (1, "P1a · Constant velocity (raw)"),
     "cv_hist": (2, "P1b · Constant velocity (history)"),
     "cv_cal": (3, "P1c · Constant velocity (calibrated)"),
-    "ctra": (4, "P2 · Damped CTRA"),
-    "road": (5, "P3 · Road-guided + lead cap"),
-    "road_nolead": (6, "P3a · Road-guided (no lead cap)"),
+    "ctra": (4, "P2 · Damped CTRA (in the game)"),
 }
 
 HORIZONS_MS = (500, 1000, 2000, 3000, 4000, 5000)
@@ -53,31 +52,14 @@ class PredActor:
     kind: int  # 0=vehicle, 1=pedestrian
     handle: int
     model_id: int
-    status: int
-    has_driver: bool
-    initial_speed: float
     modes: tuple[PredMode, ...]
 
 
-def predictor():
-    from . import native
-    mod = native.ROOT / "modpack/mods/self-driving"
-    return native.compile_cached(
-        "ride_predict",
-        [native.HERE / "ride_predict.cpp", mod / "world_prediction.cpp"],
-        [mod],
-        optimized=True,
-    )
-
-
-def encode_batch(snapshots, model_names, *, horizon_sec=5.0, dt_sec=0.2, max_range_m=100.0,
-                 include_ego_as_leader=False, uncertainty_tuple=None, stride=1):
+def encode_batch(snapshots, model_names, *, horizon_sec=5.0, dt_sec=0.2, max_range_m=100.0, stride=1):
     packet = RidePacket()
     model_ids = [MODELS[m][0] for m in model_names]
-    packet.put(f"IB{len(model_ids)}B", 2, len(model_ids), *model_ids)
-    packet.put("3f??", horizon_sec, dt_sec, max_range_m, include_ego_as_leader, uncertainty_tuple is not None)
-    if uncertainty_tuple is not None:
-        packet.put(f"{len(uncertainty_tuple)}f", *uncertainty_tuple)
+    packet.put(f"IB{len(model_ids)}B", 3, len(model_ids), *model_ids)
+    packet.put("3f", horizon_sec, dt_sec, max_range_m)
     packet.put("II", max(1, int(stride)), len(snapshots))
     for s in snapshots:
         packet.world(s, traffic_only=True)
@@ -85,14 +67,13 @@ def encode_batch(snapshots, model_names, *, horizon_sec=5.0, dt_sec=0.2, max_ran
 
 
 def run_batch(snapshots, model_names, *, exe=None, horizon_sec=5.0, dt_sec=0.2, max_range_m=100.0,
-              include_ego_as_leader=False, uncertainty_tuple=None, stride=1):
-    exe = exe or predictor()
+              stride=1):
+    exe = exe or rides()
     packet = encode_batch(
         snapshots, model_names, horizon_sec=horizon_sec, dt_sec=dt_sec,
-        max_range_m=max_range_m, include_ego_as_leader=include_ego_as_leader,
-        uncertainty_tuple=uncertainty_tuple, stride=stride,
+        max_range_m=max_range_m, stride=stride,
     )
-    raw = subprocess.check_output([exe], input=packet, timeout=120)
+    raw = subprocess.check_output([exe, "predict"], input=packet, timeout=120)
     mv = memoryview(raw)
     pos = 0
 
@@ -112,7 +93,7 @@ def run_batch(snapshots, model_names, *, exe=None, horizon_sec=5.0, dt_sec=0.2, 
             micros, actor_count = take("fI")
             actors = []
             for _ in range(actor_count):
-                kind, handle, model_id, status, has_driver, init_spd, mode_count = take("BiiiBfB")
+                kind, handle, model_id, mode_count = take("BiiB")
                 modes = []
                 for _ in range(mode_count):
                     prob, flags, n_samp = take("fBI")
@@ -122,7 +103,7 @@ def run_batch(snapshots, model_names, *, exe=None, horizon_sec=5.0, dt_sec=0.2, 
                     )
                     pos += 36 * n_samp
                     modes.append(PredMode(prob, flags, samples))
-                actors.append(PredActor(kind, handle, model_id, status, bool(has_driver), init_spd, tuple(modes)))
+                actors.append(PredActor(kind, handle, model_id, tuple(modes)))
             per_model[mname] = (micros, actors)
         results.append((frame, per_model))
     if pos != len(raw):
@@ -227,9 +208,9 @@ def quantiles(vals):
 
 
 def evaluate_runs(directories, model_names, *, stride=5, horizons_ms=HORIZONS_MS,
-                  horizon_sec=5.0, dt_sec=0.2, include_ego_as_leader=False,
-                  uncertainty_tuple=None, exe=None, collect_residuals=False):
-    exe = exe or predictor()
+                  horizon_sec=5.0, dt_sec=0.2,
+                  exe=None, collect_residuals=False):
+    exe = exe or rides()
     timings = defaultdict(list)
     # metrics[kind_str][category][model][horizon_ms] -> list of (pos_err, abs_long, abs_lat, hdg_deg, m2, nll, area95)
     buckets = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(list))))
@@ -241,8 +222,8 @@ def evaluate_runs(directories, model_names, *, stride=5, horizons_ms=HORIZONS_MS
         gt_lookup = build_ground_truth_segments(snaps)
         batch = run_batch(
             snaps, model_names, exe=exe, horizon_sec=horizon_sec, dt_sec=dt_sec,
-            max_range_m=100.0, include_ego_as_leader=include_ego_as_leader,
-            uncertainty_tuple=uncertainty_tuple, stride=stride,
+            max_range_m=100.0,
+            stride=stride,
         )
 
         for frame_idx, per_model in batch:
@@ -335,7 +316,7 @@ def evaluate_runs(directories, model_names, *, stride=5, horizons_ms=HORIZONS_MS
                         entry = (err, abs(e_long), abs(e_lat), hdg_err, m2, nll, area95)
                         for cat in cats:
                             buckets[kind_name][cat][mname][h_ms].append(entry)
-                        if collect_residuals and mname == "road":
+                        if collect_residuals and mname == "ctra":
                             residuals.append((rec.run_id, kind, mode.flags, h_ms, e_long, e_lat, hdg_err))
 
     # Summarize
@@ -372,13 +353,13 @@ def evaluate_runs(directories, model_names, *, stride=5, horizons_ms=HORIZONS_MS
     return summary, residuals
 
 
-def prediction_overlay(directory, frames, *, models=("cv_raw", "ctra", "road"),
+def prediction_overlay(directory, frames, *, models=("cv_raw", "ctra"),
                        horizon_sec=4.0, dt_sec=0.25, exe=None):
     """Build compact base64-packed per-frame prediction overlays and run summary for the unified viewer."""
     rec = Recording(directory)
     snaps = list(rec.snapshots(waypoints=20))
     gt_lookup = build_ground_truth_segments(snaps)
-    exe = exe or predictor()
+    exe = exe or rides()
     batch = run_batch(snaps, models, exe=exe, horizon_sec=horizon_sec, dt_sec=dt_sec,
                       max_range_m=75.0, stride=1)
 
@@ -517,14 +498,10 @@ def main():
     parser.add_argument("runs", type=Path, nargs="+")
     parser.add_argument("--models", nargs="+", default=list(MODELS.keys()))
     parser.add_argument("--stride", type=int, default=5)
-    parser.add_argument("--include-ego-leader", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
-    summary, _ = evaluate_runs(
-        args.runs, args.models, stride=args.stride,
-        include_ego_as_leader=args.include_ego_leader,
-    )
+    summary, _ = evaluate_runs(args.runs, args.models, stride=args.stride)
     print_table(summary, args.models)
     if args.output:
         args.output.write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf-8")

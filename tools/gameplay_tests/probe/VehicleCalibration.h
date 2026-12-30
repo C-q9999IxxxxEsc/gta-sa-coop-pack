@@ -1,7 +1,7 @@
 #pragma once
 #include "PedRideHelpers.h"
 #include "Scenario.h"
-#include "shared/api/VehicleDriveApi.h"
+#include "drive/VehicleDriveApi.h"
 #include <iomanip>
 
 namespace coop::test::calibration {

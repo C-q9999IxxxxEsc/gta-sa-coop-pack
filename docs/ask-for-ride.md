@@ -23,7 +23,7 @@ The versioned C ABI lives in [modpack/mods/ped-robbery/ped_robbery_api.h](../mod
 ## Settings
 
 `scripts/AskForRide.ini` is preserved on update. Missing settings use the defaults below; unknown settings are ignored.
-Speeds, arrival distance and recording are in [`SelfDriving.ini`](self-driving.md#settings).
+Speeds and arrival distance are in [`SelfDriving.ini`](self-driving.md#settings).
 
 | Setting | Default | Purpose |
 |---|---:|---|

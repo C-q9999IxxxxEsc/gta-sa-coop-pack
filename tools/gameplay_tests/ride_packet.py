@@ -1,4 +1,4 @@
-"""Little-endian input for the offline native tools. See ride_packet.h."""
+"""Little-endian input for the replay program. See simulator/src/packet.rs."""
 import struct
 
 
@@ -24,7 +24,6 @@ class RidePacket:
 
     def shape(self, m):
         self.put("i", m.model_id)
-        self.text(m.name)
         self.optional((*m.bounds.minimum, *m.bounds.maximum) if m.bounds else None, "6f")
 
     def pose(self, p):
@@ -38,9 +37,7 @@ class RidePacket:
         self.put("i", v.handle)
         p = v.profile
         self.shape(p)
-        self.put("if", p.subclass, p.mass_kg)
-        for value in (p.wheelbase_m, p.steering_lock_rad, p.estimated_radius_m, p.max_braking_mps2,
-                      p.max_lateral_mps2, p.traction_multiplier, p.traction_loss, p.traction_bias,
+        for value in (p.wheelbase_m, p.steering_lock_rad, p.traction_multiplier, p.traction_loss, p.traction_bias,
                       p.brake_coefficient, p.brake_bias, p.rear_axle_y_m, p.drag_multiplier,
                       p.engine_acceleration, p.engine_inertia, p.max_velocity_mps, p.max_reverse_velocity_mps):
             self.optional(value, "f")
@@ -49,23 +46,13 @@ class RidePacket:
         gears = p.transmission_gears or ((0., 0., 0.),) * 6
         self.put("18f", *(value for gear in gears for value in gear))
         self.motion(v.motion)
-        self.put("4f???i", v.steer_rad, v.gas, v.brake, v.health, v.has_driver, v.siren, v.player_driven, v.status)
-        self.put("iffI", v.gear, v.transmission_inertia_ratio, v.transmission_accel_smooth, len(v.autopilot_hints))
-        for h in v.autopilot_hints:
-            self.put("ii", h.link, h.lane)
-            self.optional(h.anchor_xy, "2f")
-            self.optional(h.direction_xy, "2f")
-            self.put("iif", h.forward_lanes, h.opposite_lanes, h.median_half_width_m)
+        self.put("3f??i", v.steer_rad, v.gas, v.brake, v.has_driver, v.player_driven, v.status)
+        self.put("iff", v.gear, v.transmission_inertia_ratio, v.transmission_accel_smooth)
 
     def nodes(self, nodes):
         self.put("I", len(nodes))
         for node in nodes:
-            self.put("I3fI", node.node_id, *node.position, node.asset_flags)
-            self.text(node.class_hint)
-            self.put("i", node.traffic_level)
-            self.optional(node.width_m, "f")
-            self.optional(node.speed_limit_mps, "f")
-            self.put("I", len(node.exits))
+            self.put("I3fI", node.node_id, *node.position, len(node.exits))
             for link in node.exits:
                 self.put("I3fif", link.destination_id, *link.end, link.link_id, link.length_m)
                 self.optional(link.direction_xy, "2f")
@@ -104,18 +91,15 @@ class RidePacket:
 
     def world(self, s, *, traffic_only=False, solids=True):
         self.traffic(s)
-        self.optional(s.delta_ms, "I")
         self.car(s.ego)
         if traffic_only:
             return
 
-        self.text(s.run_id)
         r, m = s.road, s.road.match
-        self.put("II3f?", r.route_version, r.revision, *r.target_xy, r.reach, m is not None)
+        self.put("I2f?", r.revision, *r.target_xy, m is not None)
         if m:
             self.put("I7f", m.segment_index, *m.projected, m.fraction, m.distance_xy_m, m.lateral_m, m.elevation_error_m)
         self.nodes(r.waypoints)
         self.put("?", r.truncated)
         self.optional(r.available_m, "f")
         self.objects(s.objects, solids=solids)
-        self.optional(s.rays_m, "7f")

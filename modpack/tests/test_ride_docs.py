@@ -21,7 +21,7 @@ def value(text):
 def code_defaults(mod):
     """Map each INI key the parser reads to its section and the default in the headers."""
     fields = {}
-    for name in ("config.h", "planner_settings.h"):
+    for name in ("config.h", "driving/planner.h"):
         if not (mod / name).exists():
             continue
         text = (mod / name).read_text(encoding="utf-8")
@@ -43,7 +43,7 @@ class RideDocsTests(unittest.TestCase):
         for name, file in MODS.items():
             with self.subTest(name):
                 mod = ROOT / "modpack/mods" / name
-                code = code_defaults(mod)
+                code = code_defaults(mod / 'src' if name == 'self-driving' else mod)
                 text = (mod / file).read_text(encoding="utf-8")
                 ini = configparser.ConfigParser()
                 ini.optionxform = str
@@ -64,12 +64,12 @@ class RideDocsTests(unittest.TestCase):
 
     def test_shipped_config_is_current(self):
         mod = ROOT / "modpack/mods/self-driving"
-        current = re.search(r"kConfigVersion = (\d+)", (mod / "config.h").read_text(encoding="utf-8"))[1]
+        current = re.search(r"kConfigVersion = (\d+)", (mod / "src/config.h").read_text(encoding="utf-8"))[1]
         ini = (mod / "SelfDriving.ini").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"^ConfigVersion=(\d+)$", ini, re.M), [current])
         # Each retired default must point at the value that ships now.
         shipped = {key.upper(): text for key, text in re.findall(r"^(\w+)=(.*)$", ini, re.M)}
-        retired = re.findall(r'\{\d+, "(\w+)", "[^"]+", "([^"]+)"\}', (mod / "config.cpp").read_text(encoding="utf-8"))
+        retired = re.findall(r'\{\d+, "(\w+)", "[^"]+", "([^"]+)"\}', (mod / "src/config.cpp").read_text(encoding="utf-8"))
         self.assertTrue(retired)
         for key, now in retired:
             self.assertEqual(shipped[key], now, key)

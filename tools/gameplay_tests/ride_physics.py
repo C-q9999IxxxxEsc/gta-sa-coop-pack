@@ -11,6 +11,7 @@ import subprocess
 
 from .ask_for_ride import CALIBRATIONS
 from .ride_assets import handling_profiles
+from .ride_planner import rides
 from .ride_snapshot import records
 
 HORIZONS = (100, 500, 1000, 2000, 3000)
@@ -183,7 +184,7 @@ def replay(segment, exe, *, grade_mode=None, roads=None):
             packet.extend(struct.pack("<I", len(points)))
             for point in points:
                 packet.extend(struct.pack("<3d", *point))
-    command = [exe] if grade_mode is None else [exe, "--"+grade_mode]
+    command = [exe, "physics", *(["--"+grade_mode] if grade_mode else [])]
     data = subprocess.check_output(command, input=packet, timeout=30)
     predictions = struct.iter_unpack("<4d", data)
     for i, start in enumerate(segment):
@@ -219,15 +220,8 @@ def summarize(errors):
             for ms, rows in errors.items() if rows}
 
 
-def simulator():
-    from . import native
-    mod = native.ROOT / "modpack/mods/self-driving"
-    return native.compile_cached("ride_physics", [native.HERE / "ride_physics.cpp", mod / "vehicle_physics.cpp"],
-                                 [mod], optimized=True)
-
-
 def analyze(directory, summary, frames=None, *, grade_mode=None, instance=None):
-    exe = simulator()
+    exe = rides()
     calibration = summary["scenario"] in CALIBRATIONS
     legacy_handling = handling_profiles(instance) if instance else None
     samples = list(ticks(directory, summary["run_id"], calibration, legacy_handling))

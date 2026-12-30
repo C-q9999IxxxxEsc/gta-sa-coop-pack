@@ -37,7 +37,7 @@ See [modpack/PLAYER-README.md](modpack/PLAYER-README.md) for troubleshooting and
 
 ## Building from Source
 
-Requires Windows, Git, Python 3.11+, and the project's LLVM-MinGW toolchain:
+Requires Windows, Git, Python 3.11+, LLVM-MinGW and, for [self-driving](docs/self-driving-planner.md#building-the-planner), [Rust](https://rustup.rs):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/get-toolchain.ps1
@@ -45,6 +45,8 @@ python tools/build.py
 python -m unittest discover -s modpack/tests -v
 python tools/modpack.py build --dependencies path\to\modpack-dependencies.zip
 ```
+
+To [test self-driving without GTA](docs/driving-tests.md), run `python tools/test.py --driving`.
 
 For the full local launcher with the same components as a release, run `python tools/modpack.py build --local` and open `dist\local\Play-Coop.cmd`. This also works with uncommitted changes. See [local builds](modpack/README.md#play-a-local-build) for rebuild behavior.
 

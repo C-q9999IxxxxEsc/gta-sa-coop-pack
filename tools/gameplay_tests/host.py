@@ -21,6 +21,11 @@ BIN = ROOT / "build/release/bin"
 CLEAN = ROOT / "build/test-saves"
 
 
+def plugin_binary(name):
+    folder = BIN / 'probe' if name == 'SelfDriving' else BIN
+    return folder / f'{name}.asi'
+
+
 def inputs(instance, save):
     """The managed instance and the save to load: a generated clean one unless --save names another."""
     try:
@@ -28,7 +33,8 @@ def inputs(instance, save):
     except ImportError as exc:
         raise ValueError("Requires Windows and pywin32 (python -m pip install pywin32)") from exc
     if not instance:
-        found = list((ROOT / "dist").glob("*/instance/instance.json"))
+        found = [path for path in (ROOT / 'dist').glob('*/instance/instance.json')
+                 if (path.parent / 'coop.asi').is_file()]
         if len(found) != 1:
             raise ValueError(f"Found {len(found)} managed instances. Specify --instance PATH")
         instance = found[0].parent

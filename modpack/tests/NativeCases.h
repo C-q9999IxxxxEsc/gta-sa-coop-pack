@@ -14,9 +14,12 @@ class NativeCases {
     unsigned seed = 0, trials = 128;
 
 public:
+    const bool survey; // report every trial instead of stopping at the first failure
+
     NativeCases(int argc, char** argv)
         : filter(argc > 1 ? argv[1] : ""), list(!std::strcmp(filter, "--list")),
-          exact(argc == 5 && !std::strcmp(filter, "--property")) {
+          exact(argc == 5 && (!std::strcmp(filter, "--property") || !std::strcmp(filter, "--survey"))),
+          survey(argc == 5 && !std::strcmp(filter, "--survey")) {
         if (exact) {
             filter = argv[2];
             seed = std::strtoul(argv[3], nullptr, 10);
@@ -33,23 +36,31 @@ public:
     }
 
     // Slow checks can take fewer trials in an ordinary run; --property always runs what it was asked.
-    void Generate(const char* name, void (*check)(Property&), unsigned ordinaryTrials = 128) {
+    template<class Run>
+    void Batch(const char* name, unsigned ordinaryTrials, Run run) {
+        if (failed || (!exact && !list && !ordinaryTrials)) return; // only on request
         if (exact) {
             if (std::strcmp(filter, name) || !trials || trials > 10000) return;
             ++count;
         } else if (!(*this)(name)) return;
         const unsigned runs = exact ? trials : ordinaryTrials;
-        for (unsigned i = 0; i < runs; ++i) {
-            Property trial(seed + i);
-            try {
-                check(trial);
-            } catch (Property::Failure failure) {
-                trial.Report(name, seed + i, failure);
-                failed = true;
-                return;
+        failed = !run(seed, runs);
+        if (exact && !failed) std::printf("{\"case\":\"%s\",\"seed\":%u,\"trials\":%u}\n", name, seed, trials);
+    }
+
+    void Generate(const char* name, void (*check)(Property&), unsigned ordinaryTrials = 128) {
+        Batch(name, ordinaryTrials, [&](unsigned first, unsigned runs) {
+            for (unsigned i = 0; i < runs; ++i) {
+                Property trial(first + i);
+                try {
+                    check(trial);
+                } catch (Property::Failure failure) {
+                    trial.Report(name, first + i, failure);
+                    return false;
+                }
             }
-        }
-        if (exact) std::printf("{\"case\":\"%s\",\"seed\":%u,\"trials\":%u}\n", name, seed, trials);
+            return true;
+        });
     }
 
     int Result() const {

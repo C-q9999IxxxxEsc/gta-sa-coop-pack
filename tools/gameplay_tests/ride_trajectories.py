@@ -11,7 +11,7 @@ import struct
 import subprocess
 
 from .ride_packet import RidePacket
-from .ride_planner import FAMILIES, MODES, PROFILES, STATUSES, build_planner, config_schedule, write_schedule
+from .ride_planner import FAMILIES, MODES, PROFILES, STATUSES, rides, config_schedule, write_schedule
 from .ride_predict import MODELS as PRED_MODELS, build_ground_truth_segments, interpolate_gt
 from .ride_snapshot import Recording
 
@@ -63,14 +63,10 @@ class FramePlan:
     status: int
     selected: int
     candidates: tuple[EvalCand, ...]
-    mode: str = "FLOW"
+    mode: str = "CRUISE"
 
 
-def planner_exe():
-    return build_planner("ride_trajectories")
-
-
-def encode_batch(snapshots, *, pred_model="road", desired_speed_mps=0.0, use_prev_plan=True, stride=1,
+def encode_batch(snapshots, *, pred_model="ctra", desired_speed_mps=0.0, use_prev_plan=True, stride=1,
                  config_overrides=None, recording=None):
     packet = RidePacket()
     packet.put("IBf?II", 4, PRED_MODELS[pred_model][0], desired_speed_mps, use_prev_plan,
@@ -82,10 +78,10 @@ def encode_batch(snapshots, *, pred_model="road", desired_speed_mps=0.0, use_pre
 
 
 def run_batch(snapshots, *, exe=None, **kwargs):
-    exe = exe or planner_exe()
+    exe = exe or rides()
     stride = max(1, int(kwargs.get("stride", 1)))
     packet = encode_batch(snapshots, **kwargs)
-    raw = subprocess.check_output([exe], input=packet, timeout=180)
+    raw = subprocess.check_output([exe, "trajectories"], input=packet, timeout=180)
     mv = memoryview(raw)
     pos = 0
 
@@ -192,7 +188,7 @@ def audit_against_ground_truth(snap, plan, gt_lookup, profiles, check_horizons=(
     return min_gap_by_h
 
 
-def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=0.0, exe=None):
+def inspect_frame(directory, frame_idx, *, pred_model="ctra", desired_speed=0.0, exe=None):
     rec = Recording(directory)
     snaps = list(rec.snapshots(waypoints=20))
     # Replay from the beginning so recovery latches agree with the viewer.
@@ -223,9 +219,9 @@ def inspect_frame(directory, frame_idx, *, pred_model="road", desired_speed=0.0,
               f"cost={c.cost_total:+6.2f} (p={c.cost_progress:+.2f} l={c.cost_lane:.2f} r={c.cost_dyn_risk:.2f}) [{feas}]")
 
 
-def evaluate_corpus(directories, *, pred_model="road", desired_speed=0.0,
+def evaluate_corpus(directories, *, pred_model="ctra", desired_speed=0.0,
                     use_prev_plan=True, stride=5, exe=None):
-    exe = exe or planner_exe()
+    exe = exe or rides()
     statuses = Counter()
     chosen_profiles = Counter()
     chosen_families = Counter()
@@ -300,11 +296,11 @@ def evaluate_corpus(directories, *, pred_model="road", desired_speed=0.0,
     )
 
 
-def trajectory_overlay(directory, frames, *, pred_model="road", desired_speed=0.0, exe=None):
+def trajectory_overlay(directory, frames, *, pred_model="ctra", desired_speed=0.0, exe=None):
     """Build compact base64-packed per-frame trajectory plans for the unified viewer."""
     rec = Recording(directory)
     snaps = list(rec.snapshots(waypoints=20))
-    exe = exe or planner_exe()
+    exe = exe or rides()
 
     # Keep up to 8 representative trajectories per frame (selected + top feasible + top rejected bypass/follow)
     # Packed binary per candidate: 12 knots at 0.25 s..3.5 s? Use 15 knots at 0.25 s steps (dt=0.25s, 3.5s -> 15 knots)
@@ -403,15 +399,15 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
-    exe = planner_exe()
+    exe = rides()
     if args.frame is not None:
         inspect_frame(args.runs[0], args.frame, desired_speed=args.speed, exe=exe)
         return
 
     configs = [
         ("constant velocity", dict(pred_model="cv_raw", use_prev_plan=False)),
-        ("road", dict(pred_model="road", use_prev_plan=False)),
-        ("road+prev", dict(pred_model="road", use_prev_plan=True)),
+        ("ctra", dict(pred_model="ctra", use_prev_plan=False)),
+        ("ctra+prev", dict(pred_model="ctra", use_prev_plan=True)),
     ]
     report = {}
     for name, kw in configs:

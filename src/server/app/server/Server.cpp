@@ -499,7 +499,11 @@ void Server::Join(Player& p, const Hello& h, const std::string& name) {
     j.Bool(p.isHost);
     Broadcast(CH_RELIABLE, j, p.id);
 
-    SendProfile(p);
+    // A server just started (the host restarted its game) knows no game of the host until its C_GAME_ID, 5 s into its
+    // game: the profile of game 0 (none, or one from before 0.3.3) went to the partners who came back, they took it for
+    // a first visit with the host's CJ, money and skills, and the real one came once they played the world and waited
+    // there for the next world load (Progress: m_otherGame). It goes once the game is known (SwitchGame).
+    if (m_gameKnown || m_cfg.phoneHost) SendProfile(p);
     SendInvite(&p);
     LOGI("%s вошёл как игрок %d%s (версия %s)", p.name.c_str(), p.id, p.isHost ? " [ХОСТ]" : "", h.version.c_str());
     SendChat(nullptr, kServerId, kColorInfo, Format("%s зашёл в игру%s.", p.name.c_str(), p.isHost ? " (хост)" : ""),
@@ -686,7 +690,16 @@ void Server::HostStartedNewGame() {
 // aside, and the partner who came back to an old save with the host found nothing of it (01.11). The partners connected
 // now get the profile of the game the host plays.
 void Server::SwitchGame(uint32_t game) {
-    if (game == m_gameId) return;
+    bool first = !m_gameKnown;
+    m_gameKnown = true;
+    if (game == m_gameId) {
+        // the first one of this server: the partners held back at their join get theirs now (one that has its profile of
+        // this game would put it again over what it played since its last save)
+        if (first)
+            for (auto& o : m_players)
+                if (o.joined && !o.isHost && !o.profileSent) SendProfile(o);
+        return;
+    }
     WaitProfileWrites();  // the other game's profile queued now would be read back half written
     m_gameId = game;
     LOGI("Хост играет игру %08X: профили напарников из её папки", game);
@@ -808,6 +821,7 @@ void Server::SendProfile(Player& p) {
     w.Bytes(data.data(), data.size());
     w.U32(m_gameId);
     Send(p, CH_RELIABLE, w);
+    p.profileSent = true;
 }
 
 void Server::SendInvite(Player* to) {

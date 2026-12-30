@@ -305,6 +305,17 @@ class LauncherTest(unittest.TestCase):
         # Edit coop.ini + disable pigeons & local-mods -> cleanly removed, coop.ini preserved
         custom_coop_ini = b"[game]\nborderless=1\nnickname=PlayerOne\n"
         (self.instance_dir / "coop" / "coop.ini").write_bytes(custom_coop_ini)
+        # what the game and its server wrote: the partners' profiles must survive an update (they were lost: the
+        # partners came back with the host's CJ, money and clothes)
+        user_data = {
+            "coop/server-data/profiles/6AC12249/partner.bin": b"PARTNER_PROFILE",
+            "coop/server-data/zerotier/identity.secret": b"SERVER_ZT_ID",
+            "coop/skins/MySkin.dff": b"OWN_SKIN",
+            "coop/zerotier/identity.secret": b"CLIENT_ZT_ID",
+        }
+        for rel, data in user_data.items():
+            write_bytes(self.instance_dir / rel, data)
+        write_bytes(self.instance_dir / "coop" / "coop.log", b"OLD_LOG")
 
         res2 = run_instance(
             "-PackDir", str(self.pack_dir),
@@ -318,6 +329,10 @@ class LauncherTest(unittest.TestCase):
         self.assertFalse((self.instance_dir / "scripts" / "MyPrivateMod.asi").exists())
         self.assertFalse((self.instance_dir / "modloader" / "MyCarPack").exists())
         self.assertEqual((self.instance_dir / "coop" / "coop.ini").read_bytes(), custom_coop_ini)
+        for rel, data in user_data.items():
+            self.assertEqual((self.instance_dir / rel).read_bytes(), data, f"User data lost on rebuild: {rel}")
+        self.assertFalse((self.instance_dir / "coop" / "coop.log").exists())
+        self.assertEqual([p.name for p in self.tmp.iterdir() if ".build-" in p.name], [])
         self.assertEqual(snapshot_tree(self.base_game), base_before)
         self.assertEqual(snapshot_tree(self.local_mods), local_before)
 

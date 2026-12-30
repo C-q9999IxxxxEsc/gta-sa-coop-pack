@@ -128,5 +128,6 @@ class ManifestTests(unittest.TestCase):
         for path in ("src/gps/GpsLogic.cpp", "include/drive/RoadGeometry.h"):
             self.assertCountEqual(native.affected(catalog, ["modpack/mods/self-driving/" + path]),
                                   ["self_driving", "self_driving_hooks", "waypoint_gps"])
+        self.assertEqual(native.affected(catalog, ["src/client/entities/ped/PedAdopt.cpp"]), ["peds"])
         self.assertEqual(native.affected(catalog, ["modpack/tests/bike-055.fpf"]), ["replay"])
         self.assertEqual(native.affected(catalog, ["docs/notes.md"]), [])

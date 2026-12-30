@@ -9,6 +9,7 @@
 //  * a SWAT rope       - the game's rope task on a rope of the copy's own;
 //  * anything else     - the owner's current action animation (chat, phone, benches, fights, falls).
 #include "entities/ped/Peds.h"
+#include "entities/ped/PedAdopt.h"
 #include "entities/ped/PedTasks.h"
 
 #include <algorithm>
@@ -1088,8 +1089,10 @@ void Peds::HandleOwner(uint8_t from, Reader& r) {
     uint8_t type = np.pedType;
     if (!Adopt(np)) return Forget(id, true);
     // asked for it to recruit: it joins now (the key was let go before it was ours), unless a script closed the group
-    if (CPlayerPed* me = FindPlayerPed(0); asked && type == PED_TYPE_GANG2 && me->PlayerData() &&
-                                          !(Field<uint32_t>(me->PlayerData(), 0x34) & 0x100)) {
+    CPlayerPed* me = FindPlayerPed(0);
+    void* pd = me ? me->PlayerData() : nullptr;
+    bool groupClosed = pd && (Field<uint32_t>(pd, 0x34) & 0x100) != 0;
+    if (pedadopt::CanAutoRecruitOnAdopt(asked, type, PED_TYPE_GANG2, me != nullptr, pd != nullptr, groupClosed)) {
         CallMethod<0x60C840>(me, np.ped);  // CPlayerPed::MakeThisPedJoinOurGroup
         LOGI("Ped %04X joins our group", id);
     }
@@ -1099,6 +1102,7 @@ void Peds::HandleOwner(uint8_t from, Reader& r) {
 
 // a mirror becomes this game's own ped: it can be hurt, drops its loot, and the population manages it
 bool Peds::Adopt(NetPed& np) {
+    if (!np.ped) return false;
     if (np.apart) np.ped->Flags() |= 0x80u, np.apart = false;  // its player left in the middle of our lesson
     // A cop's copy is a civilian (SpawnMirror): a real cop of its model takes its place (CREATE_CHAR type 6 makes a
     // CCopPed, its model kept), released to the police's own AI (CleanUpThisPed: CTaskComplexWanderCop, which pursues)
@@ -1133,12 +1137,25 @@ bool Peds::Adopt(NetPed& np) {
         LOGI("Cop %04X adopted (model %d, vehicle %d, seat %d -> %d)", np.netId, (int)c->ModelIndex(), vehicle, seat,
              PassengerSeatOf(c->VehicleIfIn(), c));
         Cmd(0x01C2).I(cop).Run();  // MARK_CHAR_AS_NO_LONGER_NEEDED
+        c->TimeTillWeNeed() = pedadopt::RefreshAdoptGraceMs(c->TimeTillWeNeed(), TimeMs());
         return true;
     }
     StopReplay(np);
     Cmd(0x02AB).I(np.handle).I(0).I(0).I(0).I(0).I(0).Run();  // SET_CHAR_PROOFS off
     Cmd(0x087E).I(np.handle).I(1).Run();                      // SET_CHAR_DROPS_WEAPONS_WHEN_DEAD
+    const uint32_t now = TimeMs();
+    const uint32_t beforeGrace = np.ped->TimeTillWeNeed();
+    const bool onScreen = CallMethod<0x534540, bool>(np.ped);  // CEntity::GetIsOnScreen
+    CPlayerPed* me = FindPlayerPed(0);
+    const float dist = me ? (np.ped->GetPosition() - me->GetPosition()).Length2D() : -1.0f;
     Cmd(0x01C2).I(np.handle).Run();                           // MARK_CHAR_AS_NO_LONGER_NEEDED
+    const uint32_t afterCleanup = np.ped->TimeTillWeNeed();
+    // MARK_CHAR_AS_NO_LONGER_NEEDED does not refresh m_nTimeTillWeNeedThisPed (+0x54C); without normal street-ped
+    // grace, CPopulation::ManagePed (0x611FC0) deletes an adopted off-screen ped > 25 m away on the first frame.
+    np.ped->TimeTillWeNeed() = pedadopt::RefreshAdoptGraceMs(afterCleanup, now);
+    LOGD("Ped %04X adopt: handle=%d onScreen=%d dist=%.2f timeTill=%u/%u->%u now=%u delta=%d", np.netId, np.handle,
+         (int)onScreen, dist, beforeGrace, afterCleanup, np.ped->TimeTillWeNeed(), now,
+         (int32_t)(beforeGrace - now));
     // A copy reacts to nothing (SpawnMirror): ours now, it is what its owner had again and acts by its kind (a gang member
     // stood still under fire). Cops are made cops above; medics and firemen are other classes: they stay civilians.
     if (np.pedType > PED_TYPE_COP && np.pedType != PED_TYPE_MEDIC && np.pedType != PED_TYPE_FIREMAN && np.pedType <= 31) {
@@ -1150,11 +1167,12 @@ bool Peds::Adopt(NetPed& np) {
     }
     CallMethod<0x5E06E0>(np.ped);  // CPed::SetPedDefaultDecisionMaker: the one of its stats, now that no script holds it
     // a script ped's senses (CPed::SetCharCreatedBy): heard and saw 30 m and called no friends; a passer-by's again
-    void* in = np.ped->Intelligence();
-    bool gang = np.pedType >= PED_TYPE_GANG1 && np.pedType <= PED_TYPE_GANG10;
-    Field<float>(in, 0xBC) = Field<float>(in, 0xC0) = gang ? 40.0f : 15.0f;  // m_fHearingRange, m_fSeeingRange
-    Field<uint32_t>(in, 0xC4) = 3;                                            // m_nDmNumPedsToScan
-    Field<float>(in, 0xC8) = 15.0f;                                           // m_fDmRadius
+    if (void* in = np.ped->Intelligence()) {
+        bool gang = np.pedType >= PED_TYPE_GANG1 && np.pedType <= PED_TYPE_GANG10;
+        Field<float>(in, 0xBC) = Field<float>(in, 0xC0) = gang ? 40.0f : 15.0f;  // m_fHearingRange, m_fSeeingRange
+        Field<uint32_t>(in, 0xC4) = 3;                                            // m_nDmNumPedsToScan
+        Field<float>(in, 0xC8) = 15.0f;                                           // m_fDmRadius
+    }
     return true;
 }
 
@@ -1732,6 +1750,7 @@ void Peds::OnSessionEnd() {
             if (!IsPedDead(np.ped)) StopReplay(np);
             Cmd(0x02AB).I(np.handle).I(0).I(0).I(0).I(0).I(0).Run();
             Cmd(0x01C2).I(np.handle).Run();  // MARK_CHAR_AS_NO_LONGER_NEEDED (default decision maker, wander task)
+            np.ped->TimeTillWeNeed() = pedadopt::RefreshAdoptGraceMs(np.ped->TimeTillWeNeed(), TimeMs());
         }
     }
     m_byId.clear();

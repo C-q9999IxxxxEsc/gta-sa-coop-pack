@@ -27,7 +27,7 @@ def launch(instance, save, suite, mod, artifacts, report, timeout):
                 proxy, session = links.enter_context(network.relay(session, artifacts, report["network"]))
             game = games[role] = stack.enter_context(host.sandbox(instance, save, session=session, guest=guest))
             stack.enter_context(host.evidence(game, folder, suite.plugin, outputs=suite.outputs))
-            if (report["scenario"], role) not in suite.without_mod:
+            if suite.plugin and (report["scenario"], role) not in suite.without_mod:
                 installed = game / f"scripts/{suite.plugin}.asi"
                 shutil.copyfile(mod, installed)
                 if host.sha(installed) != report["sha256"]["plugin"]:

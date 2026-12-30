@@ -13,6 +13,7 @@
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
 #define private public
+#include "entities/ped/PedAdopt.h"
 #include "entities/ped/Peds.h"
 #include "shared/api/net-session/Session.h"
 #undef private
@@ -133,16 +134,19 @@ CPlayerPed* FakePlayer(int) {
     static uint8_t me[0x7C4];
     return (CPlayerPed*)me;
 }
+uint32_t FakeTimeMs() { return 19126595u; }
 }  // namespace game
 #define Ref FakeRef
 #define Call FakeCall
 #define CallMethod FakeMethod
 #define FindPlayerPed FakePlayer
+#define TimeMs FakeTimeMs
 #include "entities/ped/Peds.cpp"
 #undef Ref
 #undef Call
 #undef CallMethod
 #undef FindPlayerPed
+#undef TimeMs
 
 using namespace coop;
 using game::Anim;
@@ -252,6 +256,7 @@ void WithReplay() {
     c.HandOver();
     assert(c.Ours());
     assert(Fades(drink));  // 2026-12-26: it went on for 2.6 s in the new owner's game
+    assert(c.ped->TimeTillWeNeed() == game::FakeTimeMs() + pedadopt::kAdoptGraceMs);  // not removed off-screen at once
     assert(Same(walk, *c.walk) && c.being.body.anims.size() == 2);
 }
 
@@ -480,6 +485,60 @@ bool Cmd::Run() {
 }  // namespace script
 }  // namespace game
 
+// The grace period of an adopted ped, without a game.
+void GraceCases(NativeCases& run) {
+    using namespace coop::pedadopt;
+    if (run("unfixed-stale-grace-removes-offscreen")) {
+        // Reproduces T11 Run 2 (5891 at 34.62 m, off-screen, spawned 14.2 s before Adopt -> deleted 1 ms later).
+        const uint32_t nowMs = 19126595u;
+        const uint32_t staleZero = 0u;
+        const uint32_t staleExpired = nowMs - 14223u;
+        assert(ManagePedWouldRemoveOffscreen(34.62f, 1.0f, false, staleZero, nowMs));
+        assert(ManagePedWouldRemoveOffscreen(34.62f, 1.0f, false, staleExpired, nowMs));
+    }
+
+    if (run("adopt-refreshes-stale-and-zero-grace")) {
+        const uint32_t nowMs = 19126595u;
+        const uint32_t fromZero = RefreshAdoptGraceMs(0u, nowMs);
+        assert(fromZero == nowMs + kAdoptGraceMs);
+        // Survives frame 1 and the 6000 ms aftermath dwell at 34.62 m off-screen.
+        assert(!ManagePedWouldRemoveOffscreen(34.62f, 1.0f, false, fromZero, nowMs + 1u));
+        assert(!ManagePedWouldRemoveOffscreen(34.62f, 1.0f, false, fromZero, nowMs + 6000u));
+        assert(!ManagePedWouldRemoveOffscreen(34.62f, 1.0f, false, fromZero, nowMs + kAdoptGraceMs));
+        // Normal street-ped cleanup still happens once the grace window elapses off-screen.
+        assert(ManagePedWouldRemoveOffscreen(34.62f, 1.0f, false, fromZero, nowMs + kAdoptGraceMs + 1u));
+
+        // Short remaining grace (< kAdoptGraceMs) is also extended to full street-ped grace.
+        const uint32_t shortGrace = RefreshAdoptGraceMs(nowMs + 500u, nowMs);
+        assert(shortGrace == nowMs + kAdoptGraceMs);
+    }
+
+    if (run("adopt-preserves-longer-grace")) {
+        const uint32_t nowMs = 19126595u;
+        const uint32_t longer = nowMs + 60000u;
+        assert(RefreshAdoptGraceMs(longer, nowMs) == longer);
+    }
+
+    if (run("adopt-onscreen-and-near-behavior")) {
+        const uint32_t nowMs = 19126595u;
+        // On-screen or within 25 m * mult is never removed by the medium-range off-screen branch.
+        assert(!ManagePedWouldRemoveOffscreen(34.62f, 1.0f, true, 0u, nowMs));
+        assert(!ManagePedWouldRemoveOffscreen(25.0f, 1.0f, false, 0u, nowMs));
+        assert(!ManagePedWouldRemoveOffscreen(34.62f, 1.5f, false, 0u, nowMs));
+        assert(ManagePedWouldRemoveOffscreen(37.6f, 1.5f, false, 0u, nowMs));
+    }
+
+    if (run("adopt-auto-recruit-null-guards")) {
+        constexpr uint8_t kGang2 = 8;
+        assert(!CanAutoRecruitOnAdopt(true, kGang2, kGang2, false, false, false));
+        assert(!CanAutoRecruitOnAdopt(true, kGang2, kGang2, true, false, false));
+        assert(!CanAutoRecruitOnAdopt(true, kGang2, kGang2, true, true, true));
+        assert(!CanAutoRecruitOnAdopt(false, kGang2, kGang2, true, true, false));
+        assert(!CanAutoRecruitOnAdopt(true, 4, kGang2, true, true, false));
+        assert(CanAutoRecruitOnAdopt(true, kGang2, kGang2, true, true, false));
+    }
+}
+
 int main(int argc, char** argv) {
     new (g_session) Session;
     NativeCases run(argc, argv);
@@ -489,5 +548,6 @@ int main(int argc, char** argv) {
     if (run("replaced")) Replaced();
     if (run("other-ways-to-adopt")) OtherWaysToAdopt();
     if (run("still-a-copy")) StillACopy();
+    GraceCases(run);
     return run.Result();
 }

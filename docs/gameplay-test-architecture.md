@@ -243,6 +243,21 @@ The [fixture](../tools/gameplay_tests/probe/PolicePair.cpp) exchanges one-shot b
 
 Replay `observer/` to verify the outgoing channel, tag, IDs, branch and echoed time. Replay `owner/` to feed the recorded packet into `Dispatch::Receive` before `Tick`, preserving the baseline and receipt during reduction. The live comparison checks the actual sequence; a shortened observer recording starts with a different sequence clock.
 
+### Far owner fixture
+
+[far-owner.cpp](../tools/gameplay_tests/probe/cases/ambient/far-owner.cpp) asks whether a player's street life depends on the distance to the other player. It runs with the co-op client alone, so [registry.py](../tools/gameplay_tests/registry.py) names its verifier in `CORE_PAIRS` instead of a mod manifest. It observes and changes no density, mission or AI setting.
+
+```powershell
+python tools/test.py ambient/far-owner --coop --instance PATH
+python tools/test.py ambient/far-owner --coop --observer guest --instance PATH
+```
+
+1. **Population:** the owner stays in one street. The observer visits 1000, 100, 75, 50, 75 and 100 m. The same 75 m is sampled on the way in and out, because the guest stops making people at 60 m and starts again at 90 m.
+2. **Announcement:** with the observer back at 1000 m, the owner spawns a civilian and loops a stock clip on it. The civilian has ID 0 until the observer comes within range. It must then get an ID with the same handle, and the clip must not restart.
+3. **Transfer:** the observer stands near the civilian and the owner leaves. The observer's copy must keep its handle, change its owner and get a new ID.
+
+[far_owner.py](../tools/gameplay_tests/far_owner.py) names the first contradiction, such as `actor-missing`, `actor-slot-reused`, `clip-restarted` or `far-population`. A mission, a scene or zero pedestrian density gives `SETUP_ERROR`, since each explains an empty street by itself. The summary reports whether the pose stays after the transfer but does not judge it.
+
 ## 3. Where does the bike regression diverge?
 
 ```mermaid

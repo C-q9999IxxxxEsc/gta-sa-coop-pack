@@ -118,6 +118,7 @@ def sandbox(instance, save, *, session=None, guest=False):
         if save:
             shutil.copyfile(save, profile / SLOT)
         port, password = session or connection()
+        verbose = "\nverbose_log=1" if os.environ.get("SA_COOP_TEST_VERBOSE_LOG") == "1" else ""
         # Every sandbox is a new path to Windows Firewall, which asks about each one that listens beyond loopback.
         (game / "coop/server.ini").write_text(f"[server]\ninternet=0\nlocal_only=1\nport={port}\n")
         (game / "coop/coop.ini").write_text(f"""[player]
@@ -144,7 +145,7 @@ enabled=0
 [discord]
 enabled=0
 [debug]
-firewall_prompt=0
+firewall_prompt=0{verbose}
 """, encoding="utf-8")
         yield game
     finally:

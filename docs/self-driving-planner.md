@@ -37,7 +37,7 @@ Everything that can be separated from the game is Rust, in one crate with the mo
 
 A module may only use layers below its own. Features do not use each other; entities may.
 
-C++ reads the game's memory in [world_reader.cpp](../modpack/mods/self-driving/src/driving/world_reader.cpp) and passes it on in GTA's own units through [planner.h](../modpack/mods/self-driving/src/driving/planner.h). `records.rs` converts units, ignores values that make no sense and applies the ranges. Change both sides together. Settings files, routes, hooks and the HUD are still C++.
+C++ reads the game's memory in [world_reader.cpp](../modpack/mods/self-driving/src/driving/world_reader.cpp) and passes it on in GTA's own units through [planner.h](../modpack/mods/self-driving/src/driving/planner.h). `records.rs` converts units, ignores values that make no sense and applies the ranges. Change both sides together. C++ reads the INI, supplies GPS routes, installs game hooks and draws the HUD. Rust builds the planner settings in [settings.rs](../modpack/mods/self-driving/src/app/settings.rs) and chooses the overlay marks in [view.rs](../modpack/mods/self-driving/src/app/view.rs).
 
 The crate has no dependencies and does not use Rust's standard library, which needs Windows 10: only `core`, `alloc` and the C runtime. A failed bounds or overflow check stops the process instead of driving on with bad data. `unsafe` is confined to `app/ffi.rs`, `app/runtime.rs` and `shared`.
 
@@ -134,7 +134,7 @@ These [signals](../modpack/mods/self-driving/src/widgets/supervisor/mode.rs) gui
 
 | Signal | How it affects the choice |
 | --- | --- |
-| Motion and time | Compare measured speed with expected creep from throttle. Below 0.8 m/s, more than 0.8 m of missed forward travel counts as stuck. |
+| Motion and time | The supervisor accumulates missed forward travel when throttle exceeds 25% and the car moves slower than expected. More than 0.8 m counts as held. Speed above 1.5 m/s clears the deficit. |
 | [Nearby obstacles](../modpack/mods/self-driving/src/entities/surroundings.rs) | Fixed objects and parked cars limit forward clearance. A gap under 0.3 m to a vehicle counts as contact for the jam check. |
 | CRUISE trial | Any feasible non-stop candidate traveling over 12 m and ending above 0.25 m/s establishes viability. Returning from CRAWL also requires over 18 m clear and less than 25° of heading error. |
 | Forward escape | Seven steering probes test for an arc beyond 2.5 m and a way around an angled car. A simulated crawl can overturn the geometric result. Waiting for moving traffic alone does not establish a fixed blockage. |
@@ -219,8 +219,8 @@ flowchart TD
   lane, so it steers back from further out. Handback requires a fresh viable rollout and less than 25° of heading error.
   After a failed check it waits for a metre of displacement or a new opening before probing again.
 - **MANOEUVRE** starts below 0.8 m/s if no forward arc clears 2.5 m, an opposing or sideways stopped vehicle blocks
-  a lateral bypass, or more than 0.8 m of commanded creep goes unfulfilled. Only throttle above 25% counts; moving
-  above 1.5 m/s clears it. It also starts below 12 m/s when the route leads back for the next 15 m.
+  a lateral bypass, or the supervisor detects that the car is held. It can also start at up to 12 m/s when
+  the route leads back for the next 15 m.
 
 Collision boxes are cruder than the real shapes, so a stopped car often starts inside a margin or touching
 something. In every mode it may then leave or slide along the obstacle, but the gap may not shrink by more
@@ -241,10 +241,13 @@ once and wait 100 ms, so they give the same result every time.
 [`Manoeuvre`](../modpack/mods/self-driving/src/features/manoeuvre/mod.rs) then drives that path to its end, at up to 6 m/s in
 either gear. Every replan only checks it:
 
-- **Someone in the way:** stop at the last safe point and wait. If standing is no safer than going, drive on, but
-  never into a person. After 4 s, search again.
-- **New scenery in the way, more than 1 m off the path, or throttle without movement:** search again, at most four
-  times.
+- **Blocked path:** stop at the last safe point. If standing is no safer than going, the car may continue, but
+  never into a person. If it cannot proceed, search again after 300 ms for scenery or a stationary actor,
+  or after 4 s for moving traffic.
+- **Lost path or snag:** search again at a lateral error of 1 m, a heading error of 0.5 radians,
+  or when more than 1.2 m of movement is missing.
+  During a manoeuvre the car tracks this separately: throttle below 20% in the selected gear or speed above
+  1 m/s clears the deficit. The manoeuvre allows four searches in total.
 - **New GPS route:** keep going while the destination stays within 15 m.
 - **No way out:** go back to CRUISE and CRAWL, and search again after 2 s or 2 m.
 

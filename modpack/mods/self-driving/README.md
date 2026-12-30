@@ -1,6 +1,6 @@
 # SelfDriving + GPS for GTA San Andreas
 
-Set a waypoint, see the route on your radar, and let your car drive there.
+Set a waypoint, see the route on your radar, and let the AI drive your car or bike there.
 
 For **classic GTA San Andreas 1.0 US on Windows**, with or without SA:COOP. Not for Definitive Edition.
 
@@ -13,7 +13,7 @@ For **classic GTA San Andreas 1.0 US on Windows**, with or without SA:COOP. Not 
 
 ## Drive
 
-Get in a car, set a waypoint on the pause map, then return to the game. Release the driving controls and press **I** to start. Press **Y** to change speed, and **F6** to change how much you see of what the driver is thinking.
+Get in a car or monster truck, or get on a motorcycle or bicycle. Set a waypoint on the pause map, then return to the game. Release the driving controls and press **I** to start. Press **Y** to change speed, and **F6** to change how much you see of what the driver is thinking.
 
 The driver can make mistakes. **Steer, brake, or press I again** to take over.
 

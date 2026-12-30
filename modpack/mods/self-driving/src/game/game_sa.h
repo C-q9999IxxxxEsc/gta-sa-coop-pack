@@ -60,6 +60,7 @@ enum eVehicleType : int32_t {
     VEHICLE_TYPE_MTRUCK = 1,
     VEHICLE_TYPE_QUAD = 2,
     VEHICLE_TYPE_BIKE = 9,
+    VEHICLE_TYPE_BMX = 10,
 };
 
 struct CEntity {
@@ -119,7 +120,7 @@ struct CVehicle : CPhysical {
 
     bool IsBike() {
         int32_t sc = VehicleSubClass();
-        return sc == VEHICLE_TYPE_BIKE || sc == VEHICLE_TYPE_QUAD;
+        return sc == VEHICLE_TYPE_BIKE || sc == VEHICLE_TYPE_BMX;
     }
 
     float SteeringLockRad() {

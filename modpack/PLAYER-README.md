@@ -76,8 +76,9 @@ seat adds **X** to **Ask for Ride**. Place a marker on the pause map (**ESC -> M
 and the driver will take you there (**Y** to toggle Hurry/Slow Down, **N** to Pull
 Over/Resume, **X** to Stop & Get Out). Its keys are in `instance/scripts/AskForRide.ini`.
 
-**Self-driving** (`SelfDriving.asi`, enabled by default) drives those rides, and your own car too:
-in a car or monster truck, set a map waypoint, release the driving controls and press **I**.
+**Self-driving** (`SelfDriving.asi`, enabled by default) also works when you're driving a car
+or monster truck or riding a motorcycle or bicycle. Set a map waypoint, release the driving
+controls and press **I**.
 **Y** toggles Hurry. Press **I** again, steer, brake or accelerate to take over. The AI stops at
 the destination and hands control back. The normal open-road target is 90 km/h. The driver
 slows for bends and traffic, but can still make mistakes. Be ready to take over.

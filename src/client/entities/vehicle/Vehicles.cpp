@@ -11,6 +11,7 @@
 #include "entities/mission/Mission.h"
 #include "entities/ped/Peds.h"
 #include "entities/player/Players.h"
+#include "game/PlayerInput.h"
 #include "game/PlayerSteering.h"
 #include "drive/VehicleDriveApi.h"
 #include "shared/api/net-session/Session.h"
@@ -180,15 +181,15 @@ struct DriveOverrideSlot {
     drive::ControlOverride ctrl{};
 };
 DriveOverrideSlot g_driveOverride;
-using CarInputFn = void(__fastcall*)(CVehicle*, void*, uint8_t);
-CarInputFn g_origCarInput = nullptr;
-bool g_carInputInstalled = false;
+using PlayerInputFn = void(__fastcall*)(CVehicle*, void*, uint8_t);
+PlayerInputFn g_origCarInput = nullptr, g_origBikeInput = nullptr;
+bool g_carInputInstalled = false, g_bikeInputInstalled = false;
 
 bool PlayerCanDelegate(CVehicle* v) {
-    if (!g_carInputInstalled || ui::In().KeyboardCaptured() || v->Status() != 0 /* STATUS_PLAYER */ ||
-        (v->VehicleSubClass() != VEHICLE_TYPE_AUTOMOBILE && v->VehicleSubClass() != VEHICLE_TYPE_MTRUCK) ||
-        !v->Driver() || v->Driver() != FindPlayerPed(0) || v != FindPlayerVehicle(0) ||
-        !v->EngineOn() || (Field<uint8_t>(v, 0x42D) & 2)) return false; // engine broken, 0x6ADEB3
+    const bool installed = v->IsBike() ? g_bikeInputInstalled : g_carInputInstalled;
+    if (!installed || !drive::SupportsPlayerDrive(v) || !drive::HasDrivePower(v) ||
+        ui::In().KeyboardCaptured() || v->Status() != 0 /* STATUS_PLAYER */ ||
+        !v->Driver() || v->Driver() != FindPlayerPed(0) || v != FindPlayerVehicle(0)) return false;
     const auto* pad = GetPad(0);
     const auto& input = pad->NewState;
     return !pad->DisablePlayerControls && !pad->bApplyBrakes && !input.ButtonTriangle &&
@@ -264,20 +265,29 @@ void __cdecl HookSteerAICarWithPhysics(CVehicle* v) {
     g_origSteerAI(v);
 }
 
-// 1.0 US: ProcessAI calls this virtual at 0x6B4CD4. Keep GTA's input processing
-// (including exit/arrest braking) and replace only a consenting local driver's controls.
-void __fastcall HookCarInput(CVehicle* v, void* edx, uint8_t player) {
-    CoopFullSteerCar = nullptr;
-    g_origCarInput(v, edx, player);
+// Keep GTA's input processing (including exit/arrest braking) before replacing the local driver's controls.
+bool ApplyPlayerInput(CVehicle* v, uint8_t player) {
     if (player != 0 || !g_driveOverride.active || !g_driveOverride.playerDriver ||
-        GetVehicleRef(v) != g_driveOverride.handle) return;
+        GetVehicleRef(v) != g_driveOverride.handle) return false;
     const auto* nv = Net().Online() ? Vehicles::Instance().Find(v) : nullptr;
     if ((nv && Vehicles::Instance().IsMirror(*nv)) || (v->VehicleFlagsLo() & 0x20u)) {
         g_driveOverride.active = false;
-        return;
+        return false;
     }
-    // The same ProcessControl call narrows the steering after this returns.
-    if (ApplyDriveControlOverride(v, true)) CoopFullSteerCar = v;
+    return ApplyDriveControlOverride(v, true);
+}
+
+// Only CAutomobile narrows steering at 0x6B2A2E after the input call at 0x6B4CD4.
+void __fastcall HookCarInput(CVehicle* v, void* edx, uint8_t player) {
+    CoopFullSteerCar = nullptr;
+    g_origCarInput(v, edx, player);
+    if (ApplyPlayerInput(v, player)) CoopFullSteerCar = v;
+}
+
+// CBike and CBmx call the same virtual at 0x6BC9F3 and 0x6C14EE. Keep GTA's balance and pedalling.
+void __fastcall HookBikeInput(CVehicle* v, void* edx, uint8_t player) {
+    g_origBikeInput(v, edx, player);
+    ApplyPlayerInput(v, player);
 }
 
 void InstallPlayerSteering() {
@@ -345,6 +355,7 @@ void Vehicles::OnInstallHooks() {
     mem::HookFn(0x437C20, &HookSteerAICarWithPhysics, &g_origSteerAI, "CCarCtrl::SteerAICarWithPhysics");
     g_carInputInstalled = mem::HookFn(0x6AD690, &HookCarInput, &g_origCarInput, "CAutomobile::ProcessControlInputs");
     if (g_carInputInstalled) InstallPlayerSteering();
+    g_bikeInputInstalled = mem::HookFn(0x6BE310, &HookBikeInput, &g_origBikeInput, "CBike::ProcessControlInputs");
     mem::HookFn(0x4F61E0, &HookGetHornState, &g_origHornState, "CAEVehicleAudioEntity::GetHornState");
     mem::HookFn(0x6C45B0, &HookAddSearchLight, &g_origAddSearchLight, "CHeli::AddHeliSearchLight");
     Net().SetHandler(proto::G_VEH_CREATE, [](uint8_t from, Reader& r) { Instance().HandleCreate(from, r); });
